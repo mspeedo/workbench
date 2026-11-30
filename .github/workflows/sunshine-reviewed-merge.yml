@@ -1,0 +1,63 @@
+name: Sunshine reviewed merge
+on:
+  push:
+    branches: [main]
+    paths: ['maintenance/sunshine-merge-request.json']
+permissions:
+  contents: read
+concurrency:
+  group: sunshine-reviewed-merge
+  cancel-in-progress: false
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare and verify tree without credentials
+        run: python3 maintenance/sunshine-merge.py
+      - name: Push only approved merge and identify installer run
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode=$(jq -er .mode maintenance/sunshine-merge-request.json)
+          [[ "$mode" == apply ]] || exit 0
+          expected=$(jq -er .fork maintenance/sunshine-merge-request.json)
+          sha=$(cat maintenance/results/sunshine-approved-sha.txt)
+          report="$GITHUB_WORKSPACE/maintenance/results/sunshine-merge-report.txt"
+          cd "$RUNNER_TEMP/sunshine-merge"
+          test "$(git rev-parse HEAD)" = "$sha"
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = "$expected"
+          gh auth setup-git
+          git -c core.hooksPath=/dev/null push origin HEAD:refs/heads/development
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = "$sha"
+          echo "PUSH_VERIFIED $sha" >> "$report"
+          for attempt in {1..18}; do
+            result=$(gh api "repos/mspeedo/Sunshine/actions/workflows/manual-windows-build.yml/runs?branch=development&event=push&head_sha=$sha&per_page=10")
+            id=$(jq -r '.workflow_runs[0].id // empty' <<< "$result")
+            if [[ -n "$id" ]]; then
+              jq -c '.workflow_runs[0] | {id,html_url,head_sha,status,conclusion,event}' <<< "$result" | tee -a "$report"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "PUSH_VERIFIED but installer run not yet visible; do not dispatch duplicate" >> "$report"
+          exit 1
+      - name: Publish report to workbench
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=maintenance/results/sunshine-merge-report.txt
+          test -f "$p"
+          sha=$(gh api "repos/mspeedo/workbench/contents/$p?ref=main" --jq .sha 2>/dev/null || true)
+          base64 -w0 "$p" > "$RUNNER_TEMP/report.b64"
+          jq -n --rawfile content "$RUNNER_TEMP/report.b64" --arg sha "$sha" --arg message "Sunshine reviewed merge report $GITHUB_RUN_ID" '{message:$message,branch:"main",content:$content} + (if $sha=="" then {} else {sha:$sha} end)' > "$RUNNER_TEMP/report.json"
+          gh api --method PUT "repos/mspeedo/workbench/contents/$p" --input "$RUNNER_TEMP/report.json" --jq .commit.sha
