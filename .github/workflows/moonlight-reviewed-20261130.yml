@@ -1,0 +1,106 @@
+name: Moonlight reviewed integration 2026-11-30
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/moonlight-reviewed-20261130.yml']
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Merge audited revisions and validate locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git config --global user.name mspeedo
+          git config --global user.email mspeedo@users.noreply.github.com
+          git clone --no-tags -b master https://github.com/mspeedo/moonlight-common-c.git common
+          cd common
+          git remote add upstream https://github.com/moonlight-stream/moonlight-common-c.git
+          git fetch --no-tags upstream master
+          test "$(git rev-parse HEAD)" = 5f22e8683bbabfff7dbb22478477b6e432e2f4cd
+          test "$(git rev-parse upstream/master)" = ff760406382ab819c1d371e954ac6a3de4f9984a
+          test "$(git merge-base HEAD upstream/master)" = b4ee1cea3d19e13c0b37c26585e6b1ee174effcb
+          git merge --no-ff --no-edit upstream/master
+          git diff --exit-code HEAD^1 HEAD -- src/FecFrameStats.h src/RtpVideoQueue.c src/RtpVideoQueue.h src/VideoStream.c src/VideoStreamExtensions.h
+          git diff --exit-code HEAD^2 HEAD -- src/Connection.c src/RtspConnection.c enet
+          git submodule update --init --recursive
+          test "$(git -C enet rev-parse HEAD)" = dc2b340ad5014bdda041b331a118410569475e04
+          cmake -S . -B "$RUNNER_TEMP/common-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/common-build" -j2
+          common_sha=$(git rev-parse HEAD)
+          echo "COMMON_SHA=$common_sha"
+          cd "$RUNNER_TEMP"
+          git clone --no-tags -b development https://github.com/mspeedo/moonlight-qt.git qt
+          cd qt
+          git remote add upstream https://github.com/moonlight-stream/moonlight-qt.git
+          git fetch --no-tags upstream master
+          test "$(git rev-parse HEAD)" = dfba16eb4e4c12bea8f5f8c47d681db62c1bcaeb
+          test "$(git rev-parse upstream/master)" = 990229fbb8bd31348adb773c1a3f0a624145cb1d
+          test "$(git merge-base HEAD upstream/master)" = dc99771b1d4310aa8648dbaf374b3a2178e6f935
+          git merge --no-commit --no-ff upstream/master || test -f .git/MERGE_HEAD
+          expected=$(printf '%s\n' app/streaming/video/ffmpeg-renderers/plvk.cpp app/streaming/video/ffmpeg.h app/streaming/video/overlaymanager.h moonlight-common-c/moonlight-common-c)
+          test "$(git diff --name-only --diff-filter=U)" = "$expected"
+          export common_sha
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          def replace(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              assert s.count(old) == 1, (path, old)
+              p.write_text(s.replace(old, new))
+          replace('app/streaming/video/ffmpeg-renderers/plvk.cpp',
+                  '<<<<<<< HEAD\n#include <vector>\n#include <utility>\n=======\n>>>>>>> upstream/master\n#include <set>\n#include <string.h>\n#include <vector>',
+                  '#include <set>\n#include <string.h>\n#include <utility>\n#include <vector>')
+          replace('app/streaming/video/ffmpeg.h',
+                  '<<<<<<< HEAD\n#include <mutex>\n=======\n#include <QByteArray>\n>>>>>>> upstream/master',
+                  '#include <mutex>\n#include <QByteArray>')
+          replace('app/streaming/video/overlaymanager.h',
+                  '<<<<<<< HEAD\n#include <QString>\n=======\n#include <QByteArray>\n#include <QReadWriteLock>\n>>>>>>> upstream/master',
+                  '#include <QString>\n#include <QByteArray>\n#include <QReadWriteLock>')
+          replace('com.moonlight_stream.Moonlight.yaml',
+                  'url: https://github.com/mspeedo/moonlight-common-c.git\n        commit: 5f22e8683bbabfff7dbb22478477b6e432e2f4cd',
+                  'url: https://github.com/mspeedo/moonlight-common-c.git\n        commit: ' + os.environ['common_sha'])
+          # Upstream comment says 50% minimum; DPI is measured in dots per inch,
+          # not a normalized ratio. Clamp to 48 DPI before dividing by 96.
+          replace('app/streaming/session.cpp', 'SDL_max(ddpi, 0.48f) / 96.0f', 'SDL_max(ddpi, 48.0f) / 96.0f')
+          PY
+          git add app/streaming/video/ffmpeg-renderers/plvk.cpp app/streaming/video/ffmpeg.h app/streaming/video/overlaymanager.h com.moonlight_stream.Moonlight.yaml app/streaming/session.cpp
+          git update-index --cacheinfo "160000,$common_sha,moonlight-common-c/moonlight-common-c"
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          git diff --cached --exit-code -- .gitmodules .github/workflows/build-vrr-flatpak.yml .github/scripts/publish-flatpak-r2.sh app/gui/SettingsView.qml
+          test "$(git config -f .gitmodules --get submodule.moonlight-common-c/moonlight-common-c.url)" = https://github.com/mspeedo/moonlight-common-c.git
+          test "$(git ls-files -s moonlight-common-c/moonlight-common-c | awk '{print $2}')" = "$common_sha"
+          test "$(grep -c 'COMMON_C_DIR/src/VideoFormats.c' moonlight-common-c/moonlight-common-c.pro)" = 1
+          git diff --cached --stat
+          git diff --cached -- app/streaming/session.cpp app/streaming/video/ffmpeg-renderers/pacer/pacer.cpp app/streaming/video/ffmpeg.cpp app/streaming/video/ffmpeg.h app/streaming/video/ffmpeg-renderers/plvk.cpp app/streaming/video/overlaymanager.h
+          git commit -m "Merge upstream Moonlight master and synchronize Common C" -m "Reconcile explicit includes without changing custom renderer or telemetry behavior; correct upstream DPI minimum units; preserve production Flatpak and OTA configuration."
+          git log -1 --format='%H %P %s'
+      - name: Push only audited branches (no force)
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          gh auth setup-git
+          cd "$RUNNER_TEMP/common"
+          test "$(git ls-remote origin refs/heads/master | cut -f1)" = 5f22e8683bbabfff7dbb22478477b6e432e2f4cd
+          cd "$RUNNER_TEMP/qt"
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = dfba16eb4e4c12bea8f5f8c47d681db62c1bcaeb
+          cd "$RUNNER_TEMP/common"
+          git push origin HEAD:refs/heads/master
+          common_sha=$(git rev-parse HEAD)
+          test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$common_sha"
+          cd "$RUNNER_TEMP/qt"
+          test "$(git ls-tree HEAD moonlight-common-c/moonlight-common-c | awk '{print $3}')" = "$common_sha"
+          git push origin HEAD:refs/heads/development
+          qt_sha=$(git rev-parse HEAD)
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = "$qt_sha"
+          echo "PUSHED_COMMON=$common_sha"
+          echo "PUSHED_QT=$qt_sha"
