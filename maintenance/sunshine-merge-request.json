@@ -1,7 +1,8 @@
 {
-  "request_id": "sunshine-2026-11-30-prepare-1",
-  "mode": "prepare",
+  "request_id": "sunshine-2026-11-30-apply-1",
+  "mode": "apply",
   "fork": "ca11334deeec7365a911af7da22ef70a0a0e0504",
   "upstream": "738edb646494753fed1a4e4155389ae8e6e11fba",
-  "common": "4d7227253d0ce2c0b399e3915f0a943858e59cc6"
+  "common": "4d7227253d0ce2c0b399e3915f0a943858e59cc6",
+  "approved_tree": "ec5dbb660bce97ea486cbe6f6eb67ef87125732c"
 }
