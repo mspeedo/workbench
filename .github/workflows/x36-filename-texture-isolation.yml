@@ -1,0 +1,33 @@
+name: X36 filename texture isolation validation
+on:
+  push:
+    branches: [test/x36-filename-texture-isolation]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned shader and official compiler source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/x36-check
+          cd /tmp/x36-check
+          for f in effect_preprocessor.cpp effect_preprocessor.hpp effect_lexer.cpp effect_lexer.hpp effect_token.hpp; do
+            curl -fsSL "https://raw.githubusercontent.com/crosire/reshade/e613e4daccf26a12c80d95603cc6a8a0cb11e67c/source/$f" -o "$f"
+          done
+          curl -fsSL https://raw.githubusercontent.com/crosire/reshade-shaders/slim/Shaders/ReShade.fxh -o ReShade.fxh
+          curl -fsSL https://raw.githubusercontent.com/mspeedo/QD-OLED-APL-FIXER/7ae23738e436bbaba945920d091f50be73983271/Shaders/EOTF_Boost_X36.fx -o original.fx
+          curl -fsSL https://raw.githubusercontent.com/mspeedo/QD-OLED-APL-FIXER/3bc0cb708fb2b405fec01e097e9a343357056bb4/Shaders/EOTF_Boost_X36.fx -o 'Copy A.fx'
+          cp 'Copy A.fx' 'Copy B.fx'
+          curl -fsSL https://raw.githubusercontent.com/mspeedo/reshade/c689b1eae2b921139057cf43eac9e563693a6749/tools/x36-profiler/x36_bridge.py -o x36_bridge.py
+          cp "$GITHUB_WORKSPACE/x36-isolation-check/"* .
+          g++ -std=c++17 -O2 -include cstring pp.cpp effect_preprocessor.cpp effect_lexer.cpp -o pp
+      - name: Verify identical shader copies and bridge candidate
+        run: |
+          cd /tmp/x36-check
+          python3 x36_bridge.py --self-test
+          python3 check.py
