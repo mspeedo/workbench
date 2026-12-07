@@ -89,13 +89,9 @@ jobs:
             $output = & $compiler --dxbc --shader-model 50 --width 3440 --height 1440 -I $include -D "__RENDERER__=$renderer" -D "BUFFER_COLOR_SPACE=$($c.cs)" -D 'BUFFER_COLOR_BIT_DEPTH=10' -D "NEURAL_SHARPEN_MODEL=$($c.model)" -D "ENABLE_MOTION_ADAPTATION=$($c.motion)" -D "ENABLE_DEBUG_VIEWS=$($c.debug)" -D "ENABLE_MOTION_OSD=$($c.osd)" -D "USE_FP16_CNN=$($c.fp16)" -D "ALLOW_MANUAL_COLOR_SPACE=$($c.manual)" -Fo unused.cso $shader
             $code = $LASTEXITCODE
             $output | ForEach-Object { Write-Host $_ }
-            $actual = @($output | Where-Object { $_ -match '^PASS .*bytes\)
-          }
-          Write-Host "SUMMARY cases=$($cases.Count) failed=$failed entry_points=$entries"
-          if ($failed) { exit 1 }
- }).Count
+            $actual = @($output | Where-Object { $_ -match '^PASS .*bytes\)$' }).Count
             $entries += $actual
             if ($code -or $actual -ne $expectEntries) { $failed++; Write-Host "CASE FAILED expected=$expectEntries actual=$actual exit=$code" } else { Write-Host "CASE PASSED" }
           }
-          Write-Host "SUMMARY cases=$($cases.Count) failed=$failed"
+          Write-Host "SUMMARY cases=$($cases.Count) failed=$failed entry_points=$entries"
           if ($failed) { exit 1 }
