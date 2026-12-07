@@ -21,7 +21,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git clone --no-checkout https://github.com/mspeedo/QD-OLED-APL-FIXER.git shader
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git -C shader checkout 689cc1b5b387a610126fafb8a4ff4f3fe368a761
+          git -C shader checkout 6741fe9eb24c173865d38c25a0e419ac475a3f74
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git clone --depth 1 --branch slim https://github.com/crosire/reshade-shaders.git headers
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -66,7 +66,7 @@ jobs:
           $shader = (Resolve-Path shader/Shaders/Neural_Sharpen_HDR.fx).Path
           $include = (Resolve-Path headers/Shaders).Path
           $cases = @()
-          foreach ($cs in 0,1,2,3) {
+          foreach ($cs in 0,1,2,3,4) {
             foreach ($model in 0,1,2,3,4) {
               $cases += @{cs=$cs;model=$model;motion=1;debug=0;osd=0;fp16=0;manual=0}
             }
@@ -75,11 +75,27 @@ jobs:
           $cases += @{cs=2;model=2;motion=0;debug=1;osd=0;fp16=0;manual=0}
           $cases += @{cs=1;model=4;motion=1;debug=1;osd=1;fp16=0;manual=0}
           $cases += @{cs=3;model=0;motion=1;debug=1;osd=1;fp16=1;manual=1}
+          foreach ($renderer in '0x09000','0x0A100','0x0C000','0x14200','0x14300','0x20000') {
+            $cases += @{cs=3;model=1;motion=1;debug=0;osd=1;fp16=0;manual=0;renderer=$renderer}
+          }
           $failed = 0
+          $entries = 0
           foreach ($c in $cases) {
-            Write-Host "CASE cs=$($c.cs) model=$($c.model) motion=$($c.motion) debug=$($c.debug) osd=$($c.osd) fp16=$($c.fp16) manual=$($c.manual)"
-            & $compiler --dxbc --shader-model 50 --width 3440 --height 1440 -I $include -D '__RENDERER__=0xB000' -D "BUFFER_COLOR_SPACE=$($c.cs)" -D 'BUFFER_COLOR_BIT_DEPTH=10' -D "NEURAL_SHARPEN_MODEL=$($c.model)" -D "ENABLE_MOTION_ADAPTATION=$($c.motion)" -D "ENABLE_DEBUG_VIEWS=$($c.debug)" -D "ENABLE_MOTION_OSD=$($c.osd)" -D "USE_FP16_CNN=$($c.fp16)" -D "ALLOW_MANUAL_COLOR_SPACE=$($c.manual)" -Fo unused.cso $shader
-            if ($LASTEXITCODE) { $failed++; Write-Host "CASE FAILED" } else { Write-Host "CASE PASSED" }
+            $renderer = if ($c.renderer) { $c.renderer } else { '0xB000' }
+            $id = [Convert]::ToInt32($renderer.Substring(2),16)
+            $expectMotion = ($c.motion -eq 1) -and ((($id -ge 0xB000) -and ($id -lt 0x10000)) -or ($id -ge 0x14300))
+            $expectEntries = 2 + [int]$expectMotion + 2 * [int]($expectMotion -and ($c.osd -eq 1))
+            Write-Host "CASE renderer=$renderer expected=$expectEntries cs=$($c.cs) model=$($c.model) motion=$($c.motion) debug=$($c.debug) osd=$($c.osd) fp16=$($c.fp16) manual=$($c.manual)"
+            $output = & $compiler --dxbc --shader-model 50 --width 3440 --height 1440 -I $include -D "__RENDERER__=$renderer" -D "BUFFER_COLOR_SPACE=$($c.cs)" -D 'BUFFER_COLOR_BIT_DEPTH=10' -D "NEURAL_SHARPEN_MODEL=$($c.model)" -D "ENABLE_MOTION_ADAPTATION=$($c.motion)" -D "ENABLE_DEBUG_VIEWS=$($c.debug)" -D "ENABLE_MOTION_OSD=$($c.osd)" -D "USE_FP16_CNN=$($c.fp16)" -D "ALLOW_MANUAL_COLOR_SPACE=$($c.manual)" -Fo unused.cso $shader
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Host $_ }
+            $actual = @($output | Where-Object { $_ -match '^PASS .*bytes\)
+          }
+          Write-Host "SUMMARY cases=$($cases.Count) failed=$failed entry_points=$entries"
+          if ($failed) { exit 1 }
+ }).Count
+            $entries += $actual
+            if ($code -or $actual -ne $expectEntries) { $failed++; Write-Host "CASE FAILED expected=$expectEntries actual=$actual exit=$code" } else { Write-Host "CASE PASSED" }
           }
           Write-Host "SUMMARY cases=$($cases.Count) failed=$failed"
           if ($failed) { exit 1 }
