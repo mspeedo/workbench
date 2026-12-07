@@ -1,0 +1,85 @@
+name: Standalone neural sharpen compile
+on:
+  push:
+    branches: [test/neural-sharpen-hdr-compile]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Fetch pinned shader and upstream compiler
+        shell: pwsh
+        run: |
+          git clone --no-checkout https://github.com/crosire/reshade.git reshade
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C reshade checkout e613e4daccf26a12c80d95603cc6a8a0cb11e67c
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C reshade submodule update --init --recursive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git clone --no-checkout https://github.com/mspeedo/QD-OLED-APL-FIXER.git shader
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C shader checkout 689cc1b5b387a610126fafb8a4ff4f3fe368a761
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git clone --depth 1 --branch slim https://github.com/crosire/reshade-shaders.git headers
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Enable compile-all entry points in upstream FXC
+        shell: pwsh
+        run: |
+          $p = 'reshade/tools/fxc.cpp'
+          $src = Get-Content $p -Raw
+          $src = $src.Replace(' || (generate_dxbc && entry_point_name == nullptr)', '')
+          $marker = 'std::basic_string<char> code, assembly;'
+          if (!$src.Contains($marker)) { throw 'FXC insertion point missing' }
+          $insertion = @'
+          if (generate_dxbc && entry_point_name == nullptr)
+          {
+            if (backend->module().entry_points.empty()) return 3;
+            for (const auto &ep : backend->module().entry_points)
+            {
+              std::string binary, listing, errors;
+              if (!backend->assemble_code_for_entry_point(ep.first, binary, listing, errors) || binary.empty())
+              {
+                std::cerr << "FAIL " << ep.first << ": " << errors << std::endl;
+                return 2;
+              }
+              std::cout << "PASS " << ep.first << " (" << binary.size() << " bytes)" << std::endl;
+            }
+            return 0;
+          }
+          '@
+          $src = $src.Replace($marker, $insertion + "`n" + $marker)
+          Set-Content $p $src
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build upstream ReShade FX compiler
+        shell: pwsh
+        run: |
+          $solution = (Resolve-Path reshade).Path + '\'
+          msbuild reshade/ReShadeFXC.vcxproj /m /p:Configuration=Release /p:Platform=x64 "/p:SolutionDir=$solution" /p:PlatformToolset=v143 /verbosity:minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile configuration matrix to DXBC SM5
+        shell: pwsh
+        run: |
+          $compiler = (Resolve-Path reshade/bin/x64/Release/fxc.exe).Path
+          $shader = (Resolve-Path shader/Shaders/Neural_Sharpen_HDR.fx).Path
+          $include = (Resolve-Path headers/Shaders).Path
+          $cases = @()
+          foreach ($cs in 0,1,2,3) {
+            foreach ($model in 0,1,2,3,4) {
+              $cases += @{cs=$cs;model=$model;motion=1;debug=0;osd=0;fp16=0;manual=0}
+            }
+          }
+          $cases += @{cs=3;model=1;motion=0;debug=0;osd=0;fp16=0;manual=0}
+          $cases += @{cs=2;model=2;motion=0;debug=1;osd=0;fp16=0;manual=0}
+          $cases += @{cs=1;model=4;motion=1;debug=1;osd=1;fp16=0;manual=0}
+          $cases += @{cs=3;model=0;motion=1;debug=1;osd=1;fp16=1;manual=1}
+          $failed = 0
+          foreach ($c in $cases) {
+            Write-Host "CASE cs=$($c.cs) model=$($c.model) motion=$($c.motion) debug=$($c.debug) osd=$($c.osd) fp16=$($c.fp16) manual=$($c.manual)"
+            & $compiler --dxbc --shader-model 50 --width 3440 --height 1440 -I $include -D '__RENDERER__=0xB000' -D "BUFFER_COLOR_SPACE=$($c.cs)" -D 'BUFFER_COLOR_BIT_DEPTH=10' -D "NEURAL_SHARPEN_MODEL=$($c.model)" -D "ENABLE_MOTION_ADAPTATION=$($c.motion)" -D "ENABLE_DEBUG_VIEWS=$($c.debug)" -D "ENABLE_MOTION_OSD=$($c.osd)" -D "USE_FP16_CNN=$($c.fp16)" -D "ALLOW_MANUAL_COLOR_SPACE=$($c.manual)" -Fo unused.cso $shader
+            if ($LASTEXITCODE) { $failed++; Write-Host "CASE FAILED" } else { Write-Host "CASE PASSED" }
+          }
+          Write-Host "SUMMARY cases=$($cases.Count) failed=$failed"
+          if ($failed) { exit 1 }
