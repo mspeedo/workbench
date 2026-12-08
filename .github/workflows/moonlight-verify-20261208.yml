@@ -1,0 +1,48 @@
+name: Verify Moonlight OTA 20261208
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/moonlight-verify-20261208.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify artifact and public repository
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flatpak ostree python3-gi gir1.2-ostree-1.0
+          gh run download 48011290978 -R mspeedo/moonlight-qt -n Moonlight-development-7de09b8e2b20
+          bundle=Moonlight-development-7de09b8e2b20.flatpak
+          test -s "$bundle"
+          base=https://pub-3a75f66f021b46f3a095b41d1a3c553b.r2.dev/flatpak
+          for f in moonlight-latest.json moonlight-fork.flatpakrepo summary summary.sig; do
+            curl -fsSL --retry 3 "$base/$f" -o "$f"
+            test -s "$f"
+          done
+          jq -e '.git_commit == "7de09b8e2b20782854bc004d6443a77b71906613"' moonlight-latest.json
+          test "$(git ls-remote https://github.com/mspeedo/moonlight-qt.git refs/heads/development | cut -f1)" = 7de09b8e2b20782854bc004d6443a77b71906613
+          cat moonlight-latest.json
+          export base bundle
+          /usr/bin/python3 - <<'PY'
+          import configparser,base64,os
+          from gi.repository import GLib
+          c=configparser.ConfigParser(); c.read('moonlight-fork.flatpakrepo')
+          s=c['Flatpak Repo']; assert s['Url'].rstrip('/')==os.environ['base']
+          key=base64.b64decode(s['GPGKey']); open('public.gpg','wb').write(key)
+          data=open(os.environ['bundle'],'rb').read()
+          assert os.environ['base'].encode() in data, 'remote URL missing'
+          assert key in data, 'public key missing from bundle'
+          print('Bundle contains matching public key and remote URL')
+          PY
+          gpg --show-keys --with-colons public.gpg | grep '685228A6E6655B0EE9118B08122B320620C0E265'
+          ostree --repo=verify-repo init --mode=archive
+          ostree --repo=verify-repo remote add --gpg-import=public.gpg --set=gpg-verify-summary=true moonlight "$base"
+          ostree --repo=verify-repo remote summary moonlight
+          ostree --repo=verify-repo pull --commit-metadata-only moonlight app/com.moonlight_stream.Moonlight/x86_64/master
+          ostree --repo=verify-repo show --gpg-verify-remote=moonlight moonlight:app/com.moonlight_stream.Moonlight/x86_64/master
+          test "$(ostree --repo=verify-repo rev-parse moonlight:app/com.moonlight_stream.Moonlight/x86_64/master)" = a3b759c5e1cb21b14f2fd066642f97c72f3e24e21e7829cd902a867aa8302e7e
+          echo 'Public signed summary and commit verified'
