@@ -1,0 +1,69 @@
+name: December Sunshine maintenance
+on:
+  push:
+    branches: [main]
+    paths: ['maintenance/dec8-request.json']
+permissions:
+  contents: read
+concurrency:
+  group: sunshine-dec8
+  cancel-in-progress: false
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Review native merges
+        run: python3 maintenance/dec8-merge.py
+      - name: Publish approved commits and locate push build
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(jq -r .mode maintenance/dec8-request.json)" == apply ]] || exit 0
+          p="$RUNNER_TEMP/approved.json"
+          report="$GITHUB_WORKSPACE/maintenance/results/dec8-report.txt"
+          gh auth setup-git
+          for pair in moonlight-common-c:master:common:cf Sunshine:development:sunshine:sf; do
+            IFS=: read -r repo branch key old <<< "$pair"
+            cd "$RUNNER_TEMP/$repo"
+            sha=$(jq -er ".$key" "$p")
+            expected=$(jq -er ".$old" "$p")
+            test "$(git rev-parse HEAD)" = "$sha"
+            test "$(git ls-remote origin refs/heads/$branch | cut -f1)" = "$expected"
+          done
+          for pair in moonlight-common-c:master:common Sunshine:development:sunshine; do
+            IFS=: read -r repo branch key <<< "$pair"
+            cd "$RUNNER_TEMP/$repo"
+            sha=$(jq -er ".$key" "$p")
+            git -c core.hooksPath=/dev/null push origin HEAD:refs/heads/$branch
+            test "$(git ls-remote origin refs/heads/$branch | cut -f1)" = "$sha"
+            echo "PUSH_VERIFIED $repo $sha" >> "$report"
+          done
+          for i in {1..18}; do
+            result=$(gh api "repos/mspeedo/Sunshine/actions/workflows/manual-windows-build.yml/runs?branch=development&event=push&head_sha=$sha&per_page=10")
+            if [[ "$(jq '.total_count' <<< "$result")" != 0 ]]; then
+              jq -c '.workflow_runs[0] | {id,html_url,head_sha,status,conclusion,event}' <<< "$result" | tee -a "$report"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Installer run not found yet; do not dispatch duplicate" >> "$report"
+          exit 1
+      - name: Publish report
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=maintenance/results/dec8-report.txt
+          sha=$(gh api "repos/mspeedo/workbench/contents/$p?ref=main" --jq .sha 2>/dev/null || true)
+          base64 -w0 "$p" > "$RUNNER_TEMP/report.b64"
+          jq -n --rawfile content "$RUNNER_TEMP/report.b64" --arg sha "$sha" --arg message "December maintenance report $GITHUB_RUN_ID" '{message:$message,branch:"main",content:$content} + (if $sha=="" then {} else {sha:$sha} end)' > "$RUNNER_TEMP/report.json"
+          gh api --method PUT "repos/mspeedo/workbench/contents/$p" --input "$RUNNER_TEMP/report.json" --jq .commit.sha
