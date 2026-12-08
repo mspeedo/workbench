@@ -1,0 +1,91 @@
+name: December Moonlight reviewed integration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/moonlight-reviewed-20261208.yml']
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate existing Common C merge and integrate audited Qt revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git config --global user.name mspeedo
+          git config --global user.email mspeedo@users.noreply.github.com
+          git clone --no-tags -b master https://github.com/mspeedo/moonlight-common-c.git common
+          cd common
+          git remote add upstream https://github.com/moonlight-stream/moonlight-common-c.git
+          git fetch --no-tags upstream master
+          common_sha=$(git rev-parse HEAD)
+          test "$common_sha" = 282fc122d8515d6e2407a2e80435a0d693439f47
+          test "$(git rev-parse upstream/master)" = f007641bd148a0d2f3b611178f4f606facb9156b
+          test "$(git rev-parse HEAD^1)" = 4d7227253d0ce2c0b399e3915f0a943858e59cc6
+          test "$(git rev-parse HEAD^2)" = "$(git rev-parse upstream/master)"
+          test "$(git diff --name-only HEAD^1 HEAD)" = nanors
+          git diff --exit-code HEAD^2 HEAD -- nanors
+          git submodule update --init --recursive
+          test "$(git -C nanors rev-parse HEAD)" = 5438d0e7a3740edd3986b3d844a0988113bfa228
+          git -C nanors log --oneline a9b1636f9c98dbfdd0daeaf6982ccd24d1c30f29..HEAD
+          git -C nanors diff --stat a9b1636f9c98dbfdd0daeaf6982ccd24d1c30f29 HEAD
+          cmake -S . -B "$RUNNER_TEMP/common-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/common-build" -j2
+          echo "COMMON_SHA=$common_sha"
+          cd "$RUNNER_TEMP"
+          git clone --no-tags -b development https://github.com/mspeedo/moonlight-qt.git qt
+          cd qt
+          git remote add upstream https://github.com/moonlight-stream/moonlight-qt.git
+          git fetch --no-tags upstream master
+          test "$(git rev-parse HEAD)" = 566184b6d75275228b3c55dc27bf9c25aaee5342
+          test "$(git rev-parse upstream/master)" = 3311ef3b425c402994c8332787a3fbc399ad0ae4
+          test "$(git merge-base HEAD upstream/master)" = 990229fbb8bd31348adb773c1a3f0a624145cb1d
+          git merge --no-ff --no-commit upstream/master || test -f .git/MERGE_HEAD
+          test "$(git diff --name-only --diff-filter=U)" = app/app.pro
+          export common_sha
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path('app/app.pro')
+          lines = p.read_text().splitlines(keepends=True)
+          i = lines.index('<<<<<<< HEAD\n')
+          j = lines.index('>>>>>>> upstream/master\n', i)
+          hunk = lines[i:j+1]
+          assert len(hunk) == 5 and hunk[1].strip().rstrip(chr(92)).strip() == 'backend/remote_sunshine_config.h' and hunk[2] == '=======\n' and hunk[3].strip().rstrip(chr(92)).strip() == 'backend/opensslutils.h', hunk
+          p.write_text(''.join(lines[:i] + [hunk[3], hunk[1]] + lines[j+1:]))
+          p = Path('com.moonlight_stream.Moonlight.yaml')
+          s = p.read_text()
+          old = 'url: https://github.com/mspeedo/moonlight-common-c.git\n        commit: 4d7227253d0ce2c0b399e3915f0a943858e59cc6'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'url: https://github.com/mspeedo/moonlight-common-c.git\n        commit: ' + os.environ['common_sha']))
+          PY
+          git add app/app.pro com.moonlight_stream.Moonlight.yaml
+          git update-index --cacheinfo "160000,$common_sha,moonlight-common-c/moonlight-common-c"
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          test "$(git config -f .gitmodules --get submodule.moonlight-common-c/moonlight-common-c.url)" = https://github.com/mspeedo/moonlight-common-c.git
+          test "$(git ls-files -s moonlight-common-c/moonlight-common-c | awk '{print $2}')" = "$common_sha"
+          expected=$(printf '%s\n' app/app.pro app/backend/identitymanager.cpp app/backend/nvpairingmanager.cpp app/backend/opensslutils.h app/main.cpp app/streaming/video/ffmpeg-renderers/sdlvid.cpp com.moonlight_stream.Moonlight.yaml moonlight-common-c/moonlight-common-c)
+          test "$(git diff --cached --name-only)" = "$expected"
+          git diff --cached --exit-code upstream/master -- app/backend/identitymanager.cpp app/backend/nvpairingmanager.cpp app/backend/opensslutils.h app/streaming/video/ffmpeg-renderers/sdlvid.cpp
+          git diff --cached -- app/app.pro app/main.cpp com.moonlight_stream.Moonlight.yaml moonlight-common-c/moonlight-common-c
+          git commit -m "Merge upstream Moonlight master and update Common C pin" -m "Preserve remote Sunshine header registration alongside upstream OpenSSL utilities; synchronize existing Common C nanors merge. Preserve custom streaming and OTA configuration."
+          git log -1 --format='%H %P %s'
+      - name: Push only audited development branch
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          gh auth setup-git
+          cd "$RUNNER_TEMP/qt"
+          test "$(git ls-remote https://github.com/mspeedo/moonlight-common-c.git refs/heads/master | cut -f1)" = 282fc122d8515d6e2407a2e80435a0d693439f47
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = 566184b6d75275228b3c55dc27bf9c25aaee5342
+          git push origin HEAD:refs/heads/development
+          qt_sha=$(git rev-parse HEAD)
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = "$qt_sha"
+          echo "PUSHED_QT=$qt_sha"
