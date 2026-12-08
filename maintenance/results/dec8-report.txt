@@ -1,5 +1,5 @@
-Request dec8-inspect-2
-Run https://github.com/mspeedo/workbench/actions/runs/48006777784
+Request dec8-apply-1
+Run https://github.com/mspeedo/workbench/actions/runs/48006851886
 moonlight-common-c fork 4d7227253d0ce2c0b399e3915f0a943858e59cc6 upstream f007641bd148a0d2f3b611178f4f606facb9156b base ff760406382ab819c1d371e954ac6a3de4f9984a
 f007641 Bump nanors from `a9b1636` to `5438d0e`
 Sunshine fork 8ef1e24f1f172fe4937c3c1ea70084bb1eb8d93a upstream dd2d240ce5d2ef1f01292c0175d55893803add71 base 738edb646494753fed1a4e4155389ae8e6e11fba
@@ -5226,4 +5226,41 @@ Sunshine staged stat:
  uv.lock                                            | 200 ++++---
  vite.config.js                                     |  11 +
  65 files changed, 2968 insertions(+), 913 deletions(-)
-INSPECT_ONLY
+Final pin diff:
+diff --git a/package-lock.cmake b/package-lock.cmake
+index 0b928aad..5860e369 100644
+--- a/package-lock.cmake
++++ b/package-lock.cmake
+@@ -76,7 +76,7 @@ CPMDeclarePackage(libvirtualhid
+ # moonlight-common-c
+ # renovate: datasource=git-refs depName=mspeedo/moonlight-common-c
+ # ref=master
+-set(MOONLIGHT_COMMON_C_COMMIT 4d7227253d0ce2c0b399e3915f0a943858e59cc6)
++set(MOONLIGHT_COMMON_C_COMMIT 282fc122d8515d6e2407a2e80435a0d693439f47)
+ CPMDeclarePackage(moonlight-common-c
+         NAME moonlight-common-c
+         GIT_REPOSITORY https://github.com/mspeedo/moonlight-common-c.git
+diff --git a/packaging/linux/flatpak/modules/sunshine/moonlight-common-c.json b/packaging/linux/flatpak/modules/sunshine/moonlight-common-c.json
+index d68c0374..f415216f 100644
+--- a/packaging/linux/flatpak/modules/sunshine/moonlight-common-c.json
++++ b/packaging/linux/flatpak/modules/sunshine/moonlight-common-c.json
+@@ -8,7 +8,7 @@
+       "ref": "master"
+     },
+     "url": "https://github.com/mspeedo/moonlight-common-c.git",
+-    "commit": "4d7227253d0ce2c0b399e3915f0a943858e59cc6",
++    "commit": "282fc122d8515d6e2407a2e80435a0d693439f47",
+     "dest": "flatpak-cpm/moonlight-common-c"
+   }
+ ]
+diff --git a/third-party/moonlight-common-c b/third-party/moonlight-common-c
+index 4d722725..282fc122 160000
+--- a/third-party/moonlight-common-c
++++ b/third-party/moonlight-common-c
+@@ -1 +1 @@
+-Subproject commit 4d7227253d0ce2c0b399e3915f0a943858e59cc6
++Subproject commit 282fc122d8515d6e2407a2e80435a0d693439f47
+APPROVED 282fc122d8515d6e2407a2e80435a0d693439f47 33cf7c038855893a55f6dc83a2eac60a141c538c
+PUSH_VERIFIED moonlight-common-c 282fc122d8515d6e2407a2e80435a0d693439f47
+PUSH_VERIFIED Sunshine 33cf7c038855893a55f6dc83a2eac60a141c538c
+{"id":48006895824,"html_url":"https://github.com/mspeedo/Sunshine/actions/runs/48006895824","head_sha":"33cf7c038855893a55f6dc83a2eac60a141c538c","status":"in_progress","conclusion":null,"event":"push"}
