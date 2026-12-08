@@ -1,10 +1,13 @@
 {
-  "id": "dec8-inspect-2",
-  "mode": "inspect",
+  "id": "dec8-apply-1",
+  "mode": "apply",
   "heads": [
     "4d7227253d0ce2c0b399e3915f0a943858e59cc6",
     "f007641bd148a0d2f3b611178f4f606facb9156b",
     "8ef1e24f1f172fe4937c3c1ea70084bb1eb8d93a",
     "dd2d240ce5d2ef1f01292c0175d55893803add71"
-  ]
+  ],
+  "common_tree": "9797efbc46ad7b23a0f858f2c1a7d0f51d81dc7d",
+  "sunshine_tree": "200b13ca3f145517ae09245d338c20898be34460",
+  "date": "2026-12-08T07:56:00+01:00"
 }
