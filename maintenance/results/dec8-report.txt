@@ -1,5 +1,5 @@
-Request dec8-inspect-1
-Run https://github.com/mspeedo/workbench/actions/runs/48006577782
+Request dec8-inspect-2
+Run https://github.com/mspeedo/workbench/actions/runs/48006777784
 moonlight-common-c fork 4d7227253d0ce2c0b399e3915f0a943858e59cc6 upstream f007641bd148a0d2f3b611178f4f606facb9156b base ff760406382ab819c1d371e954ac6a3de4f9984a
 f007641 Bump nanors from `a9b1636` to `5438d0e`
 Sunshine fork 8ef1e24f1f172fe4937c3c1ea70084bb1eb8d93a upstream dd2d240ce5d2ef1f01292c0175d55893803add71 base 738edb646494753fed1a4e4155389ae8e6e11fba
@@ -5114,4 +5114,116 @@ index 04912b9b..ce8089dd 100644
  
      return 0;
    }
-ERROR Sunshine conflicts require review
+RESOLUTION ci-macos.yml: remove upstream-obsolete ICU root, keep fork OpenSSL 3 install and CMake path
+SOURCE CHECKS: encode_run identical; stream.cpp only two audio queue bounds changed; Windows capture unchanged; FEC range 0-100 and GameStream matrix default intact.
+Resolved macOS diff:
+diff --git a/.github/workflows/ci-macos.yml b/.github/workflows/ci-macos.yml
+index 2ccdab6b..3a6917d7 100644
+--- a/.github/workflows/ci-macos.yml
++++ b/.github/workflows/ci-macos.yml
+@@ -90,7 +90,6 @@ jobs:
+             graphviz \
+             node \
+             pkgconf \
+-            icu4c@78 \
+             miniupnpc \
+             openssl@3 \
+             opus \
+@@ -106,7 +105,7 @@ jobs:
+           python-version: ${{ env.PYTHON_VERSION }}
+ 
+       - name: Setup uv
+-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
++        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+         with:
+           enable-cache: true
+ 
+@@ -125,11 +124,6 @@ jobs:
+         env:
+           APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+         run: |
+-          icu4c_root="$(brew --prefix icu4c@78 2>/dev/null)"
+-          export CPPFLAGS="${CPPFLAGS:+${CPPFLAGS} }-I${icu4c_root}/include"
+-          export LDFLAGS="${LDFLAGS:+${LDFLAGS} }-L${icu4c_root}/lib"
+-          export LIBRARY_PATH="${icu4c_root}/lib${LIBRARY_PATH:+:${LIBRARY_PATH}}"
+-
+           mkdir -p build
+           cmake \
+             -B build \
+@@ -137,7 +131,6 @@ jobs:
+             -DBUILD_DOCS="${{ matrix.build_docs }}" \
+             -DBUILD_WERROR=ON \
+             -DCMAKE_BUILD_TYPE=Release \
+-            -DICU_ROOT="${icu4c_root}" \
+             -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3 2>/dev/null)" \
+             -DOpus_ROOT_DIR="$(brew --prefix opus 2>/dev/null)" \
+             -DQt6_DIR="$(brew --prefix qtbase 2>/dev/null)/lib/cmake/Qt6" \
+SUNSHINE_TREE 200b13ca3f145517ae09245d338c20898be34460
+Sunshine staged stat:
+.github/workflows/ci-archlinux.yml                 |   8 +-
+ .github/workflows/ci-flatpak.yml                   |   2 +-
+ .github/workflows/ci-homebrew.yml                  |   6 +
+ .github/workflows/ci-linux.yml                     |   2 +-
+ .github/workflows/ci-macos.yml                     |   9 +-
+ .github/workflows/ci-web.yml                       |   2 +-
+ .github/workflows/ci-windows.yml                   |   4 +-
+ .github/workflows/localize.yml                     |  22 -
+ README.md                                          |   1 -
+ cmake/dependencies/Boost_Sunshine.cmake            |   4 -
+ cmake/dependencies/ffmpeg.cmake                    |  83 +--
+ cmake/packaging/linux.cmake                        |   2 -
+ crowdin.yml                                        |  15 -
+ docs/building.md                                   |   1 -
+ docs/contributing.md                               |  60 +-
+ package-lock.cmake                                 |  13 +-
+ package-lock.json                                  | 655 ++++++++++-----------
+ package.json                                       |  18 +-
+ packaging/linux/Alpine/APKBUILD                    |   2 +-
+ packaging/linux/Arch/PKGBUILD                      |  19 +-
+ .../linux/flatpak/dev.lizardbyte.app.Sunshine.yml  |   3 +
+ packaging/linux/flatpak/modules/boost.json         |   2 +-
+ packaging/linux/flatpak/modules/ffmpeg-tools.json  |  53 ++
+ packaging/linux/flatpak/modules/ffmpeg.json        |  12 +-
+ .../flatpak/modules/sunshine/libvirtualhid.json    |   2 +-
+ packaging/sunshine.rb                              |  20 +-
+ patches/boost-locale-cmake-4.5.patch               |  11 -
+ scripts/linux_build.sh                             |   2 +-
+ scripts/macos_build.sh                             |   8 -
+ src/audio.cpp                                      |  28 +-
+ src/audio.h                                        |  27 +
+ src/httpcommon.cpp                                 |   3 +-
+ src/nvhttp.cpp                                     |  41 +-
+ src/nvhttp.h                                       |   2 +-
+ src/platform/common.h                              |  19 +-
+ src/platform/linux/kwingrab.cpp                    |   3 +-
+ src/platform/macos/av_audio.h                      |  18 +
+ src/platform/macos/av_audio.mm                     |  37 +-
+ src/platform/macos/microphone.mm                   |  10 +
+ src/platform/macos/sc_capture.h                    |  53 ++
+ src/platform/macos/sc_capture.mm                   |  90 ++-
+ src/platform/macos/vt_encoder.h                    | 148 ++++-
+ src/platform/macos/vt_encoder.mm                   | 370 ++++++++----
+ src/process.cpp                                    |   6 +-
+ src/stream.cpp                                     |   4 +-
+ src/system_tray.cpp                                |  54 +-
+ src/thread_safe.h                                  |  23 +-
+ src/video.cpp                                      |  42 +-
+ src_assets/macos/tray/macos-tray-locked.svg        |  18 +
+ src_assets/macos/tray/macos-tray-pausing.svg       |  20 +
+ src_assets/macos/tray/macos-tray-playing.svg       |  18 +
+ src_assets/macos/tray/macos-tray-sunshine.svg      |   8 +
+ tests/CMakeLists.txt                               |  22 +
+ .../integration/test_boost_version_consistency.cpp |   6 +-
+ tests/unit/platform/macos/test_av_audio.mm         | 113 +++-
+ tests/unit/platform/macos/test_sc_capture_loop.mm  | 434 ++++++++++++++
+ tests/unit/platform/macos/test_vt_encoder.mm       | 500 +++++++++++++++-
+ tests/unit/test_audio.cpp                          |  27 +
+ tests/unit/test_httpcommon.cpp                     |  37 ++
+ tests/unit/test_legacy_codec_roundtrip.cpp         | 160 +++--
+ tests/unit/test_nvhttp_https.cpp                   | 231 +++++++-
+ tests/unit/test_system_tray.cpp                    |  31 +
+ tests/unit/test_thread_safe.cpp                    |  26 +
+ uv.lock                                            | 200 ++++---
+ vite.config.js                                     |  11 +
+ 65 files changed, 2968 insertions(+), 913 deletions(-)
+INSPECT_ONLY
