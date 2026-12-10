@@ -1,0 +1,96 @@
+name: JMOD focused static follow-up
+on:
+  push:
+    branches: ['audit/jmod-1921']
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Static inspection only
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --proto '=https' --max-time 60 'https://github.com/rjohank/JMOD-Release/releases/download/v1.9.2.1/JMOD-MFG-RTX40-v1.9.2.1.zip' -o sample.zip
+          curl --fail --location --proto '=https' --max-time 60 'https://github.com/rjohank/JMOD-Release/releases/download/v1.8.2.0/JMOD-MFG-RTX40-v1.8.2.0.zip' -o old.zip
+          echo 'b77287d7e3f72148fcb042b0169200c9af9da53054033a0a4127c8f401401cd2  sample.zip' | sha256sum -c -
+          echo '1d383a8d9110b2181a92d775a9cbc5eb89af44d88118ee442e3370211819bf0c  old.zip' | sha256sum -c -
+          python -m pip install --quiet pefile==2024.8.26 capstone==5.0.6
+          python - <<'PY'
+          import zipfile,pefile,hashlib,re,json,collections
+          from capstone import Cs,CS_ARCH_X86,CS_MODE_64
+          from capstone.x86_const import X86_OP_MEM,X86_REG_RIP,X86_OP_REG,X86_OP_IMM
+          def emit(**x):print(json.dumps(x,ensure_ascii=True),flush=True)
+          def parse(b):
+              p=pefile.PE(data=b)
+              a={}
+              for t in ('DIRECTORY_ENTRY_IMPORT','DIRECTORY_ENTRY_DELAY_IMPORT'):
+                  for d in getattr(p,t,[]):
+                      for x in d.imports:a[x.address]=(d.dll.decode('ascii','replace'),x.name.decode('ascii','replace') if x.name else '#'+str(x.ordinal))
+              return p,a
+          def str_at(p,va):
+              rva=va-p.OPTIONAL_HEADER.ImageBase
+              if rva<0 or rva>=p.OPTIONAL_HEADER.SizeOfImage:return None
+              try:b=p.get_data(rva,240)
+              except:return None
+              for enc in ['ascii','utf-16le']:
+                  try:
+                      s=b.decode(enc,errors='ignore').split('\0')[0]
+                      if len(s)>=3 and re.fullmatch(r'[ -~]+',s): return s
+                  except:pass
+              return None
+          def scan(b,name,version):
+              p,a=parse(b)
+              emb=[]
+              for m in re.finditer(rb'MZ',b):
+                  o=m.start()
+                  if o==0 or o+64>=len(b):continue
+                  q=o+int.from_bytes(b[o+60:o+64],'little')
+                  if q+24>=len(b) or b[q:q+4]!=b'PE\0\0' or not 0<q-o<65536:continue
+                  try:
+                      e,ea=parse(b[o:])
+                      end=max([e.OPTIONAL_HEADER.SizeOfHeaders]+[s.PointerToRawData+s.SizeOfRawData for s in e.sections])
+                      cert=e.OPTIONAL_HEADER.DATA_DIRECTORY[4];end=max(end,cert.VirtualAddress+cert.Size)
+                      if end>len(b)-o:continue
+                      chunk=b[o:o+end]
+                      strings=[]
+                      for v in re.findall(rb'[ -~]{6,}',chunk):
+                          s=v.decode('ascii')
+                          if re.search(r'(?i)https?://|\.pdb|\.dll|\.exe|copyright|companyname|winhttp|wininet|ws2_32|login data|cryptunprotect|shader|dxil|directx|nvngx|renodx',s):strings.append(s[:200])
+                      emit(embedded_in=name,version=version,offset=o,size=end,sha=hashlib.sha256(chunk).hexdigest(),machine=hex(e.FILE_HEADER.Machine),sections=[s.Name.decode('ascii','replace').rstrip('\0') for s in e.sections],imports=sorted(set(d+'!'+n for d,n in ea.values())),exports=[x.name.decode('ascii','replace') for x in getattr(getattr(e,'DIRECTORY_ENTRY_EXPORT',None),'symbols',[]) if x.name][:100],strings=sorted(set(strings))[:100])
+                  except Exception as x:emit(embedded_parse_error=str(x),name=name,version=version,offset=o)
+              if version!='new':return
+              # Resolve nearby literal arguments to GetProcAddress, LoadLibrary and selected UI APIs; not full data-flow analysis.
+              md=Cs(CS_ARCH_X86,CS_MODE_64);md.detail=True;md.skipdata=True
+              hits=collections.defaultdict(list); unresolved=collections.Counter()
+              for sec in p.sections:
+                  if not sec.Characteristics & 0x20000000:continue
+                  prev=collections.deque(maxlen=12)
+                  for ins in md.disasm(sec.get_data(),p.OPTIONAL_HEADER.ImageBase+sec.VirtualAddress):
+                      if ins.id==0:prev.clear();continue
+                      if ins.mnemonic in ('call','jmp'):
+                          for op in ins.operands:
+                              if op.type!=X86_OP_MEM or op.mem.base!=X86_REG_RIP:continue
+                              pair=a.get(ins.address+ins.size+op.mem.disp)
+                              if not pair:continue
+                              n=pair[1]
+                              if n not in ['GetProcAddress','LoadLibraryA','LoadLibraryW','LoadLibraryExW','ShellExecuteW','GetAsyncKeyState','GetClipboardData']:continue
+                              found=[]
+                              for x in prev:
+                                  if x.mnemonic=='lea' and len(x.operands)==2 and x.operands[1].type==X86_OP_MEM and x.operands[1].mem.base==X86_REG_RIP:
+                                      v=str_at(p,x.address+x.size+x.operands[1].mem.disp)
+                                      if v:found.append(v)
+                              if found:hits[n].extend(found)
+                              else:unresolved[n]+=1
+                      prev.append(ins)
+              emit(file=name,nearby_literals={k:sorted(set(v))[:100] for k,v in hits.items()},unresolved=dict(unresolved))
+          for version,path in [('old','old.zip'),('new','sample.zip')]:
+              with zipfile.ZipFile(path) as z:
+                  for i in z.infolist():
+                      if i.is_dir() or i.file_size>100_000_000:continue
+                      b=z.read(i)
+                      if b.startswith(b'MZ') and (version=='new' and i.filename.endswith(('.jmod','winmm.dll')) or 'dlssnr.jmod' in i.filename):
+                          scan(b,i.filename,version)
+          
+          PY
