@@ -6,40 +6,95 @@ permissions: {}
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Static inspection only
         shell: bash
         run: |
           set -euo pipefail
           curl --fail --location --proto '=https' --max-time 60 'https://github.com/rjohank/JMOD-Release/releases/download/v1.9.2.1/JMOD-MFG-RTX40-v1.9.2.1.zip' -o sample.zip
+          curl --fail --location --proto '=https' --max-time 60 'https://github.com/rjohank/JMOD-Release/releases/download/v1.8.2.0/JMOD-MFG-RTX40-v1.8.2.0.zip' -o old.zip
           echo 'b77287d7e3f72148fcb042b0169200c9af9da53054033a0a4127c8f401401cd2  sample.zip' | sha256sum -c -
-          python -m pip install --quiet pefile==2024.8.26
+          echo '1d383a8d9110b2181a92d775a9cbc5eb89af44d88118ee442e3370211819bf0c  old.zip' | sha256sum -c -
+          python -m pip install --quiet pefile==2024.8.26 capstone==5.0.6
+          sudo apt-get -qq update
+          sudo apt-get -qq install osslsigncode
           python - <<'PY'
-          import zipfile, hashlib, re, math, collections, json, pefile
-          def out(x): print(json.dumps(x,ensure_ascii=True),flush=True)
-          def ent(b):
-              if not b: return 0
-              return round(-sum((v/len(b))*math.log2(v/len(b)) for v in collections.Counter(b).values()),2)
-          patterns = re.compile(r'https?://|\\AppData|Login Data|Local State|Cookies|CryptUnprotectData|wallet|discord|powershell|cmd\.exe|schtasks|CurrentVersion\\Run|CreateRemoteThread|WriteProcessMemory|VirtualAllocEx|WinHttp|InternetOpen|socket|https|password|token|keylog|clipboard|\\\\.\\',re.I)
-          with zipfile.ZipFile('sample.zip') as z:
-              for i in z.infolist():
-                  out({'file':i.filename,'size':i.file_size,'compressed':i.compress_size})
-                  if i.is_dir() or i.file_size > 100_000_000: continue
-                  b=z.read(i)
-                  out({'file':i.filename,'sha256':hashlib.sha256(b).hexdigest(),'entropy':ent(b)})
-                  if not b.startswith(b'MZ'): continue
-                  try:
-                      p=pefile.PE(data=b)
-                      out({'machine':hex(p.FILE_HEADER.Machine),'timestamp':p.FILE_HEADER.TimeDateStamp,'entry':hex(p.OPTIONAL_HEADER.AddressOfEntryPoint),'certificate_size':p.OPTIONAL_HEADER.DATA_DIRECTORY[4].Size,'sections':[{'name':s.Name.rstrip(b'\x00').decode('ascii','replace'),'entropy':round(s.get_entropy(),2),'size':s.SizeOfRawData,'flags':hex(s.Characteristics)} for s in p.sections]})
+          import zipfile, hashlib, re, collections, json, pathlib, subprocess, tempfile
+          import pefile
+          from capstone import Cs, CS_ARCH_X86, CS_MODE_64
+          from capstone.x86_const import X86_OP_MEM, X86_REG_RIP
+          
+          def emit(**x): print(json.dumps(x,ensure_ascii=True),flush=True)
+          rx=re.compile(r'(?i)https?://|(?:winhttp|wininet|ws2_32|urlmon|dnsapi|crypt32|bcrypt|ncrypt|wldap32)\.dll|(?:WinHttp|InternetOpen|InternetConnect|URLDownloadToFile|WSAStartup|CryptUnprotectData|CredRead|CredEnumerate|NtWriteVirtualMemory|NtCreateThreadEx|CreateRemoteThread|WriteProcessMemory|VirtualAllocEx|OpenProcess|CreateProcess|ShellExecute|SetWindowsHookEx|GetAsyncKeyState|GetClipboardData|RegSetValue|CreateService|StartService|TaskScheduler|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess|GetProcAddress|LoadLibrary)[A-Za-z0-9_]*|Login Data|Local State|Network\\Cookies|CurrentVersion\\Run|\\AppData\\|\\Startup\\|schtasks|powershell|cmd\.exe|discord.*token|wallet|keylog|webhook|telegram|https?://|[A-Za-z0-9.-]+\.(?:onion|xyz|ru|top|click)(?:/|\b)')
+          target=re.compile(r'(?i)WinHttp|Internet|URLDownload|WSA|socket|connect|send|recv|CryptUnprotect|CredRead|CredEnumerate|OpenProcess|RemoteThread|WriteProcessMemory|VirtualAllocEx|CreateProcess|ShellExecute|SetWindowsHook|GetAsyncKeyState|GetClipboardData|RegSetValue|CreateService|StartService|GetProcAddress|LoadLibrary|SetThreadContext|SuspendThread|VirtualProtect|IsDebuggerPresent')
+          def scan(path, deep):
+              result={}
+              with zipfile.ZipFile(path) as z:
+                  for i in z.infolist():
+                      if i.is_dir(): continue
+                      if i.file_size > 100_000_000: emit(skipped=i.filename);continue
+                      b=z.read(i); h=hashlib.sha256(b).hexdigest()
+                      if not b.startswith(b'MZ'):
+                          emit(non_pe=i.filename,size=len(b),sha=h,magic=b[:16].hex());continue
+                      try: p=pefile.PE(data=b)
+                      except Exception as e: emit(error=i.filename,reason=str(e));continue
+                      imp={}; byaddr={}
                       for typ in ['DIRECTORY_ENTRY_IMPORT','DIRECTORY_ENTRY_DELAY_IMPORT']:
                           for d in getattr(p,typ,[]):
-                              out({'type':typ,'dll':d.dll.decode('ascii','replace'),'imports':[x.name.decode('ascii','replace') if x.name else '#'+str(x.ordinal) for x in d.imports]})
-                      if hasattr(p,'DIRECTORY_ENTRY_EXPORT'):
-                          out({'exports':[e.name.decode('ascii','replace') for e in p.DIRECTORY_ENTRY_EXPORT.symbols if e.name][:100]})
-                      a=re.findall(rb'[ -~]{6,}',b)
-                      u=re.findall(rb'(?:[ -~]\x00){6,}',b)
-                      matches=set(s for s in [x.decode('ascii','replace') for x in a]+[x.decode('utf-16le','replace') for x in u] if patterns.search(s))
-                      out({'interesting_strings':sorted(s[:400] for s in matches)[:150],'total_matches':len(matches)})
-                  except Exception as e: out({'parse_error':str(e)})
+                              dll=d.dll.decode('ascii','replace').lower()
+                              for x in d.imports:
+                                  n=x.name.decode('ascii','replace') if x.name else '#'+str(x.ordinal)
+                                  imp.setdefault(dll,set()).add(n); byaddr[x.address]=n
+                      names={d+'!'+n for d,ns in imp.items() for n in ns}
+                      result[i.filename]=(h,names)
+                      if not deep: continue
+                      strings=set()
+                      for s in re.findall(rb'[ -~]{5,}',b):
+                          s=s.decode('ascii','replace')
+                          if rx.search(s): strings.add(s[:300])
+                      for s in re.findall(rb'(?:[ -~]\x00){5,}',b):
+                          s=s.decode('utf-16le','replace')
+                          if rx.search(s): strings.add(s[:300])
+                      overlay=p.get_overlay_data_start_offset()
+                      cert=p.OPTIONAL_HEADER.DATA_DIRECTORY[4]
+                      cert_range=(cert.VirtualAddress,cert.VirtualAddress+cert.Size)
+                      extra=(len(b)-overlay if overlay is not None else 0)
+                      extra_noncert=extra-max(0,min(len(b),cert_range[1])-max(overlay or len(b),cert_range[0]))
+                      embedded=[]
+                      for m in re.finditer(rb'MZ',b):
+                          o=m.start()
+                          if o==0 or o+64>=len(b): continue
+                          q=o+int.from_bytes(b[o+60:o+64],'little')
+                          if q+24<len(b) and b[q:q+4]==b'PE\0\0' and 0<q-o<65536: embedded.append(o)
+                      emit(file=i.filename,sha=h,overlay_bytes=extra,noncert_overlay=extra_noncert,embedded_pe_offsets=embedded[:30],certificate_size=cert.Size,tls_callbacks_present=bool(getattr(getattr(p,'DIRECTORY_ENTRY_TLS',None),'struct',None) and p.DIRECTORY_ENTRY_TLS.struct.AddressOfCallBacks),rwx=[s.Name.decode('ascii','replace').rstrip('\0') for s in p.sections if s.Characteristics&0xe0000000==0xe0000000],suspicious_imports=sorted(n for n in names if target.search(n)),strings=sorted(strings)[:120],string_count=len(strings))
+                      if cert.Size:
+                          with tempfile.NamedTemporaryFile(suffix='.dll') as f:
+                              f.write(b);f.flush()
+                              try:
+                                  x=subprocess.run(['osslsigncode','verify','-in',f.name],capture_output=True,text=True,timeout=25)
+                                  emit(signature=i.filename,returncode=x.returncode,output=(x.stdout+x.stderr)[-7000:])
+                              except Exception as e: emit(signature_error=str(e))
+                      if not i.filename.endswith('winmm.dll') and not i.filename.endswith('.jmod'): continue
+                      # Linear sweep, indirect calls to known IAT entries; coverage is approximate.
+                      md=Cs(CS_ARCH_X86,CS_MODE_64);md.detail=True;md.skipdata=True
+                      hits=collections.Counter(); sys=0
+                      for sec in p.sections:
+                          if not sec.Characteristics & 0x20000000: continue
+                          for ins in md.disasm(sec.get_data(),p.OPTIONAL_HEADER.ImageBase+sec.VirtualAddress):
+                              if ins.id==0: continue
+                              if ins.mnemonic=='syscall': sys+=1
+                              if ins.mnemonic not in ('call','jmp'): continue
+                              for op in ins.operands:
+                                  if op.type==X86_OP_MEM and op.mem.base==X86_REG_RIP:
+                                      n=byaddr.get(ins.address+ins.size+op.mem.disp)
+                                      if n and target.search(n): hits[n]+=1
+                      emit(disassembly=i.filename,iat_reference_counts=dict(hits),linear_syscall_count=sys)
+              return result
+          old=scan('old.zip',False);new=scan('sample.zip',True)
+          emit(added=sorted(new.keys()-old.keys()),removed=sorted(old.keys()-new.keys()),identical=sorted(k for k in old.keys()&new.keys() if old[k][0]==new[k][0]))
+          for k in sorted(old.keys()&new.keys()):
+              if old[k][0]!=new[k][0]:
+                  emit(diff=k,new_imports=sorted(new[k][1]-old[k][1]),removed_imports=sorted(old[k][1]-new[k][1]))
+          
           PY
