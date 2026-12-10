@@ -1,0 +1,45 @@
+name: JMOD static security audit
+on:
+  push:
+    branches: ['audit/jmod-1921']
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Static inspection only
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --proto '=https' --max-time 60 'https://github.com/rjohank/JMOD-Release/releases/download/v1.9.2.1/JMOD-MFG-RTX40-v1.9.2.1.zip' -o sample.zip
+          echo 'b77287d7e3f72148fcb042b0169200c9af9da53054033a0a4127c8f401401cd2  sample.zip' | sha256sum -c -
+          python -m pip install --quiet pefile==2024.8.26
+          python - <<'PY'
+          import zipfile, hashlib, re, math, collections, json, pefile
+          def out(x): print(json.dumps(x,ensure_ascii=True),flush=True)
+          def ent(b):
+              if not b: return 0
+              return round(-sum((v/len(b))*math.log2(v/len(b)) for v in collections.Counter(b).values()),2)
+          patterns = re.compile(r'https?://|\\AppData|Login Data|Local State|Cookies|CryptUnprotectData|wallet|discord|powershell|cmd\.exe|schtasks|CurrentVersion\\Run|CreateRemoteThread|WriteProcessMemory|VirtualAllocEx|WinHttp|InternetOpen|socket|https|password|token|keylog|clipboard|\\\\.\\',re.I)
+          with zipfile.ZipFile('sample.zip') as z:
+              for i in z.infolist():
+                  out({'file':i.filename,'size':i.file_size,'compressed':i.compress_size})
+                  if i.is_dir() or i.file_size > 100_000_000: continue
+                  b=z.read(i)
+                  out({'file':i.filename,'sha256':hashlib.sha256(b).hexdigest(),'entropy':ent(b)})
+                  if not b.startswith(b'MZ'): continue
+                  try:
+                      p=pefile.PE(data=b)
+                      out({'machine':hex(p.FILE_HEADER.Machine),'timestamp':p.FILE_HEADER.TimeDateStamp,'entry':hex(p.OPTIONAL_HEADER.AddressOfEntryPoint),'certificate_size':p.OPTIONAL_HEADER.DATA_DIRECTORY[4].Size,'sections':[{'name':s.Name.rstrip(b'\x00').decode('ascii','replace'),'entropy':round(s.get_entropy(),2),'size':s.SizeOfRawData,'flags':hex(s.Characteristics)} for s in p.sections]})
+                      for typ in ['DIRECTORY_ENTRY_IMPORT','DIRECTORY_ENTRY_DELAY_IMPORT']:
+                          for d in getattr(p,typ,[]):
+                              out({'type':typ,'dll':d.dll.decode('ascii','replace'),'imports':[x.name.decode('ascii','replace') if x.name else '#'+str(x.ordinal) for x in d.imports]})
+                      if hasattr(p,'DIRECTORY_ENTRY_EXPORT'):
+                          out({'exports':[e.name.decode('ascii','replace') for e in p.DIRECTORY_ENTRY_EXPORT.symbols if e.name][:100]})
+                      a=re.findall(rb'[ -~]{6,}',b)
+                      u=re.findall(rb'(?:[ -~]\x00){6,}',b)
+                      matches=set(s for s in [x.decode('ascii','replace') for x in a]+[x.decode('utf-16le','replace') for x in u] if patterns.search(s))
+                      out({'interesting_strings':sorted(s[:400] for s in matches)[:150],'total_matches':len(matches)})
+                  except Exception as e: out({'parse_error':str(e)})
+          PY
