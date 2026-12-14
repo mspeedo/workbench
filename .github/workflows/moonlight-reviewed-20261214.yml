@@ -1,0 +1,171 @@
+name: December 14 Moonlight reviewed integration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/moonlight-reviewed-20261214.yml']
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Review and build Common C, integrate Qt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git config --global user.name mspeedo
+          git config --global user.email mspeedo@users.noreply.github.com
+          git clone --no-tags -b master https://github.com/mspeedo/moonlight-common-c.git common
+          cd common
+          git remote add upstream https://github.com/moonlight-stream/moonlight-common-c.git
+          git fetch --no-tags upstream master
+          test "$(git rev-parse HEAD)" = 282fc122d8515d6e2407a2e80435a0d693439f47
+          test "$(git rev-parse upstream/master)" = 268247a0165e806bfd842b4adb2442b269213e04
+          test "$(git merge-base HEAD upstream/master)" = f007641bd148a0d2f3b611178f4f606facb9156b
+          git merge --no-ff --no-commit upstream/master || test -f .git/MERGE_HEAD
+          test "$(git diff --name-only --diff-filter=U)" = src/RtpVideoQueue.c
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src/RtpVideoQueue.c')
+          s=p.read_text()
+          a=s.index('<<<<<<< HEAD\n')
+          b=s.index('=======\n',a)
+          c=s.index('>>>>>>> upstream/master\n',b)
+          ours=s[a+len('<<<<<<< HEAD\n'):b]
+          theirs=s[b+len('=======\n'):c]
+          assert 'queue->fecPercentage = incomingFecPercentage;' in ours
+          assert 'queue->bufferDataPackets = bufferDataPackets;' in theirs
+          assert 'queue->fecPercentage = fecPercentage;' in theirs
+          assert 'queue->bufferParityPackets = bufferParityPackets;' in theirs
+          s=s[:a]+theirs+s[c+len('>>>>>>> upstream/master\n'):]
+          # Use a single parsed percentage for validation and frame-level accounting.
+          old='    uint32_t incomingFecPercentage = (nvPacket->fecInfo & 0xFF0) >> 4;\n'
+          assert s.count(old)==1
+          s=s.replace(old,'')
+          assert s.count('incomingFecPercentage')==1
+          s=s.replace('incomingFecPercentage','fecPercentage')
+          assert 'bufferDataPackets + bufferParityPackets > RS8_DATA_SHARDS_MAX' in s
+          assert s.index('uint32_t fecPercentage =') < s.index('else if (fecPercentage != 0)')
+          assert 'multiFecCapable' not in s
+          p.write_text(s)
+          PY
+          git add src/RtpVideoQueue.c
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          git diff --cached --exit-code -- src/FecFrameStats.h src/VideoStreamExtensions.h
+          git diff --cached -- src/RtpVideoQueue.c src/RtpVideoQueue.h src/VideoStream.c
+          git diff --cached upstream/master -- src/RtpVideoQueue.c src/RtpVideoQueue.h src/VideoStream.c src/FecFrameStats.h src/VideoStreamExtensions.h
+          git grep -n -E 'LiGetFecFrameStats|LiGetRTPVideoStats|frameFecEnabled|frameFecRecoveryUsed' -- src
+          git submodule update --init --recursive
+          cmake -S . -B "$RUNNER_TEMP/common-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/common-build" -j2
+          cmake -S . -B "$RUNNER_TEMP/common-debug" -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/common-debug" -j2
+          # Exercise the new PIN API and exported custom telemetry on an initialized library.
+          cat > "$RUNNER_TEMP/smoke.c" <<'EOF'
+          #include "Limelight.h"
+          #include "FecFrameStats.h"
+          #include <assert.h>
+          #include <ctype.h>
+          #include <string.h>
+          int main(void) {
+              for (int i=0;i<32;i++) {
+                  char* p=LiGeneratePairingPin();
+                  assert(p && strlen(p)==4);
+                  for(int j=0;j<4;j++) assert(isdigit((unsigned char)p[j]));
+                  LiFreePairingPin(p);
+              }
+              FEC_FRAME_STATS s;
+              LiGetFecFrameStats(&s);
+              assert(s.recoveredFrames==0 && s.failedFrames==0);
+              return 0;
+          }
+          EOF
+          cc -I src "$RUNNER_TEMP/smoke.c" -L "$RUNNER_TEMP/common-build" -Wl,-rpath,"$RUNNER_TEMP/common-build" -lmoonlight-common-c -o "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke"
+          git commit -m "Merge upstream Common C master and preserve per-frame FEC statistics" -m "Use upstream validated shard counts and single FEC percentage while retaining fork frame-level recovery accounting and exported telemetry."
+          common_sha=$(git rev-parse HEAD)
+          git log -1 --format='%H %P %s'
+          echo "COMMON_SHA=$common_sha"
+          cd "$RUNNER_TEMP"
+          git clone --no-tags -b development https://github.com/mspeedo/moonlight-qt.git qt
+          cd qt
+          git remote add upstream https://github.com/moonlight-stream/moonlight-qt.git
+          git fetch --no-tags upstream master
+          test "$(git rev-parse HEAD)" = 7de09b8e2b20782854bc004d6443a77b71906613
+          test "$(git rev-parse upstream/master)" = c8b3e89113a08457ca3ec0d17a8dbc822f3d581e
+          test "$(git merge-base HEAD upstream/master)" = 3311ef3b425c402994c8332787a3fbc399ad0ae4
+          git merge --no-ff --no-commit upstream/master || test -f .git/MERGE_HEAD
+          expected=$(printf '%s\n' app/streaming/video/ffmpeg-renderers/plvk.cpp moonlight-common-c/moonlight-common-c)
+          test "$(git diff --name-only --diff-filter=U)" = "$expected"
+          export common_sha
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p=Path('app/streaming/video/ffmpeg-renderers/plvk.cpp')
+          s=p.read_text()
+          a=s.index('<<<<<<< HEAD\n')
+          b=s.index('=======\n',a)
+          c=s.index('>>>>>>> upstream/master\n',b)
+          ours=s[a+len('<<<<<<< HEAD\n'):b]
+          theirs=s[b+len('=======\n'):c]
+          assert 'pl_swapchain_colorspace_hint' in ours and 'std::vector<pl_overlay>' in theirs
+          k=ours.index('    // Fixed storage:')
+          overlay=ours[k:]
+          assert 'pl_overlay overlays[kOverlayCount];' in overlay
+          s=s[:a]+overlay+s[c+len('>>>>>>> upstream/master\n'):]
+          # Native auto-merge placed the upstream hint after submission and dynamic depth handling.
+          start=s.index('void PlVkRenderer::renderFrame(AVFrame *frame)')
+          end=s.index('bool PlVkRenderer::testRenderFrame',start)
+          r=s[start:end]
+          assert r.count('if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace))')==1
+          assert r.index('if (!pl_swapchain_submit_frame(m_Swapchain))',r.index('// Submit the frame for display')) < r.index('if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace))')
+          assert 'ImageAdjustments::snapshot()' in r and 'm_HasActiveOverlayState.load' in r
+          p.write_text(s)
+          p=Path('com.moonlight_stream.Moonlight.yaml')
+          s=p.read_text()
+          old='url: https://github.com/mspeedo/moonlight-common-c.git\n        commit: 282fc122d8515d6e2407a2e80435a0d693439f47'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'url: https://github.com/mspeedo/moonlight-common-c.git\n        commit: '+os.environ['common_sha']))
+          PY
+          git add app/streaming/video/ffmpeg-renderers/plvk.cpp com.moonlight_stream.Moonlight.yaml
+          git update-index --cacheinfo "160000,$common_sha,moonlight-common-c/moonlight-common-c"
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          test "$(git config -f .gitmodules --get submodule.moonlight-common-c/moonlight-common-c.url)" = https://github.com/mspeedo/moonlight-common-c.git
+          test "$(git ls-files -s moonlight-common-c/moonlight-common-c | awk '{print $2}')" = "$common_sha"
+          git diff --cached --exit-code -- .gitmodules .github/workflows/build-vrr-flatpak.yml .github/scripts/publish-flatpak-r2.sh app/gui/SettingsView.qml app/streaming/video/ffmpeg.cpp app/streaming/video/ffmpeg-renderers/pacer app/streaming/video/overlaymanager.cpp app/streaming/video/overlaymanager.h
+          git diff --cached --exit-code upstream/master -- app/backend/nvpairingmanager.cpp app/backend/nvpairingmanager.h app/backend/nvhttp.cpp app/backend/nvhttp.h
+          test "$(grep -c 'COMMON_C_DIR/src/Pairing.c' moonlight-common-c/moonlight-common-c.pro)" = 1
+          grep -n 'PKGCONFIG.*expat' app/app.pro moonlight-common-c/moonlight-common-c.pro
+          git grep -n 'LiSetLoggingCallback' -- app/main.cpp
+          if git grep -n -E 'clLogMessage|ConnListenerLogMessage' -- app; then exit 1; fi
+          git diff --cached -- app/streaming/video/ffmpeg-renderers/plvk.cpp app/streaming/session.cpp app/streaming/session.h app/main.cpp app/app.pro moonlight-common-c/moonlight-common-c.pro com.moonlight_stream.Moonlight.yaml
+          git diff --cached --stat
+          git commit -m "Merge upstream Moonlight master and synchronize Common C pairing APIs" -m "Preserve fixed overlay storage and custom rendering while moving colorspace hint after swapchain submission; keep signed OTA configuration and synchronize Common C gitlink and manifest."
+          git log -1 --format='%H %P %s'
+      - name: Push only audited branches (no force)
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          gh auth setup-git
+          cd "$RUNNER_TEMP/common"
+          test "$(git ls-remote origin refs/heads/master | cut -f1)" = 282fc122d8515d6e2407a2e80435a0d693439f47
+          cd "$RUNNER_TEMP/qt"
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = 7de09b8e2b20782854bc004d6443a77b71906613
+          cd "$RUNNER_TEMP/common"
+          git push origin HEAD:refs/heads/master
+          common_sha=$(git rev-parse HEAD)
+          test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$common_sha"
+          cd "$RUNNER_TEMP/qt"
+          test "$(git ls-tree HEAD moonlight-common-c/moonlight-common-c | awk '{print $3}')" = "$common_sha"
+          git push origin HEAD:refs/heads/development
+          qt_sha=$(git rev-parse HEAD)
+          test "$(git ls-remote origin refs/heads/development | cut -f1)" = "$qt_sha"
+          echo "PUSHED_COMMON=$common_sha"
+          echo "PUSHED_QT=$qt_sha"
