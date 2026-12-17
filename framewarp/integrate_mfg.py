@@ -80,3 +80,19 @@ from shutil import copytree
 sdk = Path('../renodx/external/reshade')
 copytree('third_party/reshade/include', sdk / 'include', dirs_exist_ok=True)
 copytree('third_party/imgui', sdk / 'deps/imgui', dirs_exist_ok=True)
+
+# A scripted camera provides its own poses even if the desktop is unattended.
+# Keep the normal game checks intact and require the opt-in benchmark protocol.
+patch('src/warp.cpp',
+      ('if (!g_settings.enabled) return "off (press the toggle key, F8 by default)";',
+       '''if (!g_settings.enabled) return "off (press the toggle key, F8 by default)";
+    if (bench_host() && GetEnvironmentVariableW(L"X36_FW_SETTINGS", nullptr, 0)) {
+        unsigned long long index = 0;
+        double t = 0, yaw = 0;
+        if (bench_host()(&index, &t, 0, &yaw) > 0) return nullptr;
+    }'''),
+      ('st.frames_warped = g_frames_warped;', '''st.frames_warped = g_frames_warped;
+    if (bench_host() && frame >= 90 && frame % 120 == 90 && !g_frames_warped && g_settings.enabled) {
+        logf(Log::warning, "No benchmark warps at %llu: %s, NGX %s, SL %d, FG size %u",
+            (unsigned long long)frame, st.state, g_lw.status, int(hooks::g_info.sl_hooked), unsigned(g_fg.cadence.size));
+    }'''))
