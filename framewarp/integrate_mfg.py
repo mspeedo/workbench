@@ -71,7 +71,12 @@ extern "C" void ObserveWarpCamera(const void*, const void*, const void*);
 with open('CMakeLists.txt', 'a', encoding='utf-8') as out:
     out.write('''
 set(external "${CMAKE_CURRENT_SOURCE_DIR}/../renodx/external")
-target_include_directories(reflex2warp BEFORE PRIVATE "${external}/reshade/include" "${external}/reshade/deps/imgui")
 target_sources(reflex2warp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../mfg/build/mfgunlock_addon_compile.dir/Release/addon.obj")
 target_link_libraries(reflex2warp PRIVATE "${external}/Detours/lib.X64/detours.lib" user32 gdi32 shell32 ole32 uuid comdlg32 advapi32 version)
 ''')
+
+# Use API 20 consistently, including the render pass callbacks.
+from shutil import copytree
+sdk = Path('../renodx/external/reshade')
+copytree('third_party/reshade/include', sdk / 'include', dirs_exist_ok=True)
+copytree('third_party/imgui', sdk / 'deps/imgui', dirs_exist_ok=True)

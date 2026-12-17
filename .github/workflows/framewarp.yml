@@ -39,9 +39,9 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
         run: |
-          git submodule update --init --depth 1 --jobs 6 external/reshade external/Streamline external/DLSS external/Detours external/json external/frozen external/gtl
+          git submodule update --init --depth 1 --jobs 6 external/Streamline external/DLSS external/Detours external/json external/frozen external/gtl
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git -C external/reshade submodule update --init --depth 1 deps/imgui
+
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
