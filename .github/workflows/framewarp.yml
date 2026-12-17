@@ -1,7 +1,7 @@
 name: Universal FrameWarp
 on:
   push:
-    branches: [feat/universal-framewarp-mfg]
+    branches: [test/fg-fresh-mouse-marker]
     paths: ['framewarp/**', '.github/workflows/framewarp.yml']
   workflow_dispatch:
 permissions:
@@ -75,7 +75,7 @@ jobs:
           Get-FileHash bin/*.addon64,bin/*.exe | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: Universal-FrameWarp-MFG-x64
+          name: FreshMarker-Diagnostic-x64
           path: base/bin/
           retention-days: 7
           if-no-files-found: error

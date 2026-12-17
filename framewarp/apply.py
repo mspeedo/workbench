@@ -178,10 +178,11 @@ warp('#include "fg_lead.h"', '#include "fg_lead.h"\n#include "fresh_mouse.h"')
 warp("struct GameTarget {", """struct GameTarget {
     FreshMouse fresh;""")
 warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_ms = qpc_ms(target.lead);
-        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&
+        const bool trace = observe && bench.mode == 1;
+        if ((trace || g_settings.fg_fresh_mouse) && target.follow && !cam.direct && cam.extra_yaw == 0 &&
             g_settings.use_markers && p.cam_match == 2 && p.cam.has_index && p.cam.index == p.present_index &&
-            (!observe || bench.mode == 1) && mouse_in_use(qpc_now()) && camera::follows_mouse() == 1 &&
-            (!g_settings.sens_auto || camera::measured().yaw_ok)) {
+            (!observe || bench.mode == 1) && (trace || (mouse_in_use(qpc_now()) && camera::follows_mouse() == 1)) &&
+            (trace || !g_settings.sens_auto || camera::measured().yaw_ok)) {
             FreshMouse ref;
             const auto& end = g_fg.current.base;
             camera::Motion motion;
@@ -195,6 +196,11 @@ warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_m
                 motion.sampled && motion.known == end.t) {
                 ref.to_marker_yaw = motion.yaw;
                 ref.to_marker_pitch = motion.pitch;
+                if(trace) {
+                    const int count = 10 + int(frame%12);
+                    cam.yaw_per_count = 0.04f*0.01745329252f;
+                    ref.x -= count;
+                }
                 target.fresh = ref;
             }
         }""")
@@ -215,6 +221,13 @@ warp("bool sampled = false;  // the requested time was covered by input history"
      "bool sampled = false;  // the requested time was covered by input history\n    bool fresh = false;")
 warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
      "s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);")
-warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used = warped && submitted.fresh;
+warp("    st.warping = warped;\n    st.hud_source", """    if(observe && bench.mode == 1 && g_fg.on && frame>=120 && frame<240) {
+        int64_t xx=0,yy=0,tt=0;
+        bool found = hooks::frame_ref(p.present_index,xx,yy,tt);
+        logf(Log::warning,"FreshProbe seq=%llu gen=%d fresh=%d ok=%d yaw=%.4f goal=%.4f timed=%d follow=%d direct=%d match=%d index=%d marker=%d paired=%d",
+            (unsigned long long)frame,int(p.generated),int(submitted.fresh),int(warped),submitted.yaw*57.29578,(10+int(frame%12))*.04,
+            int(timed),int(target.follow),int(cam.direct),int(p.cam_match),int(p.cam.has_index && p.cam.index==p.present_index),int(found),int(tt==g_fg.current.base.t));
+    }
+    st.fresh_mouse_used = warped && submitted.fresh;
     st.warping = warped;
     st.hud_source""")
