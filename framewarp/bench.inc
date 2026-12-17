@@ -17,5 +17,7 @@ struct BenchSlot {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
     double t=0, cpu=0, lead=0, yaw=0, error=0, stamp=0;
     int mode=0;
+    int turn=0, phase=0, height=0;
+    bool probe=false;
     bool generated=false, ok=false, pending=false, grab=false, comparable=false;
 };

@@ -25,6 +25,37 @@ static void bench_collect(BenchSlot& b) {
         }
     }
     if(!b.grab || !b.pixels)return;
+    if(b.probe) {
+        if(SUCCEEDED(b.pixels->Map(0,nullptr,&data))) {
+            const auto pitch=b.fp.Footprint.RowPitch/4;
+            const auto before=static_cast<const unsigned*>(data);
+            const auto after=before+b.size/4;
+            double scores[161]={};
+            for(int dx=-80;dx<=80;++dx) {
+                unsigned error=0;
+                for(int y=0;y<128;y+=2)for(int x=96;x<224;x+=2) {
+                    const int i=y*int(pitch)+x;
+                    unsigned u=before[i],v=after[i+dx];
+                    for(int k=0;k<30;k+=10)
+                        error+=std::abs(int((u>>k)&1023)-int((v>>k)&1023));
+                }
+                scores[dx+80]=error/12288.;
+            }
+            int j=80;
+            for(int i=0;i<=160;++i)if(scores[i]<scores[j])j=i;
+            double shift=j-80;
+            if(j>0 && j<160) {
+                double curvature=scores[j-1]+scores[j+1]-2*scores[j];
+                if(curvature>0)shift+=.5*(scores[j-1]-scores[j+1])/curvature;
+            }
+            // A warning marks a timing sample disturbed by this diagnostic readback.
+            logf(Log::warning,"FWProbe timing excluded seq=%llu host=%llu gen=%d phase=%d ok=%d h=%d yaw=%d dx=%.4f zero=%.4f best=%.4f",
+                b.seq,b.index,int(b.generated),b.phase,int(b.ok),b.height,b.turn,shift,scores[80],scores[j]);
+            b.pixels->Unmap(0,&empty);
+        }
+        b.pixels.Reset();
+        return;
+    }
     if((b.mode==7 || b.ok) && SUCCEEDED(b.pixels->Map(0,nullptr,&data))) {
         const auto temp=dir+L"pair.tmp", path=dir+L"pair.bin";
         if(FILE* f=_wfopen(temp.c_str(),L"wb")){
@@ -55,7 +86,15 @@ static bool bench_start(BenchSlot& b,ID3D12CommandQueue* q,ID3D12GraphicsCommand
     if(!b.times || FAILED(q->GetTimestampFrequency(&b.frequency)) || !b.frequency)return false;
     b.seq=seq;b.generated=generated;b.grab=false;b.stamp=qpc_ms(qpc_now());
     auto d=bb->GetDesc();
-    if(b.mode>=6 && b.index==120 && d.Format==DXGI_FORMAT_R10G10B10A2_UNORM && d.Width*d.Height<=16777216) {
+    b.probe=b.mode==2 && seq>=48 && seq%48<12 && d.Width>=320 && d.Height>=128 &&
+            d.Format==DXGI_FORMAT_R10G10B10A2_UNORM;
+    if(b.probe){
+        b.phase=int(g_fg.cadence.place);
+        b.turn=((seq/48)%2)?1:-1;
+        b.height=int(d.Height);
+        d.Width=320;d.Height=128;
+    }
+    if(b.probe || (b.mode>=6 && b.index==120 && d.Format==DXGI_FORMAT_R10G10B10A2_UNORM && d.Width*d.Height<=16777216)) {
         g_dev.dev->GetCopyableFootprints(&d,0,1,0,&b.fp,nullptr,nullptr,&b.size);
         b.size=(b.size+511)&~UINT64(511);
         b.pixels=make_buffer(2*b.size,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,D3D12_RESOURCE_STATE_COPY_DEST,L"FW pair");
@@ -71,6 +110,9 @@ static void bench_copy(BenchSlot& b,ID3D12GraphicsCommandList* l,ID3D12Resource*
     dst.PlacedFootprint=b.fp;dst.PlacedFootprint.Offset=after?b.size:0;
     src.pResource=bb;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     barrier(l,bb,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
-    l->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+    auto desc=bb->GetDesc();
+    const UINT cx=UINT(desc.Width/2),cy=desc.Height/2;
+    D3D12_BOX box{cx-160,cy-64,0,cx+160,cy+64,1};
+    l->CopyTextureRegion(&dst,0,0,0,&src,b.probe?&box:nullptr);
     barrier(l,bb,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
