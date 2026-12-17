@@ -78,6 +78,11 @@ edit("settings.cpp","    read_settings_file();", """    read_settings_file();
         g_settings.enabled=on!=0;
         g_settings.present_mode=0;
         g_settings.follow_game_camera=true;
+        g_settings.pivot_mode=1;
+        g_settings.weapon_mask=false;
+        g_settings.auto_fov=true;
+        g_settings.use_depth=true;
+        g_settings.warp_movement=true;
         g_settings.fg_support=true;
         g_settings.fg_advance_percent=pct;
         g_settings.fg_max_ms=cap;
@@ -104,6 +109,10 @@ warp("    Frame& f = g_frame;\n    record_common(p, f.ui.Get()",'''    auto& ben
     record_common(p, f.ui.Get()''')
 warp("    fg_camera(p, cam);\n    GameTarget target;",'''    fg_camera(p, cam);
     if(observe && bench.mode>=6) {
+        // Fixed yaw about the camera at the exact projection used by the host.
+        cam.orbit=0;
+        cam.pitch0=std::atan2(-.5f,std::hypot(5.5f,44.f));
+        cam.vfov=1.f;
         cam.extra_yaw=bench.mode==6 ? 0.01745329252f : 0.f;
         if(bench.grab)bench_copy(bench,L,bb,false);
     }
@@ -139,3 +148,9 @@ warp("    st.warping = warped;\n    st.hud_source",'''    if(observe) {
     }
     st.warping = warped;
     st.hud_source''')
+
+# Freeze only the paired check. Live mouse movement must never shift its target.
+warp('submitted = game_view(now, cam, target, x, y);',
+     'submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(now, cam, target, x, y);')
+warp('submitted = game_view(qpc_now(), cam, target, x, y);',
+     'submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);')
