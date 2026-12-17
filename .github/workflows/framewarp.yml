@@ -1,7 +1,7 @@
 name: Universal FrameWarp
 on:
   push:
-    branches: [feat/universal-framewarp]
+    branches: [feat/universal-framewarp-mfg]
     paths: ['framewarp/**', '.github/workflows/framewarp.yml']
   workflow_dispatch:
 permissions:
@@ -21,13 +21,36 @@ jobs:
           ref: 0108301dee0c2bd22b558ed5398cdd1512f062fd
           path: base
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mavismmg/MFGAdaUnlock-RenoDx
+          ref: fd738a9c549d570783812e6842df7212c0a2185e
+          path: mfg
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: clshortfuse/renodx
+          ref: 66f4a40362cd7840bc0647734c434670539addb0
+          path: renodx
+          submodules: recursive
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - working-directory: renodx/external/Detours/src
+        run: nmake
       - name: Apply changes and run timing tests
         working-directory: base
         shell: cmd
         run: |
           python ../framewarp/apply.py || exit /b 1
+          python ../framewarp/integrate_mfg.py || exit /b 1
           g++ -I. -std=c++17 ../framewarp/test.cpp -o timing.exe || exit /b 1
           timing.exe || exit /b 1
+      - name: Build MFG object
+        run: |
+          cmake -S mfg/tests -B mfg/build -G "Visual Studio 17 2022" -A x64 -DRENODX_SOURCE_DIR="${{ github.workspace }}/renodx"
+          cmake --build mfg/build --config Release --target mfgunlock_addon_compile --parallel
       - name: Compile x64 and run upstream checks
         working-directory: base
         shell: cmd
@@ -37,10 +60,12 @@ jobs:
         run: |
           Copy-Item LICENSE,THIRD_PARTY_NOTICES.md,README.md bin
           Copy-Item ../framewarp/README.md bin/START-HERE.md
+          Copy-Item ../mfg/LICENSE bin/LICENSE-MFG.txt
+          Copy-Item ../renodx/external/Detours/LICENSE.md bin/LICENSE-Detours.md
           Get-FileHash bin/*.addon64,bin/*.exe | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: Universal-FrameWarp-x64
+          name: Universal-FrameWarp-MFG-x64
           path: base/bin/
           retention-days: 7
           if-no-files-found: error
