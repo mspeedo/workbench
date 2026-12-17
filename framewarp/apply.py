@@ -68,3 +68,74 @@ edit("main.cpp", "if (s.present_mode || !st.fg_on) {", """if (!s.present_mode &&
             else ImGui::TextDisabled("Waiting for a timed FG picture");
         }
         if (s.present_mode || !st.fg_on) {""")
+
+edit("settings.cpp","    read_settings_file();", """    read_settings_file();
+    char flags[64]{};
+    const DWORD n=GetEnvironmentVariableA("X36_FW_SETTINGS",flags,sizeof(flags));
+    int on=0,pct=0,cap=0;
+    if(n && n<sizeof(flags) && GetProcAddress(GetModuleHandleW(nullptr),"FrameWarpBenchV1") &&
+       std::sscanf(flags,"%d,%d,%d",&on,&pct,&cap)==3) {
+        g_settings.enabled=on!=0;
+        g_settings.present_mode=0;
+        g_settings.follow_game_camera=true;
+        g_settings.fg_support=true;
+        g_settings.fg_advance_percent=pct;
+        g_settings.fg_max_ms=cap;
+        g_settings.test_yaw=0;
+        g_settings.debug_view=0;
+        g_settings.skip_when_cursor=false;
+        g_settings.skip_when_camera_still=false;
+        g_settings.hud_enable=false;
+        g_settings.latency_reduction=0;
+    }""")
+edit("settings.cpp","void save_settings() {",'''void save_settings() {
+    if(GetProcAddress(GetModuleHandleW(nullptr),"FrameWarpBenchV1") && GetEnvironmentVariableA("X36_FW_SETTINGS",nullptr,0))return;''')
+def insert(name):
+    return Path(__file__).with_name(name).read_text(encoding="utf-8")
+def warp(a,b): edit("warp.cpp",a,b)
+warp('#include <vector>','#include <vector>\n#include <string>')
+warp("struct Slot {",insert("bench.inc")+'\nstruct Slot {\n    BenchSlot bench;')
+warp("        s.matrix.Reset();\n        s.stats.Reset();","        s.bench = BenchSlot{};\n        s.matrix.Reset();\n        s.stats.Reset();")
+warp("// Warp in the game's frames: the frame",insert("bench_impl.inc")+"\n// Warp in the game's frames: the frame")
+warp("    Frame& f = g_frame;\n    record_common(p, f.ui.Get()",'''    auto& bench=s.bench;
+    bench_collect(bench);
+    const bool observe=bench_start(bench,reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()),L,bb,frame,p.generated);
+    Frame& f = g_frame;
+    record_common(p, f.ui.Get()''')
+warp("    fg_camera(p, cam);\n    GameTarget target;",'''    fg_camera(p, cam);
+    if(observe && bench.mode>=6) {
+        cam.extra_yaw=bench.mode==6 ? 0.01745329252f : 0.f;
+        if(bench.grab)bench_copy(bench,L,bb,false);
+    }
+    GameTarget target;''')
+warp("    barrier(L, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);\n    if (FAILED(L->Close())) {",'''    if(observe) {
+        bench_copy(bench,L,bb,true);
+        L->EndQuery(bench.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);
+        L->ResolveQueryData(bench.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,bench.times.Get(),0);
+    }
+    barrier(L, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    if (FAILED(L->Close())) {''')
+warp("        s.active = warped && !clean;","        s.active = warped && !clean && !(observe && bench.mode>=6);")
+warp("    st.warping = warped;\n    st.hud_source",'''    if(observe) {
+        bench.pending=true;bench.ok=warped;
+        bench.cpu=st.record_ms;
+        bench.yaw=submitted.yaw*57.295779513+cam.extra_yaw*57.295779513;
+        bench.lead=st.fg_target_ms;
+        if(!g_fg.on && timed && cam.base.ok) {
+            const auto now=qpc_now();
+            auto aim=cam.direct?std::min(now,cam.base.t+qpc_freq()*16/1000):horizon_aim(target,cam.base.t,now);
+            bench.lead=std::max(0.,qpc_ms(aim-cam.base.t));
+        }
+        // Submission estimate only. A late matrix update can change the final pose.
+        bench.comparable=warped && timed && !p.generated && submitted.valid &&
+            bench.mode>=2 && bench.mode<=4 && bench.lead>0;
+        bench.error=0;
+        if(bench.comparable) {
+            UINT64 unused;double t,y0,y1;
+            bench_host()(&unused,&t,bench.t,&y0);
+            bench_host()(&unused,&t,bench.t+bench.lead*.001,&y1);
+            bench.error=std::remainder(bench.yaw-(y1-y0),360.);
+        }
+    }
+    st.warping = warped;
+    st.hud_source''')
