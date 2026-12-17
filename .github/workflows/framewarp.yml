@@ -1,0 +1,46 @@
+name: Universal FrameWarp
+on:
+  push:
+    branches: [feat/universal-framewarp]
+    paths: ['framewarp/**', '.github/workflows/framewarp.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: framewarp
+      - uses: actions/checkout@v4
+        with:
+          repository: JeanueOW/reflex2warp
+          ref: 0108301dee0c2bd22b558ed5398cdd1512f062fd
+          path: base
+          persist-credentials: false
+      - name: Apply changes and run timing tests
+        working-directory: base
+        shell: cmd
+        run: |
+          python ../framewarp/apply.py || exit /b 1
+          g++ -I. -std=c++17 ../framewarp/test.cpp -o timing.exe || exit /b 1
+          timing.exe || exit /b 1
+      - name: Compile x64 and run upstream checks
+        working-directory: base
+        shell: cmd
+        run: call build.bat --check
+      - name: Package
+        working-directory: base
+        run: |
+          Copy-Item LICENSE,THIRD_PARTY_NOTICES.md,README.md bin
+          Copy-Item ../framewarp/README.md bin/START-HERE.md
+          Get-FileHash bin/*.addon64,bin/*.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Universal-FrameWarp-x64
+          path: base/bin/
+          retention-days: 7
+          if-no-files-found: error
