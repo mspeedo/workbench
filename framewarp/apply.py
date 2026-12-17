@@ -113,7 +113,7 @@ warp("    fg_camera(p, cam);\n    GameTarget target;",'''    fg_camera(p, cam);
         cam.orbit=0;
         cam.pitch0=std::atan2(-.5f,std::hypot(5.5f,44.f));
         cam.vfov=1.f;
-        cam.extra_yaw=bench.probe ? bench.turn*0.01745329252f : bench.mode==6 ? 0.01745329252f : 0.f;
+        cam.extra_yaw=bench.mode==6 ? 0.01745329252f : 0.f;
         if(bench.grab)bench_copy(bench,L,bb,false);
     }
     GameTarget target;''')
@@ -151,6 +151,15 @@ warp("    st.warping = warped;\n    st.hud_source",'''    if(observe) {
 
 # Freeze only the paired check. Live mouse movement must never shift its target.
 warp('submitted = game_view(now, cam, target, x, y);',
-     'submitted = observe && (bench.mode>=6 || bench.probe) ? View{0,0,{},true,true} : game_view(now, cam, target, x, y);')
+     'submitted = observe && bench.probe ? ab_view(bench,cam) : observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(now, cam, target, x, y);')
 warp('submitted = game_view(qpc_now(), cam, target, x, y);',
-     'submitted = observe && (bench.mode>=6 || bench.probe) ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);')
+     'submitted = observe && bench.probe ? ab_view(bench,cam) : observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);')
+
+warp('    native_queue->ExecuteCommandLists(1, lists);\n    if (warped) g_lw.routes.submitted', '''    if(observe && bench.probe) {
+        const double stamp=trace_ms();
+        bench.age=stamp-bench.sample;
+        bench.span=stamp-bench.first;
+        bench.latest=trace_counts(int64_t(stamp));
+    }
+    native_queue->ExecuteCommandLists(1, lists);
+    if (warped) g_lw.routes.submitted''')

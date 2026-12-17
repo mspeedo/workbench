@@ -33,13 +33,13 @@ static void bench_collect(BenchSlot& b) {
             double scores[161]={};
             for(int dx=-80;dx<=80;++dx) {
                 unsigned error=0;
-                for(int y=0;y<128;y+=2)for(int x=96;x<224;x+=2) {
+                for(int y=0;y<128;y+=4)for(int x=96;x<224;x+=4) {
                     const int i=y*int(pitch)+x;
                     unsigned u=before[i],v=after[i+dx];
                     for(int k=0;k<30;k+=10)
                         error+=std::abs(int((u>>k)&1023)-int((v>>k)&1023));
                 }
-                scores[dx+80]=error/12288.;
+                scores[dx+80]=error/3072.;
             }
             int j=80;
             for(int i=0;i<=160;++i)if(scores[i]<scores[j])j=i;
@@ -49,8 +49,8 @@ static void bench_collect(BenchSlot& b) {
                 if(curvature>0)shift+=.5*(scores[j-1]-scores[j+1])/curvature;
             }
             // A warning marks a timing sample disturbed by this diagnostic readback.
-            logf(Log::warning,"FWProbe timing excluded seq=%llu host=%llu gen=%d phase=%d ok=%d h=%d yaw=%d dx=%.4f zero=%.4f best=%.4f",
-                b.seq,b.index,int(b.generated),b.phase,int(b.ok),b.height,b.turn,shift,scores[80],scores[j]);
+            logf(Log::warning,"MouseAB seq=%llu host=%llu gen=%d phase=%d ok=%d h=%d fresh=%d held=%d current=%d used=%d latest=%d age=%.3f span=%.3f dx=%.4f zero=%.3f best=%.3f",
+                b.seq,b.index,int(b.generated),b.phase,int(b.ok),b.height,b.fresh,b.held,b.current,b.used,b.latest,b.age,b.span,shift,scores[80],scores[j]);
             b.pixels->Unmap(0,&empty);
         }
         b.pixels.Reset();
@@ -86,11 +86,11 @@ static bool bench_start(BenchSlot& b,ID3D12CommandQueue* q,ID3D12GraphicsCommand
     if(!b.times || FAILED(q->GetTimestampFrequency(&b.frequency)) || !b.frequency)return false;
     b.seq=seq;b.generated=generated;b.grab=false;b.stamp=qpc_ms(qpc_now());
     auto d=bb->GetDesc();
-    b.probe=b.mode==2 && seq>=48 && seq%48<12 && d.Width>=320 && d.Height>=128 &&
+    b.probe=b.mode==1 && seq>=48 && seq<900 && d.Width>=320 && d.Height>=128 &&
             d.Format==DXGI_FORMAT_R10G10B10A2_UNORM;
     if(b.probe){
         b.phase=int(g_fg.cadence.place);
-        b.turn=((seq/48)%2)?1:-1;
+        
         b.height=int(d.Height);
         d.Width=320;d.Height=128;
     }
@@ -115,4 +115,28 @@ static void bench_copy(BenchSlot& b,ID3D12GraphicsCommandList* l,ID3D12Resource*
     D3D12_BOX box{cx-160,cy-64,0,cx+160,cy+64,1};
     l->CopyTextureRegion(&dst,0,0,0,&src,b.probe?&box:nullptr);
     barrier(l,bb,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+}
+
+// Quantized 1 kHz trace, 0.04 deg/count. No OS input injection.
+static int trace_counts(int64_t ms) {
+    return int(std::round(32*std::sin((ms%10000)*0.02324778564)));
+}
+static double trace_ms() {
+    static const auto epoch=qpc_now();
+    return qpc_ms(qpc_now()-epoch);
+}
+static View ab_view(BenchSlot& b, CamParams c) {
+    static UINT64 host=~UINT64(0);
+    static int64_t first=0;
+    static unsigned group=0;
+    const auto now=int64_t(trace_ms());
+    if(host!=b.index) { host=b.index; first=now; ++group; }
+    b.fresh=((group%4)==1 || (group%4)==2);
+    b.first=first;
+    b.sample=b.fresh?now:first;
+    b.held=trace_counts(first);
+    b.current=trace_counts(now);
+    b.used=trace_counts(b.sample);
+    c.yaw_per_count=0.04f*0.01745329252f;
+    return mouse_view(c,c.ref_x+b.used,c.ref_y);
 }
