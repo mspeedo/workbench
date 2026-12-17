@@ -175,7 +175,7 @@ edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''     
             if (ImGui::Button("Reset FG timing")) {
                 s.fg_fresh_mouse = false;''')
 warp('#include "fg_lead.h"', '#include "fg_lead.h"\n#include "fresh_mouse.h"')
-warp("struct GameTarget {", """struct GameTarget {
+warp("    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)", """    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)
     FreshMouse fresh;""")
 warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_ms = qpc_ms(target.lead);
         if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&
