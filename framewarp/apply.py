@@ -154,3 +154,67 @@ warp('submitted = game_view(now, cam, target, x, y);',
      'submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(now, cam, target, x, y);')
 warp('submitted = game_view(qpc_now(), cam, target, x, y);',
      'submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);')
+
+# The in-game path owns one snapshot per picture, including the final real one.
+Path("src/fresh_mouse.h").write_text(insert("fresh_mouse.h"), encoding="utf-8")
+edit("settings.h", "int fg_advance_percent = 100;", """bool fg_fresh_mouse = false;
+    int fg_advance_percent = 100;""")
+edit("settings.cpp", 'f("FGMaxLeadMs", s.fg_max_ms);', '''f("FGMaxLeadMs", s.fg_max_ms);
+    f("FGFreshMouse", s.fg_fresh_mouse);''')
+edit("warp.h", "double fg_budget_ms", """bool fresh_mouse_used = false;
+    double fg_budget_ms""")
+edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''            changed(ImGui::Checkbox("Fresh mouse sampling (FG)", &s.fg_fresh_mouse));
+            if (s.fg_fresh_mouse) {
+                if (!s.follow_game_camera || !s.use_markers)
+                    ImGui::TextWrapped("Enable camera following and Reflex markers for fresh mouse input.");
+                else if (st.fresh_mouse_used)
+                    ImGui::TextDisabled("Fresh mouse active on the last picture");
+                else
+                    ImGui::TextWrapped("Standard timing in use. Fresh input needs mouse motion, calibrated sensitivity and a matched Reflex camera.");
+            }
+            if (ImGui::Button("Reset FG timing")) {
+                s.fg_fresh_mouse = false;''')
+warp('#include "fg_lead.h"', '#include "fg_lead.h"\n#include "fresh_mouse.h"')
+warp("struct GameTarget {", """struct GameTarget {
+    FreshMouse fresh;""")
+warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_ms = qpc_ms(target.lead);
+        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&
+            g_settings.use_markers && p.cam_match == 2 && p.cam.has_index && p.cam.index == p.present_index &&
+            (!observe || bench.mode == 1) && mouse_in_use(qpc_now()) && camera::follows_mouse() == 1 &&
+            (!g_settings.sens_auto || camera::measured().yaw_ok)) {
+            FreshMouse ref;
+            const auto& end = g_fg.current.base;
+            camera::Motion motion;
+            camera::MotionOptions options;
+            options.in_game = true;
+            options.orbit = cam.orbit;
+            if (hooks::frame_ref(p.present_index,ref.x,ref.y,ref.marker) &&
+                fresh_marker_valid(ref.marker,end.t,qpc_now(),qpc_freq()) &&
+                end.ok && !end.ngx && cam.base.t <= end.t &&
+                camera::motion_at(end.t,cam.base,false,motion,options) &&
+                motion.sampled && motion.known == end.t) {
+                ref.to_marker_yaw = motion.yaw;
+                ref.to_marker_pitch = motion.pitch;
+                target.fresh = ref;
+            }
+        }""")
+warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", """        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;
+        if (fg && target.fresh.marker) {
+            float yaw, pitch;
+            if (fresh_rotation(target.fresh,now,qpc_freq(),x,y,c.yaw_per_count,c.pitch_per_count,yaw,pitch)) {
+                // Replace the predicted turn, preserving the existing translation and orbit.
+                add_orbit(c,v.yaw,v.pitch,yaw,pitch,v.eye);
+                v.yaw = yaw;
+                v.pitch = pitch;
+                v.sampled = false;
+                v.fresh = true;
+                g_turn_source.store(3,std::memory_order_relaxed);
+            }
+        }""")
+warp("bool sampled = false;  // the requested time was covered by input history",
+     "bool sampled = false;  // the requested time was covered by input history\n    bool fresh = false;")
+warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
+     "s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);")
+warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used = warped && submitted.fresh;
+    st.warping = warped;
+    st.hud_source""")

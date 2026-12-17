@@ -14,6 +14,14 @@ This build uses the public DLSS-G source. It excludes XeMFG and private kernel t
 
 Choose In the game's frames. Start with FG 2x, 100% and Auto. Try 70% if turns overshoot, then a 4 ms cap if needed. Repeat at 4x if supported. The displayed value is a target, never a measurement of latency saved. Check HUD, movement, bright edges and frame pacing with HDR on. Disable Frame Warp in the panel for comparison. Close the game and remove both files to uninstall.
 
+## Fresh mouse sampling (FG)
+
+In the Frame Warp panel, select **In the game's frames**, enable FG support and check **Fresh mouse sampling (FG)**. The switch defaults off and persists as FGFreshMouse in Reflex2Warp.ini. Reset FG timing also turns it off. Keep camera following and Reflex markers enabled. Turn the camera with the mouse for automatic sensitivity measurement or set sensitivity manually.
+
+The add-on matches the input marker to the rendered Streamline camera. For each picture it computes the remaining rotation to that camera and adds the new mouse counts since the marker. It replaces the predicted rotation and keeps the motion and correction limits. The FG lead controls continue to govern the ordinary prediction path and translation. A missing camera match, stale timestamp, uncalibrated automatic yaw or inactive mouse leaves the standard path in place. Direct NGX games without a matching Streamline camera use the standard path too. The status under the switch indicates use on the last picture.
+
+This experimental setting targets raw mouse look. Turn it off if smoothing, acceleration or variable sensitivity causes overshoot. Only use in offline single-player games.
+
 ## Design
 
 * [JeanueOW](https://github.com/JeanueOW/reflex2warp/tree/0108301dee0c2bd22b558ed5398cdd1512f062fd) supplies camera matching, depth, HUD protection, presentation and FG cadence checks. New configurations default to in-game presentation.
