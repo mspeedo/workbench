@@ -155,16 +155,68 @@ warp('submitted = game_view(now, cam, target, x, y);',
 warp('submitted = game_view(qpc_now(), cam, target, x, y);',
      'submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);')
 
-# The in-game path owns one snapshot per picture, including the final real one.
+# ------------------------------------------------------------------------------
+# Fresh mouse sampling (FG), Causal Virtual Aim Clock, Burst Present Pacing,
+# HUD-compatible 5-tap Catmull-Rom Subpixel Rotation, and 8-slot command ring.
+# ------------------------------------------------------------------------------
 Path("src/fresh_mouse.h").write_text(insert("fresh_mouse.h"), encoding="utf-8")
+
 edit("settings.h", "int fg_advance_percent = 100;", """bool fg_fresh_mouse = false;
+    bool fg_foreground_mouse = true;
+    bool fg_aim_clock = true;
+    bool fg_burst_pace = true;
+    bool fg_subpixel = true;
     int fg_advance_percent = 100;""")
 edit("settings.cpp", 'f("FGMaxLeadMs", s.fg_max_ms);', '''f("FGMaxLeadMs", s.fg_max_ms);
-    f("FGFreshMouse", s.fg_fresh_mouse);''')
+    f("FGFreshMouse", s.fg_fresh_mouse);
+    f("FGForegroundMouse", s.fg_foreground_mouse);
+    f("FGAimClock", s.fg_aim_clock);
+    f("FGBurstPace", s.fg_burst_pace);
+    f("FGSubpixel", s.fg_subpixel);''')
 edit("warp.h", "double fg_budget_ms", """bool fresh_mouse_used = false;
     double fg_budget_ms""")
+edit("warp.h", "    // ReShade events.", """    // ReShade events.
+    void trace_finish(reshade::api::swapchain* sc);
+    int capture_state() const;""")
+
+edit("main.cpp", "void on_reshade_present(", """void finish_trace(reshade::api::command_queue*,reshade::api::swapchain* sc) {
+    if(g_warp.capture_state()==1 && sc && sc->get_device()->get_api()==reshade::api::device_api::d3d12)
+        g_warp.trace_finish(sc);
+}
+
+void on_reshade_present(""")
+for fn in ("register_event", "unregister_event"):
+    line = f"            reshade::{fn}<reshade::addon_event::present>(on_present);"
+    edit("main.cpp", line, line + f"\n            reshade::{fn}<reshade::addon_event::finish_present>(finish_trace);")
+
+edit("main.cpp", "        if (!s.present_mode && s.fg_support) {", """        if (!s.present_mode) {
+            ImGui::TextWrapped("Ctrl+F7 in game records 5 seconds of frame order, relative mouse counts and warp timing to FrameWarp-*.csv next to the add-on.");
+            ImGui::TextWrapped("Ctrl+Shift+F7 also records 128 x 16 pixel strips just above center before and after each warp.");
+            switch(g_warp.capture_state()) {
+            case 1: ImGui::TextDisabled("Recording frame timing...");break;
+            case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
+            case 3: ImGui::TextWrapped("Could not save capture. Check folder permissions and ReShade.log.");break;
+            }
+        }
+        if (!s.present_mode && s.fg_support) {""")
+
 edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''            changed(ImGui::Checkbox("Fresh mouse sampling (FG)", &s.fg_fresh_mouse));
             if (s.fg_fresh_mouse) {
+                if (ImGui::Checkbox("Foreground 1000 Hz mouse (GameInput)", &s.fg_foreground_mouse)) {
+                    g_input.set_prefer_foreground(s.fg_foreground_mouse);
+                    changed(true);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Capture mouse deltas in-process via Windows GameInput at native 1000+ Hz polling rate (bypassing Windows 11 125 Hz background raw-input throttling), with automatic zero-jump fallback to reflex2warp_input.exe.");
+                changed(ImGui::Checkbox("Causal virtual aim clock", &s.fg_aim_clock));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Sample packet-edge interpolated mouse history at uniform display cadence (~1 ms cushion at 1000 Hz) with continuous marker-bias reconciliation. Disable for unfiltered live fresh rotation.");
+                changed(ImGui::Checkbox("Burst present pacing (FG)", &s.fg_burst_pace));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Space burst-submitted FG pictures evenly across the frame interval (slot 0 submits immediately) to prevent DXGI FLIP_DISCARD frame drops on GPUs without Hardware Flip Metering.");
+                changed(ImGui::Checkbox("Subpixel rotation", &s.fg_subpixel));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Anti-ringed 5-tap Catmull-Rom subpixel filter for first-person turns, including with separated HUD. Eliminates pixel-grid crawl and bilinear sharpness pulsing.");
                 if (!s.follow_game_camera || !s.use_markers)
                     ImGui::TextWrapped("Enable camera following and Reflex markers for fresh mouse input.");
                 else if (st.fresh_mouse_used)
@@ -173,410 +225,31 @@ edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''     
                     ImGui::TextWrapped("Standard timing in use. Fresh input needs mouse motion, calibrated sensitivity and a matched Reflex camera.");
             }
             if (ImGui::Button("Reset FG timing")) {
-                s.fg_fresh_mouse = false;''')
-warp('#include "fg_lead.h"', '#include "fg_lead.h"\n#include "fresh_mouse.h"')
-warp("    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)", """    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)
-    FreshMouse fresh;""")
-warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_ms = qpc_ms(target.lead);
-        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&
-            g_settings.use_markers && p.cam_match == 2 && p.cam.has_index && p.cam.index == p.present_index &&
-            (!observe || bench.mode == 1) &&
-            (mouse_in_use(qpc_now()) || (g_settings.fg_steady_pan && g_settings.fg_fine_aim &&
-             recent_fine_motion(g_input.last_event_qpc(),qpc_now(),qpc_freq()))) &&
-            camera::follows_mouse() == 1 &&
-            (!g_settings.sens_auto || camera::measured().yaw_ok)) {
-            FreshMouse ref;
-            const auto& end = g_fg.current.base;
-            camera::Motion motion;
-            camera::MotionOptions options;
-            options.in_game = true;
-            options.orbit = cam.orbit;
-            if (hooks::frame_ref(p.present_index,ref.x,ref.y,ref.marker) &&
-                fresh_marker_valid(ref.marker,end.t,qpc_now(),qpc_freq()) &&
-                end.ok && !end.ngx && cam.base.t <= end.t &&
-                camera::motion_at(end.t,cam.base,false,motion,options) &&
-                motion.sampled && motion.known == end.t) {
-                ref.to_marker_yaw = motion.yaw;
-                ref.to_marker_pitch = motion.pitch;
-                target.fresh = ref;
-            }
-        }""")
-warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", """        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;
-        if (fg && target.fresh.marker) {
-            float yaw, pitch;
-            if (fresh_rotation(target.fresh,now,qpc_freq(),x,y,c.yaw_per_count,c.pitch_per_count,yaw,pitch)) {
-                // Replace the predicted turn, preserving the existing translation and orbit.
-                add_orbit(c,v.yaw,v.pitch,yaw,pitch,v.eye);
-                v.yaw = yaw;
-                v.pitch = pitch;
-                v.sampled = false;
-                v.fresh = true;
-                g_turn_source.store(3,std::memory_order_relaxed);
-            }
-        }""")
-warp("bool sampled = false;  // the requested time was covered by input history",
-     "bool sampled = false;  // the requested time was covered by input history\n    bool fresh = false;")
-warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
-     "s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);")
-warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used = warped && submitted.fresh;
-    st.warping = warped;
-    st.hud_source""")
+                s.fg_fresh_mouse = false;
+                s.fg_foreground_mouse = true;
+                g_input.set_prefer_foreground(true);
+                s.fg_aim_clock = true;
+                s.fg_burst_pace = true;
+                s.fg_subpixel = true;''')
 
-edit("settings.h","bool fg_fresh_mouse = false;", """bool fg_fresh_mouse = false;
-    bool fg_steady_pan = true;
-    bool fg_fine_aim = true, fg_pan_pacing = true;
-    int fg_mouse_stability = 65;""")
-edit("settings.cpp",'f("FGFreshMouse", s.fg_fresh_mouse);','''f("FGFreshMouse", s.fg_fresh_mouse);
-    f("FGSteadyPan", s.fg_steady_pan);
-    f("FGFineAim", s.fg_fine_aim);
-    f("FGPanPacing", s.fg_pan_pacing);
-    f("FGMouseStability", s.fg_mouse_stability);''')
-edit("settings.cpp","    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);", """    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);
-    s.fg_mouse_stability = std::clamp(s.fg_mouse_stability, 0, 90);""")
-edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fresh_mouse) {
-                changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Compensate for uneven FG submission timing during continuous turns. Replaces mouse smoothing.");
-                if (s.fg_steady_pan) {
-                    changed(ImGui::Checkbox("Fine aim correction", &s.fg_fine_aim));
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Keep small mouse movements responsive and reduce jumps when reversing direction.");
-                    if (s.fg_fine_aim) {
-                        changed(ImGui::Checkbox("Continuous pan pacing", &s.fg_pan_pacing));
-                        if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Spread slow turns across closely submitted FG pictures. May reduce the initial lead. Also limits jumps during faster pans.");
-                    }
-                }
-                if (!s.fg_steady_pan) {
-                changed(ImGui::SliderInt("Mouse stability", &s.fg_mouse_stability, 0, 90, "%d%%", 0));
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Smooth uneven FG camera steps. Set to 0 for the original fresh input.");
-                }''')
-edit("main.cpp","                s.fg_fresh_mouse = false;", """                s.fg_fresh_mouse = false;
-                s.fg_steady_pan = true;
-                s.fg_fine_aim = true;
-                s.fg_pan_pacing = true;
-                s.fg_mouse_stability = 65;""")
-warp("    FreshMouse fresh;", """    FreshMouse fresh;
-    FreshHistory previous;
-    unsigned fresh_place = 0;
-    int64_t interval = 0;
-    bool steady_pan = false, fine_aim = false, pan_pacing = false;
-    unsigned fresh_size = 0;
-    uint64_t fresh_frame = 0;
-    int stability = 0;""")
-warp("    const bool timed = game_target(p, cam, target);", """    static thread_local FreshHistory last_fresh;
-    const bool timed = game_target(p, cam, target);""")
-warp("                target.fresh = ref;", """                target.fresh = ref;
-                target.previous = last_fresh;
-                target.fresh_frame = frame;
-                target.fresh_size = g_fg.cadence.size;
-                target.steady_pan = g_settings.fg_steady_pan;
-                target.fine_aim = g_settings.fg_fine_aim;
-                target.pan_pacing = g_settings.fg_pan_pacing;
-                target.stability = target.steady_pan ? 0 : g_settings.fg_mouse_stability;
-                target.fresh_place = g_fg.cadence.place;
-                target.interval = (end.t-g_fg.prev.base.t)/target.fresh_size;""")
-warp("                // Replace the predicted turn, preserving the existing translation and orbit.", """                v.pan = {now,x,y,target.fresh.marker,target.fresh_place,
-                         target.fresh.to_marker_yaw,target.fresh.to_marker_pitch,0.f};
-                if (target.steady_pan && target.interval>0 && target.previous.stamp &&
-                    target.previous.frame+1==target.fresh_frame && target.previous.size==target.fresh_size &&
-                    now>=target.previous.stamp && now-target.previous.stamp<=qpc_freq()/20 &&
-                    std::fabs(c.vfov-target.previous.fov)<.02f) {
-                    const auto& prev=target.previous.pan;
-                    const bool first=target.fresh_place==0 && prev.place+1==target.fresh_size &&
-                        prev.marker<target.fresh.marker;
-                    const bool next=target.fresh_place==prev.place+1 && prev.marker==target.fresh.marker;
-                    int64_t ox=0, oy=0;
-                    bool covered=false;
-                    if ((first || next) && camera::mouse_at(now-qpc_freq()*8/1000,ox,oy,&covered) && covered) {
-                        v.pan.advance=pan_advance(prev,v.pan,target.interval);
-                        v.pan.share=burst_share(prev,v.pan,target.interval,target.fresh_size);
-                        const float ms=float(qpc_ms(target.interval));
-                        const float sy=first?v.pan.remaining_yaw/(target.fresh_size-1):
-                            prev.remaining_yaw-v.pan.remaining_yaw;
-                        const float sp=first?v.pan.remaining_pitch/(target.fresh_size-1):
-                            prev.remaining_pitch-v.pan.remaining_pitch;
-                        // Count matching strides only across real frame boundaries.
-                        v.pan.step_x=sy;
-                        v.pan.step_y=sp;
-                        const auto run=[&](float step,float prior,unsigned n) {
-                            if (!first) return n;
-                            return matching_pan(step,prior) ? std::min(n+1u,2u) : 0u;
-                        };
-                        v.pan.runs_x=run(sy,prev.step_x,prev.runs_x);
-                        v.pan.runs_y=run(sp,prev.step_y,prev.runs_y);
-                        const auto axis=[&](float raw,float last,float step,int64_t recent,int64_t delta,float scale,unsigned runs) {
-                            if(target.fine_aim) {
-                                const float result=fine_aim_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms,scale,target.pan_pacing && runs>=2);
-                                if (!target.pan_pacing) return result;
-                                return slow_turn(result,raw,last,step,target.fresh_size-target.fresh_place,
-                                    float(recent)*scale,float(delta)*scale,ms,scale,v.pan.share);
-                            }
-                            return pan_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms);
-                        };
-                        yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);
-                        pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count,v.pan.runs_y);
-                    }
-                }
-                if (target.stability>0) {
-                    int64_t old_x=0, old_y=0;
-                    bool covered=false;
-                    if (camera::mouse_at(now-qpc_freq()*8/1000,old_x,old_y,&covered) && covered)
-                        stabilize_fresh(target.previous,target.fresh_frame,target.fresh_size,now,qpc_freq(),
-                            c.vfov,target.stability,float(x-old_x)*c.yaw_per_count,
-                            float(y-old_y)*c.pitch_per_count,yaw,pitch);
-                }
-                // Replace the predicted turn, preserving the existing translation and orbit.""")
-warp("    st.fresh_mouse_used = warped && submitted.fresh;", """    st.fresh_mouse_used = warped && submitted.fresh;
-    // Publish once, only after submission. Route trials must not advance history.
-    last_fresh = st.fresh_mouse_used && (target.stability>0 || target.steady_pan)
-        ? FreshHistory{frame,qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov,submitted.pan}
-        : FreshHistory{};""")
-
-warp("    bool fresh = false;", """    bool fresh = false;
-    PanSample pan;""")
-
-edit("settings.h","    bool fg_fine_aim = true, fg_pan_pacing = true;", """    bool fg_fine_aim = true, fg_pan_pacing = true;
-    bool fg_anchor = false;""")
-edit("settings.cpp",'    f("FGPanPacing", s.fg_pan_pacing);','''    f("FGPanPacing", s.fg_pan_pacing);
-    f("FGMarkerCorrection", s.fg_anchor);''')
-edit("main.cpp",'                    if (s.fg_fine_aim) {','''                    if (s.fg_fine_aim) {
-                        changed(ImGui::Checkbox("Marker correction (experimental)", &s.fg_anchor));
-                        if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Reconcile small discrepancies when the game consumes a new mouse sample. Off uses the previous timing.");''')
-edit("main.cpp","                s.fg_fine_aim = true;", "                s.fg_fine_aim = true;\n                s.fg_anchor = false;")
-warp("    bool steady_pan = false, fine_aim = false, pan_pacing = false;", "    bool steady_pan = false, fine_aim = false, pan_pacing = false, anchor = false;")
-warp("                target.fine_aim = g_settings.fg_fine_aim;","""                target.fine_aim = g_settings.fg_fine_aim;
-                target.anchor = g_settings.fg_anchor;""")
-warp("                if (target.steady_pan && target.interval>0 && target.previous.stamp &&","""                v.pan.anchor_x.raw=yaw;
-                v.pan.anchor_y.raw=pitch;
-                if (target.steady_pan && target.interval>0 && target.previous.stamp &&""")
-warp("                        v.pan.step_y=sp;","""                        v.pan.step_y=sp;
-                        if(target.fine_aim && target.anchor && prev.time>0) {
-                            yaw=anchor_turn(v.pan.anchor_x,prev.anchor_x,now,qpc_freq(),sy,
-                                float(x-prev.x)*c.yaw_per_count,ms,c.yaw_per_count,first);
-                            pitch=anchor_turn(v.pan.anchor_y,prev.anchor_y,now,qpc_freq(),sp,
-                                float(y-prev.y)*c.pitch_per_count,ms,c.pitch_per_count,first);
-                        }""")
-edit("warp.h","    // ReShade events.","""    // ReShade events.
-    void trace_finish(reshade::api::swapchain* sc);
-    int capture_state() const;""")
-warp("// Warp in the game's frames: the frame", "static std::atomic<int> trace_state{0};\n"+insert("present_trace.inc")+"\n// Warp in the game's frames: the frame")
-warp("void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {","""void Warp::trace_finish(reshade::api::swapchain* sc) { present_trace.finish(sc); }
-int Warp::capture_state() const { return trace_state.load(); }
-
-void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
-    const auto trace_entry=qpc_now();""")
-warp("    if (foreground) handle_keys();","""    if (foreground) handle_keys();
-    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
-warp("    const bool timed = game_target(p, cam, target);","""    const bool timed = game_target(p, cam, target);
-    auto* trace=present_trace.row;
-    if(trace) {
-        trace->matched=p.cam_match;trace->timed=timed;
-        trace->sx=cam.yaw_per_count;trace->sy=cam.pitch_per_count;
-        trace->pose=cam.base;trace->fov=cam.vfov;
-    }""")
-warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());","""    if (trace) {
-        trace->submit=qpc_now();
-        trace->route=int(in.route);trace->warped=warped;
-        trace->fresh=warped && submitted.fresh;
-        trace->hud=p.hud_used;
-        trace->yaw=submitted.yaw;trace->pitch=submitted.pitch;
-        trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
-        if (submitted.fresh) {
-            const auto& a=submitted.pan;
-            trace->sample=a.time;trace->x=a.x;trace->y=a.y;trace->marker=a.marker;
-            trace->step_x=a.step_x;trace->step_y=a.step_y;
-            trace->left_x=a.remaining_yaw;trace->left_y=a.remaining_pitch;
-            trace->raw_x=a.anchor_x.raw;trace->raw_y=a.anchor_y.raw;
-            trace->adjust_x=a.anchor_x.offset;trace->adjust_y=a.anchor_y.offset;
+# Surface Mouse input source + live Hz right inside the top-level Status section as well as Details.
+edit("main.cpp",
+     '        } else {\n            ImGui::Text("Game %.0f fps", st.game_fps);\n        }',
+     '''        } else {
+            ImGui::Text("Game %.0f fps", st.game_fps);
         }
-    }
-    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());""")
-edit("main.cpp","void on_reshade_present(","""void finish_trace(reshade::api::command_queue*,reshade::api::swapchain* sc) {
-    if(g_warp.capture_state()==1 && sc && sc->get_device()->get_api()==reshade::api::device_api::d3d12)
-        g_warp.trace_finish(sc);
-}
-
-void on_reshade_present(""")
-for fn in ("register_event","unregister_event"):
-    line=f"            reshade::{fn}<reshade::addon_event::present>(on_present);"
-    edit("main.cpp",line,line+f"\n            reshade::{fn}<reshade::addon_event::finish_present>(finish_trace);")
-edit("main.cpp","        if (!s.present_mode && s.fg_support) {","""        if (!s.present_mode) {
-            ImGui::TextWrapped("Ctrl+F7 in game records 5 seconds of frame order, relative mouse counts and warp timing to FrameWarp-*.csv next to the add-on.");
-            switch(g_warp.capture_state()) {
-            case 1: ImGui::TextDisabled("Recording frame timing...");break;
-            case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
-            case 3: ImGui::TextWrapped("Could not save capture. Check folder permissions and ReShade.log.");break;
-            }
-        }
-        if (!s.present_mode && s.fg_support) {""")
-warp("struct Slot {\n    BenchSlot bench;", """struct Slot {
-    BenchSlot bench;
-    ComPtr<ID3D12Resource> strip;
-    DXGI_FORMAT strip_format=DXGI_FORMAT_UNKNOWN;
-    unsigned strip_id=0;
-    int64_t strip_start=0;""")
-warp("        s.bench = BenchSlot{};", """        s.bench = BenchSlot{};
-        s.strip.Reset();
-        s.strip_id=0;""")
-warp("    auto& bench=s.bench;", """    if (s.strip_id) trace_read_strip(s);
-    auto& bench=s.bench;""")
-warp("    if(observe) {\n        bench_copy(bench,L,bb,true);","""    const bool captured=trace && present_trace.visual && trace_record_strip(s,L,f.bb_copy.Get(),bb);
-    if(observe) {
-        bench_copy(bench,L,bb,true);""")
-warp("        trace->submit=qpc_now();","""        trace->submit=qpc_now();
-        if (captured) {
-            s.strip_id=present_trace.n;
-            s.strip_start=present_trace.start;
-        }""")
-edit("main.cpp",'            switch(g_warp.capture_state()) {','''            ImGui::TextWrapped("Ctrl+Shift+F7 also records 128 x 16 pixel strips just above center before and after each warp.");
-            switch(g_warp.capture_state()) {''')
-
-# Fractional sampling of the current picture for rotation-only fresh warps.
-edit("settings.h","    bool fg_anchor = false;", """    bool fg_anchor = false;
-    bool fg_subpixel = true;""")
-edit("settings.cpp",'    f("FGMarkerCorrection", s.fg_anchor);','''    f("FGMarkerCorrection", s.fg_anchor);
-    f("FGSubpixel", s.fg_subpixel);''')
-edit("main.cpp",'                changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));','''                changed(ImGui::Checkbox("Subpixel rotation", &s.fg_subpixel));
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Skips extra first-person translation warp. Falls back for separated HUD.");
-                changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));''')
-edit("main.cpp","                s.fg_anchor = false;", "                s.fg_anchor = false;\n                s.fg_subpixel = true;")
-# The compose and blit tables are separate. The compose pass still uses
-# the red channel of t4 for the previous mask. No root layout change.
-edit("shaders.h","Texture2D<float> previous_mask : register(t4);","Texture2D<float4> prior_or_scene : register(t4);")
-edit("shaders.h","a = previous_mask.Load(p);","a = prior_or_scene.Load(p).r;")
-edit("shaders.h","row_major float4x4 from_drawn; };","row_major float4x4 from_drawn; float filter_rotation; };")
-edit("shaders.h","    c.rgb = edge_smear(p.xy, c.rgb);","""    c.rgb = edge_smear(p.xy, c.rgb);
-    // Reuse the exact submitted target-to-rendered matrix. Filter from
-    // the source once, never resample the already warped output.
-    [branch] if (convert == 3 && filter_rotation > 0.5)
-    {
-        float2 clip_xy = i.pos.xy / size * float2(2,-2) + float2(-1,1);
-        float4 src = mul(float4(clip_xy,0.99999,1),to_drawn);
-        float2 xy = (src.xy / max(src.w,1e-6) * float2(0.5,-0.5) + 0.5) * size - 0.5;
-        [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && mask.Load(p)<0.001)
         {
-            int3 a0=int3(floor(xy),0), a1=a0+int3(1,0,0);
-            int3 b0=a0+int3(0,1,0), b1=b0+int3(1,0,0);
-            float protected_area=max(max(mask.Load(a0),mask.Load(a1)),max(mask.Load(b0),mask.Load(b1)));
-            [branch] if (protected_area<0.001)
-            {
-                float2 t=frac(xy);
-                float3 lo=lerp(prior_or_scene.Load(a0).rgb,prior_or_scene.Load(a1).rgb,t.x);
-                float3 hi=lerp(prior_or_scene.Load(b0).rgb,prior_or_scene.Load(b1).rgb,t.x);
-                c.rgb=lerp(lo,hi,t.y);
-            }
-        }
-    }""")
-warp("    // The warped picture into the back buffer.","""    // Only the in-game blit has the original picture in this table.
-    const bool filter_candidate = warped && target.fresh.marker && g_settings.fg_subpixel &&
-        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;
-    write_srv(p.base+kBlitSrv+4,filter_candidate?f.bb_copy.Get():nullptr,typed_format(f.format));
-    // The warped picture into the back buffer.""")
-warp("        set_blit_params(L, view, 0, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv));","""        if (filter_candidate) barrier(L,f.bb_copy.Get(),kNpsr,kAllSrv);
-        set_blit_params(L, view, filter_candidate?3u:0u, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv));""")
-warp("""        L->DrawInstanced(3, 1, 0, 0);
-        barrier(L, f.out.Get(),""","""        L->DrawInstanced(3, 1, 0, 0);
-        if (filter_candidate) barrier(L,f.bb_copy.Get(),kAllSrv,kNpsr);
-        barrier(L, f.out.Get(),""")
-warp("""        write_matrix_view(s.matrix_ptr, cam, submitted);
-    }
-    queue->flush_immediate_command_list();""","""        write_matrix_view(s.matrix_ptr, cam, submitted);
-    }
-    // Slot owns a 256 byte upload buffer. The first 128 bytes are NGX
-    // matrices. Only this blit reads the extra flag after the final sample.
-    const float travel=std::hypot(submitted.eye[0],submitted.eye[1],submitted.eye[2]);
-    const bool filtered=filter_candidate && submitted.fresh && submitted.valid &&
-        travel*focal_pixels(cam,h) <= .15f*std::max(cam.near_o,g_settings.near_exclude);
-    if (filter_candidate) {
-        s.matrix_ptr[32]=filtered?1.f:0.f;
-        _mm_sfence();
-    }
-    queue->flush_immediate_command_list();""")
-warp("        trace->submit=qpc_now();","""        trace->submit=qpc_now();
-        trace->subpixel=filtered;
-        trace->translation=travel;
-        trace->orbit=cam.orbit;""")
+            const bool input_ok = g_input.alive();
+            yes_no("Mouse input:", input_ok, g_input.status(), g_input.status());
+        }''')
 
-# Keep route selection and the final matrix on the same rotation-only path.
-warp("    int stability = 0;", "    int stability = 0;\n    bool rotation_only = false;")
-warp("    View submitted;", """    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
-        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;
-    View submitted;""")
-warp("                add_orbit(c,v.yaw,v.pitch,yaw,pitch,v.eye);", """                if (target.rotation_only) {
-                    for (float& axis : v.eye) axis=0.f;
-                } else {
-                    add_orbit(c,v.yaw,v.pitch,yaw,pitch,v.eye);
-                }""")
-warp("""    const bool filter_candidate = warped && target.fresh.marker && g_settings.fg_subpixel &&
-        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;""",
-     "    const bool filter_candidate = warped && target.rotation_only;")
-
-edit("settings.h","    bool fg_subpixel = true;","    bool fg_subpixel = true;\n    bool fg_vector = true;")
-edit("settings.cpp",'    f("FGSubpixel", s.fg_subpixel);','    f("FGSubpixel", s.fg_subpixel);\n    f("FGVectorPacing", s.fg_vector);')
-edit("main.cpp","                s.fg_subpixel = true;", "                s.fg_subpixel = true;\n                s.fg_vector = true;")
-edit("main.cpp",'                        changed(ImGui::Checkbox("Marker correction (experimental)", &s.fg_anchor));','''                        if (s.fg_pan_pacing) {
-                            changed(ImGui::Checkbox("Joint axis pacing", &s.fg_vector));
-                            if (ImGui::IsItemHovered())
-                                ImGui::SetTooltip("Pace turns in two dimensions to reduce jumps during circles and flicks. May reduce the lead after a fast reversal.");
-                        }
-                        changed(ImGui::Checkbox("Marker correction (experimental)", &s.fg_anchor));''')
-warp("    bool rotation_only = false;", "    bool rotation_only = false;\n    bool vector_pacing = false;")
-warp("                target.anchor = g_settings.fg_anchor;", "                target.anchor = g_settings.fg_anchor;\n                target.vector_pacing = g_settings.fg_vector;")
-warp("""                        yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);
-                        pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count,v.pan.runs_y);""","""                        bool paced=false;
-                        if (target.fine_aim && target.pan_pacing && target.vector_pacing && v.pan.share>=.60f) {
-                            // Exclude the camera turn already scheduled in this group.
-                            View end_view;
-                            end_view.valid=true;
-                            end_view.yaw=yaw-v.pan.remaining_yaw;
-                            end_view.pitch=pitch-v.pan.remaining_pitch;
-                            end_view=limit_game_view(c,end_view,fg,phase);
-                            if (end_view.valid && pace_turn_2d(end_view.yaw,end_view.pitch,
-                                target.previous.yaw,target.previous.pitch,sy,sp,
-                                std::max(std::fabs(c.yaw_per_count),std::fabs(c.pitch_per_count)),
-                                v.pan.share,target.fresh_size)) {
-                                yaw=end_view.yaw;
-                                pitch=end_view.pitch;
-                                paced=true;
-                            }
-                        }
-                        if (!paced) {
-                            yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);
-                            pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count,v.pan.runs_y);
-                        }""")
-
-edit("settings.h","    bool fg_vector = true;","    bool fg_vector = true;\n    bool fg_trajectory = true;")
-edit("settings.cpp",'    f("FGVectorPacing", s.fg_vector);','    f("FGVectorPacing", s.fg_vector);\n    f("FGTrajectory", s.fg_trajectory);')
-edit("main.cpp","                s.fg_vector = true;", "                s.fg_vector = true;\n                s.fg_trajectory = true;")
-edit("main.cpp",'                                ImGui::SetTooltip("Pace turns in two dimensions to reduce jumps during circles and flicks. May reduce the lead after a fast reversal.");','''                                ImGui::SetTooltip("Pace turns in two dimensions to reduce jumps during circles and flicks. May reduce the lead after a fast reversal.");
-                            if (s.fg_vector) {
-                                changed(ImGui::Checkbox("Trajectory pacing", &s.fg_trajectory));
-                                if (ImGui::IsItemHovered())
-                                    ImGui::SetTooltip("Carry camera velocity across generated and real pictures. May soften the first movement or reversal. Disable for the previous joint pacing.");
-                            }''')
-warp("    bool vector_pacing = false;", "    bool vector_pacing = false;\n    bool trajectory = false;")
-warp("                target.vector_pacing = g_settings.fg_vector;", "                target.vector_pacing = g_settings.fg_vector;\n                target.trajectory = g_settings.fg_trajectory;")
-warp("                            if (end_view.valid && pace_turn_2d(end_view.yaw,end_view.pitch,", """                            const bool trajectory=end_view.valid && target.trajectory &&
-                                pace_trajectory(end_view.yaw,end_view.pitch,target.previous,sy,sp,v.pan,target.fresh_size);
-                            if (trajectory || (end_view.valid && pace_turn_2d(end_view.yaw,end_view.pitch,""")
-warp("                                v.pan.share,target.fresh_size)) {","                                v.pan.share,target.fresh_size))) {")
-
-# ------------------------------------------------------------------------------
-# Smoothness & low-latency MFG upgrades:
-#   1. Raise kSlots from 4 to 8 so 4x-6x MFG bursts do not stall on GPU fences.
-#   2. Sub-count floating-point mouse history (mouse_at_f) + 0.5 ms polling.
-#   3. Causal Virtual Aim Clock + speed-independent marker bias + C1 radial soft knee.
-#   4. HUD-compatible, anti-ringed 5-tap Catmull-Rom FGSubpixel filtering.
-# ------------------------------------------------------------------------------
+# 8-slot in-game command ring so 4x-6x MFG bursts never stall on GPU fences.
 warp("constexpr int kSlots = 4;                 // game-queue frames the add-on can have in flight",
      "constexpr int kSlots = 8;                 // game-queue frames the add-on can have in flight")
 warp("if (!consumed && e.has_index && int32_t(t.index - e.index) < 3 && ms_since(e.qpc) < kDifferenceLifetimeMs) continue;",
      "if (!consumed && e.has_index && int32_t(t.index - e.index) < kSlots - 1 && ms_since(e.qpc) < kDifferenceLifetimeMs) continue;")
 
+# Packet-edge interpolated mouse history (mouse_at_f) for sub-millisecond timing across 125 Hz-8000 Hz mice.
 edit("camera.h", "bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);",
      """bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);
 void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y);
@@ -628,8 +301,8 @@ double mouse_packet_period_qpc() {
 bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
     std::lock_guard<std::mutex> lock(g_mouse_mutex);
     if (sampled) *sampled = false;
-    // Prefer packet-edge interpolation so low-polling-rate mice (e.g. 125 Hz = 8 ms)
-    // reconstruct as a smooth ramp instead of a zero-order-hold staircase.
+    // Prefer packet-edge interpolation so every polling rate (125 Hz-8000 Hz)
+    // reconstructs as a smooth ramp instead of a zero-order-hold staircase.
     if (g_edge_n >= 2) {
         const int e_old = (g_edge_next + kMouse - g_edge_n) % kMouse;
         const MouseSample& e_first = g_edges[e_old];
@@ -701,27 +374,26 @@ bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
     return true;
 }""")
 
-edit("settings.h", "    bool fg_trajectory = true;", "    bool fg_trajectory = true;\n    bool fg_aim_clock = true;\n    bool fg_burst_pace = true;\n    bool fg_foreground_mouse = true;")
-edit("settings.cpp", '    f("FGTrajectory", s.fg_trajectory);', '    f("FGTrajectory", s.fg_trajectory);\n    f("FGAimClock", s.fg_aim_clock);\n    f("FGBurstPace", s.fg_burst_pace);\n    f("FGForegroundMouse", s.fg_foreground_mouse);')
-edit("main.cpp", "                s.fg_trajectory = true;", "                s.fg_trajectory = true;\n                s.fg_aim_clock = true;\n                s.fg_burst_pace = true;\n                s.fg_foreground_mouse = true;\n                g_input.set_prefer_foreground(true);")
-edit("main.cpp",
-     'ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Skips extra first-person translation warp. Falls back for separated HUD.");',
-     'ImGui::SetTooltip("Anti-ringed Catmull-Rom subpixel filter for first-person turns, including with separated HUD. Eliminates pixel-grid crawl and bilinear sharpness pulsing.");')
-edit("main.cpp",
-     'ImGui::SetTooltip("Carry camera velocity across generated and real pictures. May soften the first movement or reversal. Disable for the previous joint pacing.");',
-     '''ImGui::SetTooltip("Carry camera velocity across generated and real pictures. May soften the first movement or reversal. Disable for the previous joint pacing.");
-                                changed(ImGui::Checkbox("Causal virtual aim clock", &s.fg_aim_clock));
-                                if (ImGui::IsItemHovered())
-                                    ImGui::SetTooltip("Sample packet-edge interpolated mouse history at uniform display cadence across bursts and Hardware Flip Metering, with continuous marker-bias reconciliation and soft-knee rotation limits.");
-                                changed(ImGui::Checkbox("Burst present pacing (FG)", &s.fg_burst_pace));
-                                if (ImGui::IsItemHovered())
-                                    ImGui::SetTooltip("Space burst-submitted FG pictures evenly across the frame interval (slot 0 submits immediately) to prevent DXGI FLIP_DISCARD frame drops and burst-and-hold microjudder on GPUs without Hardware Flip Metering.");
-                                if (ImGui::Checkbox("Foreground 1000 Hz mouse (GameInput)", &s.fg_foreground_mouse)) {
-                                    g_input.set_prefer_foreground(s.fg_foreground_mouse);
-                                    changed(true);
-                                }
-                                if (ImGui::IsItemHovered())
-                                    ImGui::SetTooltip("Capture mouse deltas in-process via Windows GameInput at native 1000+ Hz polling rate (bypassing Windows 11 125 Hz background raw-input throttling), with automatic zero-jump fallback to reflex2warp_input.exe.");''')
+# Wire Fresh Mouse, AimClock, Soft-Knee Limit, BurstPacer, Catmull-Rom Subpixel, and PresentTrace into warp.cpp.
+warp('#include "fg_lead.h"', '#include "fg_lead.h"\n#include "fresh_mouse.h"')
+warp("struct Slot {\n    BenchSlot bench;", """struct Slot {
+    BenchSlot bench;
+    ComPtr<ID3D12Resource> strip;
+    DXGI_FORMAT strip_format=DXGI_FORMAT_UNKNOWN;
+    unsigned strip_id=0;
+    int64_t strip_start=0;""")
+warp("        s.bench = BenchSlot{};", """        s.bench = BenchSlot{};
+        s.strip.Reset();
+        s.strip_id=0;""")
+warp("// Warp in the game's frames: the frame",
+     "static std::atomic<int> trace_state{0};\n" + insert("present_trace.inc") + "\n// Warp in the game's frames: the frame")
+warp("void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {", """void Warp::trace_finish(reshade::api::swapchain* sc) { present_trace.finish(sc); }
+int Warp::capture_state() const { return trace_state.load(); }
+
+void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
+    const auto trace_entry=qpc_now();""")
+warp("    if (foreground) handle_keys();", """    if (foreground) handle_keys();
+    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
 
 warp("bool latch_once() {", "std::atomic<bool> g_fresh_poll{false};\n\nbool latch_once() {")
 warp("    camera::record_mouse(now, x, y);",
@@ -734,8 +406,49 @@ warp("    g_hist_qpc[frame % 32] = qpc_now();",
     camera::record_mouse_event(g_input.last_event_qpc(), mx, my);
     g_fresh_poll.store(g_fg.on && g_settings.fg_fresh_mouse, std::memory_order_relaxed);""")
 
-warp("    bool trajectory = false;", "    bool trajectory = false;\n    bool aim_clock = false;")
-warp("                ref.to_marker_pitch = motion.pitch;", """                ref.to_marker_pitch = motion.pitch;
+warp("    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)", """    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)
+    FreshMouse fresh;
+    FreshHistory previous;
+    unsigned fresh_place = 0;
+    int64_t interval = 0;
+    bool aim_clock = false;
+    bool rotation_only = false;
+    unsigned fresh_size = 0;
+    uint64_t fresh_frame = 0;""")
+warp("bool sampled = false;  // the requested time was covered by input history",
+     "bool sampled = false;  // the requested time was covered by input history\n    bool fresh = false;\n    PanSample pan;")
+
+warp("    auto& bench=s.bench;", """    if (s.strip_id) trace_read_strip(s);
+    auto& bench=s.bench;""")
+warp("    const bool timed = game_target(p, cam, target);", """    static thread_local FreshHistory last_fresh;
+    const bool timed = game_target(p, cam, target);
+    auto* trace=present_trace.row;
+    if(trace) {
+        trace->matched=p.cam_match;trace->timed=timed;
+        trace->sx=cam.yaw_per_count;trace->sy=cam.pitch_per_count;
+        trace->pose=cam.base;trace->fov=cam.vfov;
+    }""")
+
+warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_ms = qpc_ms(target.lead);
+        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&
+            g_settings.use_markers && p.cam_match == 2 && p.cam.has_index && p.cam.index == p.present_index &&
+            (!observe || bench.mode == 1) &&
+            (mouse_in_use(qpc_now()) || recent_fine_motion(g_input.last_event_qpc(), qpc_now(), qpc_freq())) &&
+            camera::follows_mouse() == 1 &&
+            (!g_settings.sens_auto || camera::measured().yaw_ok)) {
+            FreshMouse ref;
+            const auto& end = g_fg.current.base;
+            camera::Motion motion;
+            camera::MotionOptions options;
+            options.in_game = true;
+            options.orbit = cam.orbit;
+            if (hooks::frame_ref(p.present_index, ref.x, ref.y, ref.marker) &&
+                fresh_marker_valid(ref.marker, end.t, qpc_now(), qpc_freq()) &&
+                end.ok && !end.ngx && cam.base.t <= end.t &&
+                camera::motion_at(end.t, cam.base, false, motion, options) &&
+                motion.sampled && motion.known == end.t) {
+                ref.to_marker_yaw = motion.yaw;
+                ref.to_marker_pitch = motion.pitch;
                 camera::Motion group_motion;
                 if (g_fg.cadence.place == 0 && g_fg.prev_ok && g_fg.prev.base.ok &&
                     g_fg.prev.base.t < end.t &&
@@ -744,66 +457,92 @@ warp("                ref.to_marker_pitch = motion.pitch;", """                r
                     ref.group_yaw = group_motion.yaw;
                     ref.group_pitch = group_motion.pitch;
                     ref.has_group_delta = true;
-                }""")
-warp("                target.trajectory = g_settings.fg_trajectory;",
-     "                target.trajectory = g_settings.fg_trajectory;\n                target.aim_clock = g_settings.fg_aim_clock;")
+                }
+                target.fresh = ref;
+                target.previous = last_fresh;
+                target.fresh_frame = frame;
+                target.fresh_size = g_fg.cadence.size;
+                target.aim_clock = g_settings.fg_aim_clock;
+                target.fresh_place = g_fg.cadence.place;
+                target.interval = (end.t - g_fg.prev.base.t) / target.fresh_size;
+            }
+        }""")
 
-warp("""                v.pan.anchor_x.raw=yaw;
-                v.pan.anchor_y.raw=pitch;
-                if (target.steady_pan && target.interval>0 && target.previous.stamp &&""",
-     """                v.pan.anchor_x.raw=yaw;
-                v.pan.anchor_y.raw=pitch;
-                bool clock_used=false;
-                if (target.aim_clock && target.steady_pan && target.fine_aim && target.pan_pacing && target.interval>0) {
-                    const auto& prev=target.previous.pan;
-                    const bool same_stream=target.previous.stamp &&
-                        target.previous.frame+1==target.fresh_frame &&
-                        target.previous.size==target.fresh_size &&
-                        now>=target.previous.stamp && now-target.previous.stamp<=qpc_freq()/20 &&
-                        std::fabs(c.vfov-target.previous.fov)<.02f;
-                    const bool first=same_stream && target.fresh_place==0 &&
-                        prev.place+1==target.fresh_size && prev.marker<target.fresh.marker;
-                    const bool next=same_stream && target.fresh_place==prev.place+1 &&
-                        prev.marker==target.fresh.marker;
-                    const bool cont=first || next;
-                    if (aim_clock_step(v.pan,prev,cont,now,target.interval,qpc_freq(),target.fresh_place,target.fresh_size,camera::mouse_packet_period_qpc())) {
+warp("    View submitted;", """    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
+        !cam.direct && cam.orbit == 0 && g_settings.debug_view == 0;
+    View submitted;""")
+
+warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", """        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;
+        if (fg && target.fresh.marker) {
+            float yaw, pitch;
+            if (fresh_rotation(target.fresh, now, qpc_freq(), x, y, c.yaw_per_count, c.pitch_per_count, yaw, pitch)) {
+                v.pan = {now, x, y, target.fresh.marker, target.fresh_place,
+                         target.fresh.to_marker_yaw, target.fresh.to_marker_pitch};
+                v.pan.raw_x = yaw;
+                v.pan.raw_y = pitch;
+                if (target.aim_clock && target.interval > 0) {
+                    const auto& prev = target.previous.pan;
+                    const bool same_stream = target.previous.stamp &&
+                        target.previous.frame + 1 == target.fresh_frame &&
+                        target.previous.size == target.fresh_size &&
+                        now >= target.previous.stamp && now - target.previous.stamp <= qpc_freq() / 20 &&
+                        std::fabs(c.vfov - target.previous.fov) < .02f;
+                    const bool first = same_stream && target.fresh_place == 0 &&
+                        prev.place + 1 == target.fresh_size && prev.marker < target.fresh.marker;
+                    const bool next = same_stream && target.fresh_place == prev.place + 1 &&
+                        prev.marker == target.fresh.marker;
+                    const bool cont = first || next;
+                    if (aim_clock_step(v.pan, prev, cont, now, target.interval, qpc_freq(),
+                                       target.fresh_place, target.fresh_size, camera::mouse_packet_period_qpc())) {
                         if (cont) {
-                            v.pan.step_x=first?v.pan.remaining_yaw/(target.fresh_size-1):
-                                prev.remaining_yaw-v.pan.remaining_yaw;
-                            v.pan.step_y=first?v.pan.remaining_pitch/(target.fresh_size-1):
-                                prev.remaining_pitch-v.pan.remaining_pitch;
-                        } else if (target.fresh_place==0 && target.fresh_size>=2) {
-                            v.pan.step_x=v.pan.remaining_yaw/(target.fresh_size-1);
-                            v.pan.step_y=v.pan.remaining_pitch/(target.fresh_size-1);
+                            v.pan.step_x = first ? v.pan.remaining_yaw / (target.fresh_size - 1)
+                                                 : prev.remaining_yaw - v.pan.remaining_yaw;
+                            v.pan.step_y = first ? v.pan.remaining_pitch / (target.fresh_size - 1)
+                                                 : prev.remaining_pitch - v.pan.remaining_pitch;
+                        } else if (target.fresh_place == 0 && target.fresh_size >= 2) {
+                            v.pan.step_x = v.pan.remaining_yaw / (target.fresh_size - 1);
+                            v.pan.step_y = v.pan.remaining_pitch / (target.fresh_size - 1);
                         }
-                        reconcile_marker_bias(v.pan,prev,cont,first,target.fresh.x,target.fresh.y,
-                            target.fresh.group_yaw,target.fresh.group_pitch,target.fresh.has_group_delta,
-                            c.yaw_per_count,c.pitch_per_count,target.fresh_size);
-                        double mx=double(x), my=double(y);
-                        bool covered=false;
-                        if (v.pan.aim_time<now) {
-                            if (!camera::mouse_at_f(v.pan.aim_time,mx,my,&covered) || !covered) {
-                                mx=double(x); my=double(y);
+                        reconcile_marker_bias(v.pan, prev, cont, first, target.fresh.x, target.fresh.y,
+                                              target.fresh.group_yaw, target.fresh.group_pitch,
+                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,
+                                              target.fresh_size);
+                        double mx = double(x), my = double(y);
+                        bool covered = false;
+                        if (v.pan.aim_time < now) {
+                            if (!camera::mouse_at_f(v.pan.aim_time, mx, my, &covered) || !covered) {
+                                mx = double(x);
+                                my = double(y);
                             }
                         }
-                        float ay=yaw, ap=pitch;
-                        if (fresh_rotation_f(target.fresh,now,qpc_freq(),mx,my,c.yaw_per_count,c.pitch_per_count,ay,ap)) {
-                            v.pan.anchor_x.raw=ay;
-                            v.pan.anchor_y.raw=ap;
-                            v.pan.anchor_x.offset=v.pan.bias_x;
-                            v.pan.anchor_y.offset=v.pan.bias_y;
-                            yaw=ay+v.pan.bias_x;
-                            pitch=ap+v.pan.bias_y;
-                            clock_used=true;
+                        float ay = yaw, ap = pitch;
+                        if (fresh_rotation_f(target.fresh, now, qpc_freq(), mx, my,
+                                             c.yaw_per_count, c.pitch_per_count, ay, ap)) {
+                            v.pan.raw_x = ay;
+                            v.pan.raw_y = ap;
+                            yaw = ay + v.pan.bias_x;
+                            pitch = ap + v.pan.bias_y;
                         } else {
-                            v.pan.clock_valid=false;
+                            v.pan.clock_valid = false;
                         }
                     }
                 }
-                if (!clock_used && target.steady_pan && target.interval>0 && target.previous.stamp &&""")
+                // Replace the predicted turn, preserving the existing translation and orbit.
+                if (target.rotation_only) {
+                    for (float& axis : v.eye) axis = 0.f;
+                } else {
+                    add_orbit(c, v.yaw, v.pitch, yaw, pitch, v.eye);
+                }
+                v.yaw = yaw;
+                v.pitch = pitch;
+                v.sampled = false;
+                v.fresh = true;
+                g_turn_source.store(3, std::memory_order_relaxed);
+            }
+        }""")
 
 warp("        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target.reach), fg, phase);",
-     """        if (v.fresh && v.pan.clock_valid) {
+     """        if (v.fresh) {
             if (!std::isfinite(v.yaw) || !std::isfinite(v.pitch) || !finite_matrix(v.eye)) return {};
             if (c.missing_subject_depth || phase <= 0) return View{0, 0, {}, v.valid, v.sampled};
             const float tan_y = std::tan(c.vfov * 0.5f), tan_x = tan_y * c.aspect;
@@ -865,51 +604,80 @@ warp("        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : ga
         camera::record_mouse_event(g_input.last_event_qpc(), x, y);
         submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(submit_now, cam, target, x, y);""")
 
-warp("            trace->adjust_x=a.anchor_x.offset;trace->adjust_y=a.anchor_y.offset;",
-     "            trace->adjust_x=a.anchor_x.offset;trace->adjust_y=a.anchor_y.offset;\n            trace->aim_time=a.aim_time;")
+warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
+     "s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);")
+warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used = warped && submitted.fresh;
+    // Publish once, only after submission. Route trials must not advance history.
+    last_fresh = st.fresh_mouse_used && target.aim_clock
+        ? FreshHistory{frame, submitted.pan.time ? submitted.pan.time : qpc_now(),
+                       target.fresh_size, submitted.yaw, submitted.pitch, cam.vfov, submitted.pan}
+        : FreshHistory{};
+    st.warping = warped;
+    st.hud_source""")
 
-warp("        ? FreshHistory{frame,qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov,submitted.pan}",
-     "        ? FreshHistory{frame,submitted.pan.time?submitted.pan.time:qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov,submitted.pan}")
+# HUD-compatible anti-ringed 5-tap Catmull-Rom FGSubpixel & trace strip recording.
+warp("    // The warped picture into the back buffer.", """    // Only the in-game blit has the original picture in this table.
+    const bool filter_candidate = warped && target.rotation_only;
+    write_srv(p.base+kBlitSrv+4,filter_candidate?in.hudless:nullptr,filter_candidate?typed_format(in.hudless->GetDesc().Format):typed_format(f.format));
+    // The warped picture into the back buffer.""")
+warp("        set_blit_params(L, view, 0, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv));", """        if (filter_candidate) barrier(L,in.hudless,kNpsr,kAllSrv);
+        set_blit_params(L, view, filter_candidate?3u:0u, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv));""")
+warp("""        L->DrawInstanced(3, 1, 0, 0);
+        barrier(L, f.out.Get(),""", """        L->DrawInstanced(3, 1, 0, 0);
+        if (filter_candidate) barrier(L,in.hudless,kAllSrv,kNpsr);
+        barrier(L, f.out.Get(),""")
+warp("    if(observe) {\n        bench_copy(bench,L,bb,true);", """    const bool captured=trace && present_trace.visual && trace_record_strip(s,L,f.bb_copy.Get(),bb);
+    if(observe) {
+        bench_copy(bench,L,bb,true);""")
+warp("""        write_matrix_view(s.matrix_ptr, cam, submitted);
+    }
+    queue->flush_immediate_command_list();""", """        write_matrix_view(s.matrix_ptr, cam, submitted);
+    }
+    // Slot owns a 256 byte upload buffer. The first 128 bytes are NGX
+    // matrices. Only this blit reads the extra flag after the final sample.
+    const float travel=std::hypot(submitted.eye[0],submitted.eye[1],submitted.eye[2]);
+    const bool filtered=filter_candidate && submitted.fresh && submitted.valid &&
+        travel*focal_pixels(cam,h) <= .15f*std::max(cam.near_o,g_settings.near_exclude);
+    if (filter_candidate) {
+        s.matrix_ptr[32]=filtered?1.f:0.f;
+        _mm_sfence();
+    }
+    queue->flush_immediate_command_list();""")
+warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """    if (trace) {
+        trace->submit=qpc_now();
+        trace->subpixel=filtered;
+        trace->translation=travel;
+        trace->orbit=cam.orbit;
+        if (captured) {
+            s.strip_id=present_trace.n;
+            s.strip_start=present_trace.start;
+        }
+        trace->route=int(in.route);trace->warped=warped;
+        trace->fresh=warped && submitted.fresh;
+        trace->hud=p.hud_used;
+        trace->yaw=submitted.yaw;trace->pitch=submitted.pitch;
+        trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
+        if (submitted.fresh) {
+            const auto& a=submitted.pan;
+            trace->sample=a.time;trace->x=a.x;trace->y=a.y;trace->marker=a.marker;
+            trace->step_x=a.step_x;trace->step_y=a.step_y;
+            trace->left_x=a.remaining_yaw;trace->left_y=a.remaining_pitch;
+            trace->raw_x=a.raw_x;trace->raw_y=a.raw_y;
+            trace->adjust_x=a.bias_x;trace->adjust_y=a.bias_y;
+            trace->aim_time=a.aim_time;
+        }
+    }
+    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());""")
 
-# HUD-compatible anti-ringed 5-tap Catmull-Rom FGSubpixel.
-warp("""    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
-        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;""",
-     """    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
-        !cam.direct && cam.orbit==0 && g_settings.debug_view==0;""")
-warp("    write_srv(p.base+kBlitSrv+4,filter_candidate?f.bb_copy.Get():nullptr,typed_format(f.format));",
-     "    write_srv(p.base+kBlitSrv+4,filter_candidate?in.hudless:nullptr,filter_candidate?typed_format(in.hudless->GetDesc().Format):typed_format(f.format));")
-warp("        if (filter_candidate) barrier(L,f.bb_copy.Get(),kNpsr,kAllSrv);",
-     "        if (filter_candidate) barrier(L,in.hudless,kNpsr,kAllSrv);")
-warp("        if (filter_candidate) barrier(L,f.bb_copy.Get(),kAllSrv,kNpsr);",
-     "        if (filter_candidate) barrier(L,in.hudless,kAllSrv,kNpsr);")
-
+# Shader update for HUD-compatible anti-ringed 5-tap Catmull-Rom FGSubpixel.
 edit("shaders.h",
      '#define RS "RootConstants(num32BitConstants=8, b0), CBV(b1, flags = DATA_VOLATILE), DescriptorTable(SRV(t0, numDescriptors=5), visibility=SHADER_VISIBILITY_PIXEL)"',
      '#define RS "RootConstants(num32BitConstants=8, b0), CBV(b1, flags = DATA_VOLATILE), DescriptorTable(SRV(t0, numDescriptors=5), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter = FILTER_MIN_MAG_MIP_LINEAR, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP, visibility = SHADER_VISIBILITY_PIXEL)"')
-edit("shaders.h",
-     "Texture2D<float4> prior_or_scene : register(t4);",
-     "Texture2D<float4> prior_or_scene : register(t4);\nSamplerState linear_clamp : register(s0);")
-edit("shaders.h", """    // Reuse the exact submitted target-to-rendered matrix. Filter from
-    // the source once, never resample the already warped output.
-    [branch] if (convert == 3 && filter_rotation > 0.5)
-    {
-        float2 clip_xy = i.pos.xy / size * float2(2,-2) + float2(-1,1);
-        float4 src = mul(float4(clip_xy,0.99999,1),to_drawn);
-        float2 xy = (src.xy / max(src.w,1e-6) * float2(0.5,-0.5) + 0.5) * size - 0.5;
-        [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && mask.Load(p)<0.001)
-        {
-            int3 a0=int3(floor(xy),0), a1=a0+int3(1,0,0);
-            int3 b0=a0+int3(0,1,0), b1=b0+int3(1,0,0);
-            float protected_area=max(max(mask.Load(a0),mask.Load(a1)),max(mask.Load(b0),mask.Load(b1)));
-            [branch] if (protected_area<0.001)
-            {
-                float2 t=frac(xy);
-                float3 lo=lerp(prior_or_scene.Load(a0).rgb,prior_or_scene.Load(a1).rgb,t.x);
-                float3 hi=lerp(prior_or_scene.Load(b0).rgb,prior_or_scene.Load(b1).rgb,t.x);
-                c.rgb=lerp(lo,hi,t.y);
-            }
-        }
-    }""", """    // Reuse the exact submitted target-to-rendered matrix. Filter from
+edit("shaders.h", "Texture2D<float> previous_mask : register(t4);", "Texture2D<float4> prior_or_scene : register(t4);\nSamplerState linear_clamp : register(s0);")
+edit("shaders.h", "a = previous_mask.Load(p);", "a = prior_or_scene.Load(p).r;")
+edit("shaders.h", "row_major float4x4 from_drawn; };", "row_major float4x4 from_drawn; float filter_rotation; };")
+edit("shaders.h", "    c.rgb = edge_smear(p.xy, c.rgb);", """    c.rgb = edge_smear(p.xy, c.rgb);
+    // Reuse the exact submitted target-to-rendered matrix. Filter from
     // the source once with anti-ringed 5-tap Catmull-Rom, preserving separated HUD.
     [branch] if (convert == 3 && filter_rotation > 0.5)
     {
