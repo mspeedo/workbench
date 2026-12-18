@@ -15,6 +15,16 @@ int main() {
     assert(fg_lead_ticks(50000,hz,-1,-1)==5000);
     assert(fg_lead_ticks(50000,hz,999,999)==50000);
     using namespace r2w;
+    RefreshClock clock;
+    assert(clock.deadline(100,10)==100);
+    assert(clock.deadline(101,10)==110);
+    assert(clock.deadline(111,10)==120);
+    assert(clock.deadline(131,10)==130);
+    assert(clock.deadline(135,10)==140);
+    assert(clock.deadline(200,10)==200);
+    assert(clock.deadline(201,10)==210);
+    assert(clock.deadline(211,8)==211);
+    assert(clock.deadline(212,8)==219);
     assert(!fresh_marker_valid(0,0,10,1000));
     assert(!fresh_marker_valid(100,101,110,1000));
     assert(!fresh_marker_valid(100,100,99,1000));

@@ -4,6 +4,20 @@
 #include <algorithm>
 
 namespace r2w {
+// Pace the CPU side even when the overlay swap chain stops blocking.
+// Preserve small timer errors without issuing bursts after a long stall.
+struct RefreshClock {
+    int64_t previous=0, period=0;
+    int64_t deadline(int64_t now,int64_t interval) {
+        if (interval<=0) { previous=period=0; return now; }
+        if (!previous || period!=interval || now<previous || now-previous>interval+interval/4)
+            previous=now;
+        else
+            previous+=interval;
+        period=interval;
+        return previous;
+    }
+};
 struct FreshMouse {
     int64_t marker = 0, x = 0, y = 0;
     float to_marker_yaw = 0, to_marker_pitch = 0;

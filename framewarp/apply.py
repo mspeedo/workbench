@@ -456,3 +456,37 @@ edit("main.cpp","        if (!s.present_mode && s.fg_support) {","""        if (
             }
         }
         if (!s.present_mode && s.fg_support) {""")
+
+# A compositor waitable may signal as soon as the queue is drained, even
+# many times per refresh. Never infer refresh rate from those short gaps.
+warp("void presenter_loop(Overlay& overlay, HANDLE timer) {","""static int64_t monitor_interval(HWND hwnd) {
+    MONITORINFOEXW info{};
+    info.cbSize=sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize=sizeof(mode);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),
+                        reinterpret_cast<MONITORINFO*>(&info)) &&
+        EnumDisplaySettingsW(info.szDevice,ENUM_CURRENT_SETTINGS,&mode) &&
+        mode.dmDisplayFrequency>=24 && mode.dmDisplayFrequency<=1000)
+        return qpc_freq()/int64_t(mode.dmDisplayFrequency);
+    return refresh_period(0);
+}
+
+void presenter_loop(Overlay& overlay, HANDLE timer) {
+    RefreshClock clock_fg;
+    int64_t mode_period=0,mode_checked=0;""")
+warp("""        if (cap > 0 && last_present) sleep_until(last_present + qpc_freq() / std::max(cap, 1), timer);""","""        const bool pace_fg=g_settings.fg_fresh_mouse && g_settings.fg_support &&
+            ms_since(hooks::g_info.fg_qpc.load())<1000.;
+        if (pace_fg) {
+            const auto tick=qpc_now();
+            if (!mode_period || tick-mode_checked>=qpc_freq()) {
+                mode_period=monitor_interval(hwnd);
+                mode_checked=tick;
+            }
+            const auto cadence=cap>0 ? std::max<int64_t>(mode_period,qpc_freq()/cap) : mode_period;
+            sleep_until(clock_fg.deadline(tick,cadence),timer);
+        } else {
+            clock_fg={};
+            if (cap>0 && last_present) sleep_until(last_present+qpc_freq()/std::max(cap,1),timer);
+        }""")
+warp("        int64_t interval = period;","        int64_t interval = pace_fg ? mode_period : period;")
