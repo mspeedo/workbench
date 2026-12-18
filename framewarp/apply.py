@@ -433,3 +433,70 @@ warp("        trace->submit=qpc_now();","""        trace->submit=qpc_now();
         }""")
 edit("main.cpp",'            switch(g_warp.capture_state()) {','''            ImGui::TextWrapped("Ctrl+Shift+F7 also records 128 x 16 pixel strips just above center before and after each warp.");
             switch(g_warp.capture_state()) {''')
+
+# Fractional sampling of the current picture for rotation-only fresh warps.
+edit("settings.h","    bool fg_anchor = false;", """    bool fg_anchor = false;
+    bool fg_subpixel = true;""")
+edit("settings.cpp",'    f("FGMarkerCorrection", s.fg_anchor);','''    f("FGMarkerCorrection", s.fg_anchor);
+    f("FGSubpixel", s.fg_subpixel);''')
+edit("main.cpp",'                changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));','''                changed(ImGui::Checkbox("Subpixel rotation", &s.fg_subpixel));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Falls back for translation and separated HUD.");
+                changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));''')
+edit("main.cpp","                s.fg_anchor = false;", "                s.fg_anchor = false;\n                s.fg_subpixel = true;")
+# The compose and blit tables are separate. The compose pass still uses
+# the red channel of t4 for the previous mask. No root layout change.
+edit("shaders.h","Texture2D<float> previous_mask : register(t4);","Texture2D<float4> prior_or_scene : register(t4);")
+edit("shaders.h","a = previous_mask.Load(p);","a = prior_or_scene.Load(p).r;")
+edit("shaders.h","row_major float4x4 from_drawn; };","row_major float4x4 from_drawn; float filter_rotation; };")
+edit("shaders.h","    c.rgb = edge_smear(p.xy, c.rgb);","""    c.rgb = edge_smear(p.xy, c.rgb);
+    // Reuse the exact submitted target-to-rendered matrix. Filter from
+    // the source once, never resample the already warped output.
+    [branch] if (convert == 3 && filter_rotation > 0.5)
+    {
+        float2 clip_xy = i.pos.xy / size * float2(2,-2) + float2(-1,1);
+        float4 src = mul(float4(clip_xy,0.99999,1),to_drawn);
+        float2 xy = (src.xy / max(src.w,1e-6) * float2(0.5,-0.5) + 0.5) * size - 0.5;
+        [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && mask.Load(p)<0.001)
+        {
+            int3 a0=int3(floor(xy),0), a1=a0+int3(1,0,0);
+            int3 b0=a0+int3(0,1,0), b1=b0+int3(1,0,0);
+            float protected_area=max(max(mask.Load(a0),mask.Load(a1)),max(mask.Load(b0),mask.Load(b1)));
+            [branch] if (protected_area<0.001)
+            {
+                float2 t=frac(xy);
+                float3 lo=lerp(prior_or_scene.Load(a0).rgb,prior_or_scene.Load(a1).rgb,t.x);
+                float3 hi=lerp(prior_or_scene.Load(b0).rgb,prior_or_scene.Load(b1).rgb,t.x);
+                c.rgb=lerp(lo,hi,t.y);
+            }
+        }
+    }""")
+warp("    // The warped picture into the back buffer.","""    // Only the in-game blit has the original picture in this table.
+    const bool filter_candidate = warped && target.fresh.marker && g_settings.fg_subpixel &&
+        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;
+    write_srv(p.base+kBlitSrv+4,filter_candidate?f.bb_copy.Get():nullptr,typed_format(f.format));
+    // The warped picture into the back buffer.""")
+warp("        set_blit_params(L, view, 0, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv));","""        if (filter_candidate) barrier(L,f.bb_copy.Get(),kNpsr,kAllSrv);
+        set_blit_params(L, view, filter_candidate?3u:0u, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv));""")
+warp("""        L->DrawInstanced(3, 1, 0, 0);
+        barrier(L, f.out.Get(),""","""        L->DrawInstanced(3, 1, 0, 0);
+        if (filter_candidate) barrier(L,f.bb_copy.Get(),kAllSrv,kNpsr);
+        barrier(L, f.out.Get(),""")
+warp("""        write_matrix_view(s.matrix_ptr, cam, submitted);
+    }
+    queue->flush_immediate_command_list();""","""        write_matrix_view(s.matrix_ptr, cam, submitted);
+    }
+    // Slot owns a 256 byte upload buffer. The first 128 bytes are NGX
+    // matrices. Only this blit reads the extra flag after the final sample.
+    const float travel=std::hypot(submitted.eye[0],submitted.eye[1],submitted.eye[2]);
+    const bool filtered=filter_candidate && submitted.fresh && submitted.valid &&
+        travel*focal_pixels(cam,h) <= .15f*std::max(cam.near_o,g_settings.near_exclude);
+    if (filter_candidate) {
+        s.matrix_ptr[32]=filtered?1.f:0.f;
+        _mm_sfence();
+    }
+    queue->flush_immediate_command_list();""")
+warp("        trace->submit=qpc_now();","""        trace->submit=qpc_now();
+        trace->subpixel=filtered;
+        trace->translation=travel;
+        trace->orbit=cam.orbit;""")

@@ -10,6 +10,8 @@ struct PresentRow {
     float sx=0,sy=0,raw_x=0,raw_y=0,yaw=0,pitch=0,step_x=0,step_y=0;
     float left_x=0,left_y=0,adjust_x=0,adjust_y=0,fov=0;
     bool pixels=false;
+    int subpixel=0;
+    float translation=0,orbit=0;
     camera::Pose pose{};
     UINT last=0;
     HRESULT count_hr=E_PENDING,stats_hr=E_PENDING;
@@ -34,7 +36,7 @@ struct PresentTrace {
         FILE* file=_wfopen(path.c_str(),L"wbx");
         bool ok=false;
         if(file) {
-            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,steady,fine,pacing,anchor,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,before_green,after_green\n",file);
+            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,steady,fine,pacing,anchor,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,before_green,after_green\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
@@ -51,6 +53,7 @@ struct PresentTrace {
                     int(p.ok),p.fwd[0],p.fwd[1],p.fwd[2],p.right[0],p.right[1],p.right[2],p.pitch,
                     long(r.count_hr),r.last,long(r.stats_hr),r.stats.PresentCount,r.stats.PresentRefreshCount,
                     r.stats.SyncRefreshCount,time(r.stats.SyncQPCTime.QuadPart));
+                std::fprintf(file,",%d,%.9g,%.9g",r.subpixel,r.translation,r.orbit);
                 for (unsigned pass=0;pass<2;++pass) {
                     std::fputc(',',file);
                     if (visual && r.pixels) {
