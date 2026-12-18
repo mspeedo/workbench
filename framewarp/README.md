@@ -73,4 +73,4 @@ With the Cyberpunk fix enabled, **Optimized HUD composition** (CyberpunkFastHUD,
 
 Look for **CP2077 fast HUD active (real)** and **CP2077 fast HUD active (generated)** once per session in ReShade.log. These confirm use at least once. Debug views and frames lacking the required camera or mask data use the normal path. For a comparison leave the Cyberpunk fix on and toggle only Optimized HUD composition with debug off.
 
-**Warp translucent HUD backgrounds** is an optional experiment (CyberpunkHUDTransmission, default off). It estimates how much local scenery contrast survives the HUD on each real frame and adds the estimated change in background at the warped position. The estimate is in HDR10 code values. Uniform backgrounds, moving UI, nonlinear blends and fine text can confound it. Compare with the same pan across textured scenery. Leave this option off if icons shimmer. Optimized HUD composition also shares mask samples across each 16×16 tile.
+Optimized HUD composition also shares mask samples across each 16×16 tile.

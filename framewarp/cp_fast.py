@@ -1,50 +1,29 @@
 # Applied after cyberpunk.py and side_bars.py.
 def after(file,key,extra):
     edit(file,key,key+"\n"+extra)
-after("settings.h","    bool cp_hud = false;","    bool cp_fast = true;\n    bool cp_transmission = false;")
-after("settings.cpp",'    f("Cyberpunk2077HUD", s.cp_hud);','    f("CyberpunkFastHUD", s.cp_fast);\n    f("CyberpunkHUDTransmission", s.cp_transmission);')
+after("settings.h","    bool cp_hud = false;","    bool cp_fast = true;")
+after("settings.cpp",'    f("Cyberpunk2077HUD", s.cp_hud);','    f("CyberpunkFastHUD", s.cp_fast);')
 key='        if (s.cp_hud) ImGui::TextWrapped("Check Advanced'
 edit("main.cpp",key,'''        if (s.cp_hud) {
             ImGui::Indent();
             changed(ImGui::Checkbox("Optimized HUD composition", &s.cp_fast));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Combine HUD and rotation filtering during fresh mouse turns. Disable to compare the original HUD fix.");
-            if (s.cp_fast) {
-                changed(ImGui::Checkbox("Warp translucent HUD backgrounds", &s.cp_transmission));
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Estimate visible scenery under translucent panels during camera turns. Disable if text or icons shimmer.");
-            }
             ImGui::Unindent();
         }
 '''+key)
 after("warp.cpp","    bool cp_failed=false;","    ComPtr<ID3D12PipelineState> cp_fast_pso;\n    bool cp_fast_failed=false;")
 after("warp.cpp","    g_dev.cp_pso.Reset(); g_dev.cp_failed=false;","    g_dev.cp_fast_pso.Reset(); g_dev.cp_fast_failed=false;")
-after("warp.cpp","    bool cp_active=false;","    bool cp_fast_active=false, cp_transmission_active=false;")
-warp("    if (f.cp_active!=cp_enabled) {",'''    if (f.cp_active!=cp_enabled || (cp_enabled && (f.cp_fast_active!=g_settings.cp_fast || f.cp_transmission_active!=g_settings.cp_transmission))) {
-        f.cp_fast_active=g_settings.cp_fast;
-        f.cp_transmission_active=g_settings.cp_transmission;''')
-after("warp.cpp","    UINT args[4]={p.w,p.h,1,0};",'''    const float threshold=g_settings.cp_fast ? (g_settings.cp_transmission ? -1.f : 1.f)*std::max(.001f,g_settings.hud_threshold) : 0.f;
+after("warp.cpp","    bool cp_active=false;","    bool cp_fast_active=false;")
+warp("    if (f.cp_active!=cp_enabled) {",'''    if (f.cp_active!=cp_enabled || (cp_enabled && f.cp_fast_active!=g_settings.cp_fast)) {
+        f.cp_fast_active=g_settings.cp_fast;''')
+after("warp.cpp","    UINT args[4]={p.w,p.h,1,0};",'''    const float threshold=g_settings.cp_fast ? std::max(.001f,g_settings.hud_threshold) : 0.f;
     std::memcpy(&args[3],&threshold,4);''')
 edit("shaders.h","uint reservedWord;","float pin_threshold;")
-key="groupshared float scores[7*256];"
-after("shaders.h",key,insert("transmission.hlsl"))
-edit("shaders.h","    if (any(id.xy>=dims)) return;\n    uint mode=decision.Load(0);",'''    uint2 pixel=min(id.xy,dims-1);
-    uint mode=decision.Load(0);''')
-edit("shaders.h",'''    float3 rgb=mode==255 ? finished.Load(int3(id.xy,0)).rgb :
-        encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
-    converted[id.xy]=float4(rgb,1);''','''    float3 c=finished.Load(int3(pixel,0)).rgb;
-    float3 rgb=mode==255 ? c : encodeScene(scene.Load(int3(pixel,0)).rgb,mode);
-    if (pin_threshold<0) {
-        store_pair(gi,rgb,c);
-        GroupMemoryBarrierWithGroupSync();
-    }
-    if (any(id.xy>=dims)) return;
-    float pin=1;
-    float cutoff=abs(pin_threshold);
-    if (cutoff>0) {
-        float3 err=abs(rgb-c);
+edit("shaders.h","    converted[id.xy]=float4(rgb,1);",'''    float pin=1;
+    if (pin_threshold>0) {
+        float3 err=abs(rgb-finished.Load(int3(id.xy,0)).rgb);
         float d=max(err.r,max(err.g,err.b));
-        pin=d>cutoff ? 1 : min(.999,d/cutoff);
-        [branch] if (pin_threshold<0 && d>cutoff)
-            pin+=background_weight(gi,rgb,c);
+        pin=d>pin_threshold ? 1 : min(.999,d/pin_threshold);
     }
     converted[id.xy]=float4(rgb,pin);''')
 warp("const uint32_t mode = native ?", "const uint32_t mode = p.cp_src && g_settings.cp_fast ? 4u : native ?")

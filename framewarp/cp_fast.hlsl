@@ -13,23 +13,11 @@ float4 ps_cp(V i) : SV_Target {
     const int3 p=int3(i.pos.xy,0);
     if (filter_rotation<.5) return float4(prior_or_scene.Load(p).rgb,1);
     const bool valid=mask_count[mask_slot]<=max_hud_pixels;
-    float pin=0, transmission=0;
+    float pin=0;
     [branch] if (valid && cp_mask.Load(p)>.5) {
         // The extra dilation covers the reconstruction footprint. Only
         // actual UI contrast should lock a pixel to screen coordinates.
-        float tag=ui.Load(p).a;
-        transmission=saturate(tag-1);
-        pin=smoothstep(.35,1.0,tag);
-        [branch] if (transmission>.001 && mask.Load(p)<.001) {
-            float2 ndc=i.pos.xy/size*float2(2,-2)+float2(-1,1);
-            float4 from=mul(float4(ndc,.99999,1),to_drawn);
-            float2 at=(from.xy/max(from.w,1e-6)*float2(.5,-.5)+.5)*size-.5;
-            if (from.w>1.e-6 && all(at>=0) && all(at<size-1)) {
-                float3 original=prior_or_scene.Load(p).rgb;
-                float3 delta=cp_scene_at(at)-cp_scene_at(float2(p.xy));
-                return float4(saturate(original+transmission*delta),1);
-            }
-        }
+        pin=smoothstep(.35,1.0,ui.Load(p).a);
         if (pin>=.999) return float4(prior_or_scene.Load(p).rgb,1);
     }
     float2 clip_xy=i.pos.xy/size*float2(2,-2)+float2(-1,1);
