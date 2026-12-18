@@ -59,6 +59,9 @@ int main() {
     assert(pan_axis(-.003f,-.006f,-.002f,0,-.0032f,-.001f,5)<-.0044f);
     assert(pan_axis(.003f,.006f,.002f,1,.0032f,-.001f,5)==.003f);
     assert(pan_axis(.003f,.006f,.002f,1,0,0,5)==.003f);
+    // A real frame can be just past the live target at a marker reset.
+    assert(pan_axis(-.0003f,.003f,.002f,2,.0032f,0,5)>.001f);
+    assert(pan_axis(-.0003f,.003f,.002f,2,.0032f,-.0001f,5)==-.0003f);
     for(int dir:{-1,1})for(int count=2;count<=6;count++){
         float last=dir*.009f;
         PanSample prev{100,0,0,90,0};

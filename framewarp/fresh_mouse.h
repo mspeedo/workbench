@@ -49,8 +49,11 @@ inline float pan_axis(float raw,float last,float step,float advance,
                       float recent,float newest,float interval_ms) {
     // The correction is relative to each picture's own orientation.
     // Reject stationary axes, reversals, changes of direction and camera cuts.
-    if (!(interval_ms>0 && step*recent>0 && step*newest>=0 && step*raw>0 &&
+    if (!(interval_ms>0 && step*recent>0 && step*newest>=0 &&
           std::isfinite(raw) && std::isfinite(last) && std::fabs(step)<.05f)) return raw;
+    // A small correction can cross zero when the rendered camera catches
+    // up. Its sign alone is not evidence that the mouse reversed.
+    if (step*raw<=0 && (step*last<=0 || std::fabs(raw)>std::fabs(step))) return raw;
     const float ratio=(recent/step)*(interval_ms/8.f);
     if (!(ratio>.30f && ratio<2.8f)) return raw;
     const float sign=step>0 ? 1.f : -1.f;
