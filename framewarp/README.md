@@ -40,3 +40,9 @@ Follow .github/workflows/framewarp.yml on Windows x64. It pins the three reposit
 
 
 **Continuous pan pacing** (FGPanPacing, default on) operates under Fine aim correction. During slow turns, when multiple pictures are submitted together, the addon shares available movement across the remaining pictures including the original. It estimates the change in displayed orientation from the interpolated camera step and the previous submitted warp. This trades some initial lead for smoother motion. Opposite input bypasses the split. When there is no further input, a picture can hold position. Faster pans use the existing limit on abrupt changes after three similar rendered strides. Toggle Continuous pan pacing for comparison with both pacing corrections disabled.
+
+## Experimental fresh input on the independent presenter
+
+Select Own presentation, enable FG support, camera following, Reflex markers and Fresh mouse sampling (FG). Use borderless mode. Clean warp Off allows an extra input read just before queue submission. Prefer can bind a fixed view earlier. A snapshot of each picture's marker and rotation travels with the picture. The presenter samples again even if the source picture repeats. Unusable markers, inactive input or unavailable calibration keep the normal presenter view. The existing in-game mode remains available and retains its separate controls.
+
+In Bridge framewarp_test, enabled warp-mouse with framegen 2–6 automatically selects the presenter and disables Clean warp for measurement. Only this instrumented host can exercise marker sampling with a stationary mouse before calibration. The timing CSV records presenter submissions, with source generated flag and successful fresh path in column 11 when column 12 is zero. Column 9 is zero because no prediction interval is prescribed. Actual scanout and physical input latency require separate measurements.
