@@ -13,15 +13,14 @@ float3 encodePQ(float3 nits) {
                (1.0 + (2392.0/128.0)*x), 2523.0/32.0);
 }
 float3 encodeScene(float3 v, uint variant) {
-    if (variant == 0) return saturate(v);
-    if (variant <= 3) {
-        v = mul(float3x3(0.627404,0.329283,0.043313,
+    const float3 wide = mul(float3x3(0.627404,0.329283,0.043313,
                          0.069097,0.919540,0.011363,
                          0.016391,0.088013,0.895596),v);
-    }
     float scale = (variant==1 || variant==4) ? 80.0 :
                   (variant==2 || variant==5) ? 100.0 : 1.0;
-    return encodePQ(v*scale);
+    const float3 linearRGB = variant <= 3 ? wide : v;
+    const float3 encoded = encodePQ(linearRGB*scale);
+    return variant==0 ? saturate(v) : encoded;
 }
 [RootSignature(RS)]
 [numthreads(16,16,1)]

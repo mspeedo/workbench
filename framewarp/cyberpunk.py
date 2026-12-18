@@ -107,3 +107,6 @@ warp("write_srv(base + kCovSrv + 1, p.hudless, view_format);","write_srv(base + 
 warp("write_srv(table + 1, p.hudless, typed);","write_srv(table + 1, p.hudless, f.cp_active ? kWarpFormat : typed);")
 warp("    L->SetComputeRootSignature(g_dev.cs_rs.Get());","    L->SetComputeRootSignature(g_dev.cs_rs.Get());\n    if (p.cp_src) cp_convert(p,f,s);")
 warp("    if (g_fg.on && g_settings.hud_enable && !p.hud_used) ++g_fg.bare;", "    if (g_fg.on && (g_settings.hud_enable || f.cp_active) && !p.hud_used) ++g_fg.bare;")
+# If a CP frame fails the coverage test, don't combine an old mask with
+# this potentially unrelated new scene.
+warp("    const bool previous = f.previous_ok && p.hud_match == 2", "    const bool previous = !f.cp_active && f.previous_ok && p.hud_match == 2")
