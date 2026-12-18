@@ -160,4 +160,19 @@ int main() {
         const float v=slow_turn(5*u,5*u,9*u,3*u,3,2*u,-u,4.4f,tick,.95f);
         assert(std::fabs(v-5*u)<1.e-8f);
     }
+
+    for (unsigned size=2;size<=6;++size) {
+        float x=-22*tick, y=26*tick;
+        assert(pace_turn_2d(x,y,18*tick,25*tick,-2*tick,10*tick,tick,.95f,size));
+        assert(x<18*tick && x>0 && y>25*tick && y<26*tick);
+        float a=26*tick, b=-22*tick;
+        assert(pace_turn_2d(a,b,25*tick,18*tick,10*tick,-2*tick,tick,.95f,size));
+        assert(std::fabs(x-b)<1.e-7f && std::fabs(y-a)<1.e-7f);
+        x=0; y=0;
+        assert(pace_turn_2d(x,y,20*tick,0,tick,0,tick,1,size));
+        assert(x>=19.39f*tick && x<20*tick);
+        x=tick;
+        assert(!pace_turn_2d(x,y,0,0,0,0,tick,1,size));
+        assert(!pace_turn_2d(x,y,0,0,tick,0,tick,.3f,size));
+    }
 }

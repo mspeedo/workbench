@@ -160,6 +160,32 @@ inline float burst_share(const PanSample& prev,const PanSample& cur,int64_t peri
     return std::max(prev.share,std::min(1.f,cur.advance/float(cur.place)));
 }
 
+// Pace the change in bounded camera lead as one vector. A single axis
+// crossing zero during a circle is not a reversal of the whole turn.
+inline bool pace_turn_2d(float& yaw,float& pitch,float lx,float ly,float sx,float sy,
+                         float count,float share,unsigned size) {
+    if (!(share>=.60f && share<=1.f && size>=2 && size<=6 && count>0 &&
+          std::isfinite(count))) return false;
+    float dx=yaw-lx, dy=pitch-ly;
+    const float speed=std::hypot(sx,sy), error=std::hypot(dx,dy);
+    if (!std::isfinite(speed) || !std::isfinite(error)) return false;
+    // Leave the smallest stationary inputs to the existing fine aim path.
+    if (speed<.01f*count && error<=2.f*count) return false;
+    float gain=.12f+.08f*std::clamp((speed-.0012f)/.004f,0.f,1.f);
+    const float forward=yaw*sx+pitch*sy;
+    if (forward<0 || yaw*lx+pitch*ly<0) gain=.25f;
+    // Keep a comparable time constant across different FG multipliers.
+    if (size!=4) gain=1.f-std::pow(1.f-gain,4.f/float(size));
+    dx*=gain; dy*=gain;
+    if (speed>1.e-8f && forward>=0) {
+        const float projection=(dx*sx+dy*sy)/(speed*speed);
+        const float restore=std::max(0.f,-.6f-projection);
+        dx+=restore*sx; dy+=restore*sy;
+    }
+    yaw=lx+dx; pitch=ly+dy;
+    return true;
+}
+
 inline float slow_turn(float fallback,float raw,float last,float step,unsigned remaining,
                        float recent,float newest,float ms,float scale,float share) {
     const float count=std::fabs(scale), stride=std::fabs(step);

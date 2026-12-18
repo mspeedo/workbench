@@ -514,3 +514,37 @@ warp("                add_orbit(c,v.yaw,v.pitch,yaw,pitch,v.eye);", """         
 warp("""    const bool filter_candidate = warped && target.fresh.marker && g_settings.fg_subpixel &&
         !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;""",
      "    const bool filter_candidate = warped && target.rotation_only;")
+
+edit("settings.h","    bool fg_subpixel = true;","    bool fg_subpixel = true;\n    bool fg_vector = true;")
+edit("settings.cpp",'    f("FGSubpixel", s.fg_subpixel);','    f("FGSubpixel", s.fg_subpixel);\n    f("FGVectorPacing", s.fg_vector);')
+edit("main.cpp","                s.fg_subpixel = true;", "                s.fg_subpixel = true;\n                s.fg_vector = true;")
+edit("main.cpp",'                        changed(ImGui::Checkbox("Marker correction (experimental)", &s.fg_anchor));','''                        if (s.fg_pan_pacing) {
+                            changed(ImGui::Checkbox("Joint axis pacing", &s.fg_vector));
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("Pace turns in two dimensions to reduce jumps during circles and flicks. May reduce the lead after a fast reversal.");
+                        }
+                        changed(ImGui::Checkbox("Marker correction (experimental)", &s.fg_anchor));''')
+warp("    bool rotation_only = false;", "    bool rotation_only = false;\n    bool vector_pacing = false;")
+warp("                target.anchor = g_settings.fg_anchor;", "                target.anchor = g_settings.fg_anchor;\n                target.vector_pacing = g_settings.fg_vector;")
+warp("""                        yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);
+                        pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count,v.pan.runs_y);""","""                        bool paced=false;
+                        if (target.fine_aim && target.pan_pacing && target.vector_pacing && v.pan.share>=.60f) {
+                            // Exclude the camera turn already scheduled in this group.
+                            View end_view;
+                            end_view.valid=true;
+                            end_view.yaw=yaw-v.pan.remaining_yaw;
+                            end_view.pitch=pitch-v.pan.remaining_pitch;
+                            end_view=limit_game_view(c,end_view,fg,phase);
+                            if (end_view.valid && pace_turn_2d(end_view.yaw,end_view.pitch,
+                                target.previous.yaw,target.previous.pitch,sy,sp,
+                                std::max(std::fabs(c.yaw_per_count),std::fabs(c.pitch_per_count)),
+                                v.pan.share,target.fresh_size)) {
+                                yaw=end_view.yaw;
+                                pitch=end_view.pitch;
+                                paced=true;
+                            }
+                        }
+                        if (!paced) {
+                            yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);
+                            pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count,v.pan.runs_y);
+                        }""")
