@@ -36,6 +36,7 @@ struct PanSample {
     float advance=0;
     float step_x=0, step_y=0;
     unsigned runs_x=0, runs_y=0;
+    float share=0;
 };
 
 inline float pan_advance(const PanSample& before,const PanSample& sample,int64_t period) {
@@ -120,6 +121,35 @@ inline float fine_aim_axis(float raw,float last,float step,float advance,
     return fine+weight*(paced-fine);
 }
 
+// A long gap followed by several quick submissions indicates an FG burst.
+// Estimate how many picture intervals of input arrived together. Keep the
+// estimate for the group so a later short gap cannot consume the remainder.
+inline float burst_share(const PanSample& prev,const PanSample& cur,int64_t period,unsigned size) {
+    if (size<2 || period<=0 || cur.time<prev.time) return 0.f;
+    if (cur.place==0)
+        return std::clamp((float(cur.time-prev.time)/float(period)-1.f)/float(size-1),0.f,1.f);
+    return std::max(prev.share,std::min(1.f,cur.advance/float(cur.place)));
+}
+
+inline float slow_turn(float fallback,float raw,float last,float step,unsigned remaining,
+                       float recent,float newest,float ms,float scale,float share) {
+    const float count=std::fabs(scale), stride=std::fabs(step);
+    if (!remaining || !(ms>0 && count>0 && share>.25f && std::isfinite(raw) &&
+        std::isfinite(last) && std::isfinite(step))) return fallback;
+    const float rate=stride*8.f/(ms*count);
+    if (rate>=3.5f || std::fabs(recent)>(rate*1.6f+1.f)*count) return fallback;
+    // Work in displayed coordinates. The picture contributes step even
+    // when the warp offset is unchanged. Only share unconsumed motion.
+    const float available=step+raw-last;
+    if (step*newest<0 || step*recent<0 || available*newest<0 ||
+        available*recent<0 || available*step<0 ||
+        std::fabs(available)>std::min(.025f,2.f*stride*remaining+2.f*count)) return fallback;
+    if (step==0 && recent==0 && newest==0) return fallback;
+    // Apply part immediately and leave a positive part for every later slot.
+    // Give the first slot a modest lead even in a full burst. No lookahead past aim.
+    const float slots=1.f+float(remaining-1)*share*.85f;
+    return last-step+available/slots;
+}
 inline bool recent_fine_motion(int64_t event,int64_t now,int64_t hz) {
     return event>0 && event<=now && now-event<hz*150/1000;
 }

@@ -244,7 +244,7 @@ edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fr
                     if (s.fg_fine_aim) {
                         changed(ImGui::Checkbox("Continuous pan pacing", &s.fg_pan_pacing));
                         if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Limit sudden changes in warp during sustained turns. Disable to compare with the previous correction.");
+                            ImGui::SetTooltip("Spread slow turns across closely submitted FG pictures. May reduce the initial lead. Also limits jumps during faster pans.");
                     }
                 }
                 if (!s.fg_steady_pan) {
@@ -291,6 +291,7 @@ warp("                // Replace the predicted turn, preserving the existing tra
                     bool covered=false;
                     if ((first || next) && camera::mouse_at(now-qpc_freq()*8/1000,ox,oy,&covered) && covered) {
                         v.pan.advance=pan_advance(prev,v.pan,target.interval);
+                        v.pan.share=burst_share(prev,v.pan,target.interval,target.fresh_size);
                         const float ms=float(qpc_ms(target.interval));
                         const float sy=first?v.pan.remaining_yaw/(target.fresh_size-1):
                             prev.remaining_yaw-v.pan.remaining_yaw;
@@ -306,8 +307,12 @@ warp("                // Replace the predicted turn, preserving the existing tra
                         v.pan.runs_x=run(sy,prev.step_x,prev.runs_x);
                         v.pan.runs_y=run(sp,prev.step_y,prev.runs_y);
                         const auto axis=[&](float raw,float last,float step,int64_t recent,int64_t delta,float scale,unsigned runs) {
-                            if(target.fine_aim)
-                                return fine_aim_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms,scale,target.pan_pacing && runs>=2);
+                            if(target.fine_aim) {
+                                const float result=fine_aim_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms,scale,target.pan_pacing && runs>=2);
+                                if (!target.pan_pacing) return result;
+                                return slow_turn(result,raw,last,step,target.fresh_size-target.fresh_place,
+                                    float(recent)*scale,float(delta)*scale,ms,scale,v.pan.share);
+                            }
                             return pan_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms);
                         };
                         yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);

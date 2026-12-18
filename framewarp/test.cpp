@@ -101,4 +101,28 @@ int main() {
         // Same prediction on a sustained fast turn.
         assert(fine_aim_axis(8*u,9*u,4*u,2,6*u,u,6,tick)==pan_axis(8*u,9*u,4*u,2,6*u,u,6));
     }
+
+    for (unsigned size=2; size<=6; ++size) for(int dir:{-1,1}) {
+        const float u=dir*tick;
+        PanSample prev{100,0,0,80,size-1}, cur{100+5*int(size),0,0,90,0};
+        assert(burst_share(prev,cur,5,size)==1.f);
+        cur.time=105;
+        assert(burst_share(prev,cur,5,size)==0.f);
+        for (float stride:{0.f,u/size}) {
+            float last=0, position=0;
+            for(unsigned i=0;i<size;++i) {
+                const float base=(i+1)*stride;
+                const float raw=u-base;
+                float v=slow_turn(raw,raw,last,stride,size-i,u,i?0.f:u,5,tick,1.f);
+                assert((base+v-position)*dir>0);
+                assert((base+v)*dir<=tick+1.e-8f);
+                last=v;
+                position=base+v;
+            }
+            assert(std::fabs(position-u)<1.e-8f);
+        }
+        assert(slow_turn(-u,2*u,u,u,size,u,-u,5,tick,1.f)==-u);
+        assert(slow_turn(u,2*u,u,u,size,u,u,5,tick,0.f)==u);
+        assert(slow_turn(0,0,0,0,size,0,0,5,tick,1.f)==0);
+    }
 }
