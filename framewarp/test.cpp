@@ -284,5 +284,45 @@ int main() {
         reconcile_marker_bias(cut, cur, true, true, cur.marker_x, 0, 0.3f, 0.f, true, sx, -sx, 4);
         assert(std::fabs(cut.bias_x) < 0.6f * std::fabs(cur.bias_x));
     }
+
+    // BurstPacer never delays slot 0 and spaces burst slots 1..size-1 evenly with headroom.
+    {
+        constexpr int64_t hz = 10000000;
+        const int64_t period = hz * 45 / 10000; // 4.5 ms
+        BurstPacer p{};
+        const int64_t t0 = hz;
+        assert(burst_pace_deadline(p, 100, 0, 4, t0, period, hz) == 0);
+        const int64_t d1 = burst_pace_deadline(p, 100, 1, 4, t0 + hz / 1000, period, hz);
+        const int64_t d2 = burst_pace_deadline(p, 100, 2, 4, d1 + hz / 1200, period, hz);
+        const int64_t d3 = burst_pace_deadline(p, 100, 3, 4, d2 + hz / 1600, period, hz);
+        assert(d1 > t0 + period * 85 / 100 && d1 < t0 + period);
+        assert(d2 > d1 + period * 85 / 100 && d2 < d1 + period);
+        assert(d3 > d2 + period * 85 / 100 && d3 < d2 + period);
+        // If a slot already arrives late (e.g. Hardware Flip Metering), return 0 (no wait).
+        assert(burst_pace_deadline(p, 101, 0, 4, t0 + 4 * period, period, hz) == 0);
+        assert(burst_pace_deadline(p, 101, 1, 4, t0 + 5 * period, period, hz) == 0);
+    }
+
+    // Low-polling-rate mouse (125 Hz = 8 ms) keeps adaptive packet cushion so edge interpolation stays bracketed.
+    {
+        constexpr int64_t hz = 10000000;
+        const int64_t period = hz * 45 / 10000;
+        const double pkt_8ms = double(hz) * 0.008;
+        PanSample prev{};
+        bool have_prev = false;
+        for (int g = 0; g < 20; ++g) {
+            for (unsigned place = 0; place < 4; ++place) {
+                const int64_t now = int64_t(g) * 4 * period + int64_t(place) * period + hz;
+                PanSample cur{};
+                cur.time = now; cur.marker = int64_t(g + 1) * 4 * period; cur.place = place;
+                assert(aim_clock_step(cur, prev, have_prev, now, period, hz, place, 4, pkt_8ms));
+                if (g >= 14 && place == 3) {
+                    assert(now - cur.aim_time >= hz * 7 / 1000 && now - cur.aim_time <= hz * 9 / 1000);
+                }
+                prev = cur; have_prev = true;
+            }
+        }
+    }
 }
+
 

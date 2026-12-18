@@ -577,7 +577,16 @@ warp("constexpr int kSlots = 4;                 // game-queue frames the add-on 
 
 edit("camera.h", "bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);",
      """bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);
-bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled = nullptr);""")
+void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y);
+bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled = nullptr);
+double mouse_packet_period_qpc();""")
+
+edit("camera.cpp", "MouseSample g_mouse[kMouse];\nint g_mouse_next = 0, g_mouse_n = 0;",
+     """MouseSample g_mouse[kMouse];
+int g_mouse_next = 0, g_mouse_n = 0;
+MouseSample g_edges[kMouse];
+int g_edge_next = 0, g_edge_n = 0;
+double g_pkt_period_qpc = 0.0;""")
 
 edit("camera.cpp", """    y = a.y + std::llround(double(b.y - a.y) * t);
     return true;
@@ -585,9 +594,80 @@ edit("camera.cpp", """    y = a.y + std::llround(double(b.y - a.y) * t);
     return true;
 }
 
+void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y) {
+    if (event_qpc <= 0) return;
+    std::lock_guard<std::mutex> lock(g_mouse_mutex);
+    if (g_edge_n > 0) {
+        MouseSample& last = g_edges[(g_edge_next + kMouse - 1) % kMouse];
+        if (x == last.x && y == last.y) return;
+        if (event_qpc <= last.qpc) {
+            last.x = x;
+            last.y = y;
+            return;
+        }
+        const double dt = double(event_qpc - last.qpc);
+        const double max_dt = double(qpc_freq()) * 0.025;
+        if (dt > 0.0 && dt <= max_dt) {
+            g_pkt_period_qpc = g_pkt_period_qpc > 0.0
+                ? g_pkt_period_qpc + 0.12 * (dt - g_pkt_period_qpc)
+                : dt;
+        }
+    }
+    g_edges[g_edge_next] = MouseSample{event_qpc, x, y};
+    g_edge_next = (g_edge_next + 1) % kMouse;
+    g_edge_n = std::min(g_edge_n + 1, kMouse);
+}
+
+double mouse_packet_period_qpc() {
+    std::lock_guard<std::mutex> lock(g_mouse_mutex);
+    return g_edge_n >= 2 ? g_pkt_period_qpc : 0.0;
+}
+
 bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
     std::lock_guard<std::mutex> lock(g_mouse_mutex);
     if (sampled) *sampled = false;
+    // Prefer packet-edge interpolation so low-polling-rate mice (e.g. 125 Hz = 8 ms)
+    // reconstruct as a smooth ramp instead of a zero-order-hold staircase.
+    if (g_edge_n >= 2) {
+        const int e_old = (g_edge_next + kMouse - g_edge_n) % kMouse;
+        const MouseSample& e_first = g_edges[e_old];
+        const MouseSample& e_last = g_edges[(g_edge_next + kMouse - 1) % kMouse];
+        if (qpc >= e_last.qpc) {
+            x = double(e_last.x);
+            y = double(e_last.y);
+            if (sampled) *sampled = true;
+            return true;
+        }
+        if (qpc >= e_first.qpc) {
+            int lo = 0, hi = g_edge_n - 1;
+            while (hi - lo > 1) {
+                const int mid = (lo + hi) / 2;
+                if (g_edges[(e_old + mid) % kMouse].qpc <= qpc)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            const MouseSample& a = g_edges[(e_old + lo) % kMouse];
+            const MouseSample& b = g_edges[(e_old + hi) % kMouse];
+            const double span = double(b.qpc - a.qpc);
+            const double freq = double(qpc_freq());
+            const double active_gap = std::max(freq * 0.025, 3.0 * g_pkt_period_qpc);
+            double t = 0.0;
+            if (span > 0.0) {
+                if (span <= active_gap) {
+                    t = double(qpc - a.qpc) / span;
+                } else {
+                    const double pkt = std::clamp(g_pkt_period_qpc, freq * 0.001, freq * 0.012);
+                    const double start = double(b.qpc) - pkt;
+                    t = double(qpc) <= start ? 0.0 : std::clamp((double(qpc) - start) / pkt, 0.0, 1.0);
+                }
+            }
+            x = double(a.x) + double(b.x - a.x) * t;
+            y = double(a.y) + double(b.y - a.y) * t;
+            if (sampled) *sampled = true;
+            return true;
+        }
+    }
     if (!g_mouse_n) return false;
     const int oldest = (g_mouse_next + kMouse - g_mouse_n) % kMouse;
     const MouseSample& last = g_mouse[(g_mouse_next + kMouse - 1) % kMouse];
@@ -619,9 +699,9 @@ bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
     return true;
 }""")
 
-edit("settings.h", "    bool fg_trajectory = true;", "    bool fg_trajectory = true;\n    bool fg_aim_clock = true;")
-edit("settings.cpp", '    f("FGTrajectory", s.fg_trajectory);', '    f("FGTrajectory", s.fg_trajectory);\n    f("FGAimClock", s.fg_aim_clock);')
-edit("main.cpp", "                s.fg_trajectory = true;", "                s.fg_trajectory = true;\n                s.fg_aim_clock = true;")
+edit("settings.h", "    bool fg_trajectory = true;", "    bool fg_trajectory = true;\n    bool fg_aim_clock = true;\n    bool fg_burst_pace = true;")
+edit("settings.cpp", '    f("FGTrajectory", s.fg_trajectory);', '    f("FGTrajectory", s.fg_trajectory);\n    f("FGAimClock", s.fg_aim_clock);\n    f("FGBurstPace", s.fg_burst_pace);')
+edit("main.cpp", "                s.fg_trajectory = true;", "                s.fg_trajectory = true;\n                s.fg_aim_clock = true;\n                s.fg_burst_pace = true;")
 edit("main.cpp",
      'ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Skips extra first-person translation warp. Falls back for separated HUD.");',
      'ImGui::SetTooltip("Anti-ringed Catmull-Rom subpixel filter for first-person turns, including with separated HUD. Eliminates pixel-grid crawl and bilinear sharpness pulsing.");')
@@ -630,14 +710,20 @@ edit("main.cpp",
      '''ImGui::SetTooltip("Carry camera velocity across generated and real pictures. May soften the first movement or reversal. Disable for the previous joint pacing.");
                                 changed(ImGui::Checkbox("Causal virtual aim clock", &s.fg_aim_clock));
                                 if (ImGui::IsItemHovered())
-                                    ImGui::SetTooltip("Sample sub-count mouse history at uniform display cadence across bursts and Hardware Flip Metering, with continuous marker-bias reconciliation and soft-knee rotation limits.");''')
+                                    ImGui::SetTooltip("Sample packet-edge interpolated mouse history at uniform display cadence across bursts and Hardware Flip Metering, with continuous marker-bias reconciliation and soft-knee rotation limits.");
+                                changed(ImGui::Checkbox("Burst present pacing (FG)", &s.fg_burst_pace));
+                                if (ImGui::IsItemHovered())
+                                    ImGui::SetTooltip("Space burst-submitted FG pictures evenly across the frame interval (slot 0 submits immediately) to prevent DXGI FLIP_DISCARD frame drops and burst-and-hold microjudder on GPUs without Hardware Flip Metering.");''')
 
 warp("bool latch_once() {", "std::atomic<bool> g_fresh_poll{false};\n\nbool latch_once() {")
+warp("    camera::record_mouse(now, x, y);",
+     "    camera::record_mouse(now, x, y);\n    camera::record_mouse_event(g_input.last_event_qpc(), x, y);")
 warp("        due.QuadPart = busy ? -5000 : -10000;  // 0.5 ms while a frame waits for the GPU, else 1 ms",
      "        due.QuadPart = (busy || g_fresh_poll.load(std::memory_order_relaxed)) ? -5000 : -10000;  // 0.5 ms while active or Fresh FG")
 warp("    g_hist_qpc[frame % 32] = qpc_now();",
      """    g_hist_qpc[frame % 32] = qpc_now();
     camera::record_mouse(g_hist_qpc[frame % 32], mx, my);
+    camera::record_mouse_event(g_input.last_event_qpc(), mx, my);
     g_fresh_poll.store(g_fg.on && g_settings.fg_fresh_mouse, std::memory_order_relaxed);""")
 
 warp("    bool trajectory = false;", "    bool trajectory = false;\n    bool aim_clock = false;")
@@ -672,7 +758,7 @@ warp("""                v.pan.anchor_x.raw=yaw;
                     const bool next=same_stream && target.fresh_place==prev.place+1 &&
                         prev.marker==target.fresh.marker;
                     const bool cont=first || next;
-                    if (aim_clock_step(v.pan,prev,cont,now,target.interval,qpc_freq(),target.fresh_place,target.fresh_size)) {
+                    if (aim_clock_step(v.pan,prev,cont,now,target.interval,qpc_freq(),target.fresh_place,target.fresh_size,camera::mouse_packet_period_qpc())) {
                         if (cont) {
                             v.pan.step_x=first?v.pan.remaining_yaw/(target.fresh_size-1):
                                 prev.remaining_yaw-v.pan.remaining_yaw;
@@ -737,8 +823,38 @@ warp("        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target
         return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target.reach), fg, phase);""")
 
 warp("        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);",
-     """        const int64_t submit_now = qpc_now();
+     """        static thread_local BurstPacer burst_pacer;
+        static thread_local HANDLE pace_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (g_fg.on && g_fg.by_index && g_settings.fg_burst_pace && !observe && timed && g_fg.cadence.size >= 2) {
+            const int64_t pace_period = target.interval > 0 ? target.interval :
+                (g_fg.current_ok && g_fg.prev_ok && g_fg.current.base.t > g_fg.prev.base.t
+                    ? (g_fg.current.base.t - g_fg.prev.base.t) / g_fg.cadence.size : 0);
+            const int64_t deadline = burst_pace_deadline(burst_pacer, p.present_index,
+                g_fg.cadence.place, g_fg.cadence.size, qpc_now(), pace_period, qpc_freq());
+            if (deadline > 0) {
+                const int64_t hz = qpc_freq();
+                const int64_t spin_margin = hz / 1600;
+                for (int64_t rem = deadline - qpc_now(); rem > spin_margin; rem = deadline - qpc_now()) {
+                    const int64_t sleep_100ns = int64_t(double(rem - spin_margin) * 10000000.0 / double(hz));
+                    if (pace_timer && sleep_100ns > 1000) {
+                        LARGE_INTEGER due;
+                        due.QuadPart = -sleep_100ns;
+                        if (SetWaitableTimer(pace_timer, &due, 0, nullptr, nullptr, FALSE)) {
+                            WaitForSingleObject(pace_timer, 15);
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                while (qpc_now() < deadline) _mm_pause();
+                g_input.read(x, y);
+            }
+        } else {
+            burst_pacer.active = false;
+        }
+        const int64_t submit_now = qpc_now();
         camera::record_mouse(submit_now, x, y);
+        camera::record_mouse_event(g_input.last_event_qpc(), x, y);
         submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(submit_now, cam, target, x, y);""")
 
 warp("            trace->adjust_x=a.anchor_x.offset;trace->adjust_y=a.anchor_y.offset;",

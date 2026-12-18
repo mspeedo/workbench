@@ -353,7 +353,7 @@ inline void soft_limit_2d(float& yaw, float& pitch, float yaw_limit, float pitch
 // while earlier burst pictures sample exact historical mouse at their display phase.
 inline bool aim_clock_step(PanSample& cur, const PanSample& prev, bool continuous,
                            int64_t now, int64_t period, int64_t hz,
-                           unsigned place, unsigned size) {
+                           unsigned place, unsigned size, double pkt_period = 0.0) {
     if (size < 2 || size > 6 || place >= size || period <= 0 || hz <= 0 || now <= 0) return false;
     const double raw_p = double(period);
     if (!continuous || !prev.clock_valid || prev.period_ema <= 0.0) {
@@ -370,7 +370,11 @@ inline bool aim_clock_step(PanSample& cur, const PanSample& prev, bool continuou
         const double rel = std::fabs(raw_p - prev.period_ema) / prev.period_ema;
         const double alpha = rel > 0.25 ? 0.50 : 0.15;
         cur.period_ema = prev.period_ema + alpha * (raw_p - prev.period_ema);
-        const double cushion = std::min(0.20 * cur.period_ema, double(hz) * 0.0008);
+        // Keep enough causal cushion for normal submission jitter (~0.8 ms) and for
+        // low-polling-rate mice (e.g. 125 Hz = 8 ms) so packet-edge interpolation stays bracketed.
+        const double jitter_cushion = std::min(0.20 * cur.period_ema, double(hz) * 0.0008);
+        const double pkt_cushion = pkt_period > 0.0 ? std::min(pkt_period, double(hz) * 0.010) : 0.0;
+        const double cushion = std::max(jitter_cushion, pkt_cushion);
         if (prev.group_min_slack > cushion) {
             cur.slack_pull = std::min(0.05 * cur.period_ema,
                 0.25 * (prev.group_min_slack - cushion) / double(size));
@@ -425,6 +429,43 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
     cur.bias_x = bx * decay;
     cur.bias_y = by * decay;
 }
+
+// Software burst present pacer for unlocked MFG without Hardware Flip Metering:
+// submits slot 0 immediately (zero added latency) and spaces slots 1..size-1 at
+// 92% of the smoothed picture period so DXGI scans out every generated frame
+// without FLIP_DISCARD drops while finishing well before the next game frame.
+struct BurstPacer {
+    int64_t group_start = 0;
+    uint32_t group_index = 0;
+    double period_ema = 0.0;
+    bool active = false;
+};
+
+inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place, unsigned size,
+                                   int64_t now, int64_t period, int64_t hz) {
+    if (size < 2 || size > 6 || place >= size || period <= 0 || hz <= 0 || now <= 0) {
+        p.active = false;
+        return 0;
+    }
+    const double raw_p = double(period);
+    if (place == 0 || !p.active || p.group_index != index) {
+        p.group_start = now;
+        p.group_index = index;
+        if (p.period_ema <= 0.0) p.period_ema = raw_p;
+        else {
+            const double rel = std::fabs(raw_p - p.period_ema) / p.period_ema;
+            p.period_ema += (rel > 0.25 ? 0.50 : 0.15) * (raw_p - p.period_ema);
+        }
+        p.active = true;
+        return 0;
+    }
+    const double step = std::min(0.92 * p.period_ema, double(hz) * 0.012);
+    const int64_t target = p.group_start + int64_t(std::llround(double(place) * step));
+    const int64_t max_wait = std::min<int64_t>(int64_t(std::llround(step)), hz * 12 / 1000);
+    if (target <= now) return 0;
+    return std::min<int64_t>(target, now + max_wait);
 }
+}
+
 
 
