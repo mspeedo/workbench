@@ -574,6 +574,8 @@ warp("                                v.pan.share,target.fresh_size)) {","      
 # ------------------------------------------------------------------------------
 warp("constexpr int kSlots = 4;                 // game-queue frames the add-on can have in flight",
      "constexpr int kSlots = 8;                 // game-queue frames the add-on can have in flight")
+warp("if (!consumed && e.has_index && int32_t(t.index - e.index) < 3 && ms_since(e.qpc) < kDifferenceLifetimeMs) continue;",
+     "if (!consumed && e.has_index && int32_t(t.index - e.index) < kSlots - 1 && ms_since(e.qpc) < kDifferenceLifetimeMs) continue;")
 
 edit("camera.h", "bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);",
      """bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);
