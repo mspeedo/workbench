@@ -165,6 +165,31 @@ inline float slow_turn(float fallback,float raw,float last,float step,unsigned r
     const float count=std::fabs(scale), stride=std::fabs(step);
     if (!remaining || !(ms>0 && count>0 && share>.25f && std::isfinite(raw) &&
         std::isfinite(last) && std::isfinite(step))) return fallback;
+    // Strongly grouped submissions: the 8 ms activity window can expire
+    // halfway through a group. Never switch prediction on/off within that
+    // group based on packet age or speed. Pace the actual remaining turn.
+    if (share>=.60f && std::isfinite(newest) && std::isfinite(share)) {
+        const float available=step+raw-last;
+        const float dead=.01f*count;
+        if (std::fabs(available)>.05f || stride>.025f) return raw;
+        // An opposite packet or initial movement must take effect now.
+        // Small disagreements between camera and input settle gradually.
+        const float settle=.16f*count;
+        if (stride<dead && newest*available>=0 && recent*available>0 && std::fabs(available)<=2.f*count)
+            return last-step+available/(1.f+float(remaining-1)*share*.85f);
+        if (stride<dead || step*newest<0 || step*last < -dead*stride) {
+            if (std::fabs(available-newest)>std::min(.015f,12.f*count)) return raw;
+            float correction=std::clamp(available-newest,-settle,settle);
+            if (newest*correction<0) correction=0;
+            return last-step+newest+correction;
+        }
+        // No real reversal. Avoid a one-picture snap if the camera has
+        // consumed slightly more input than the helper accounted for.
+        if (step*available<0)
+            return last-step+std::clamp(available,-settle,settle);
+        const float slots=1.f+float(remaining-1)*share*.85f;
+        return last-step+available/slots;
+    }
     const float rate=stride*8.f/(ms*count);
     if (rate>=3.5f || std::fabs(recent)>(rate*1.6f+1.f)*count) return fallback;
     // Work in displayed coordinates. The picture contributes step even

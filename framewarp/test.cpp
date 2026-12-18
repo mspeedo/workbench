@@ -139,4 +139,19 @@ int main() {
         MouseAnchor cut{8*u};
         assert(anchor_turn(cut,prior,108,1000,u,0,6,tick,true)==8*u);
     }
+
+    // Synthetic 4x handoffs in both directions. Expiry of the recent
+    // motion window must not undo the turn at the last slot.
+    for (int dir:{-1,1}) {
+        const float u=dir*tick;
+        for(float recent:{0.f,8*u}) {
+            float v=slow_turn(6*u,6*u,11*u,2*u,1,recent,0,4.4f,tick,.9f);
+            assert((2*u+v-11*u)*dir>=-.17f*tick);
+            v=slow_turn(15*u,15*u,19*u,5*u,4,recent,3*u,4.4f,tick,.91f);
+            assert((5*u+v-19*u)*dir>0 && (5*u+v-19*u)*dir<tick);
+        }
+        // Opposite input remains immediate even with a forward base step.
+        const float v=slow_turn(5*u,5*u,9*u,3*u,3,2*u,-u,4.4f,tick,.95f);
+        assert(std::fabs(v-5*u)<1.e-8f);
+    }
 }
