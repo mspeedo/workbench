@@ -5,12 +5,12 @@ struct PresentRow {
     int64_t entry=0,sample=0,submit=0,finish=0,marker=0;
     unsigned index=0,place=0,size=0,buffer=0;
     int fg=0,indexed=0,reported=0,generated=-1,matched=0,timed=0,warped=0,route=-1;
-    int fresh=0,late=0,hud=0,enabled=0,clean=0,burst_pace=0,fg_mouse=0;
+    int fresh=0,late=0,hud=0,enabled=0,clean=0,burst_pace=0;
     int64_t x=0,y=0;
     float sx=0,sy=0,raw_x=0,raw_y=0,yaw=0,pitch=0,step_x=0,step_y=0;
     float left_x=0,left_y=0,adjust_x=0,adjust_y=0,fov=0;
     bool pixels=false;
-    int subpixel=0, aim_clock=0, mouse_src=0;
+    int subpixel=0, aim_clock=0;
     int64_t aim_time=0;
     float translation=0,orbit=0,mouse_hz=0;
     camera::Pose pose{};
@@ -37,15 +37,15 @@ struct PresentTrace {
         FILE* file=_wfopen(path.c_str(),L"wbx");
         bool ok=false;
         if(file) {
-            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,fg_mouse,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_src,mouse_hz,before_green,after_green\n",file);
+            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
                 std::fprintf(file,"%llu,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d,%u,%u,%u,%d,%d,%u",
                     (unsigned long long)r.frame,time(r.entry),time(r.sample),time(r.submit),time(r.finish),time(r.marker),
                     r.fg,r.indexed,r.index,r.place,r.size,r.reported,r.generated,r.buffer);
-                std::fprintf(file,",%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lld,%lld",
-                    r.matched,r.timed,r.warped,r.route,r.fresh,r.late,r.hud,r.enabled,r.clean,r.burst_pace,r.fg_mouse,
+                std::fprintf(file,",%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lld,%lld",
+                    r.matched,r.timed,r.warped,r.route,r.fresh,r.late,r.hud,r.enabled,r.clean,r.burst_pace,
                     (long long)(r.x-x0),(long long)(r.y-y0));
                 std::fprintf(file,",%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g",
                     r.sx,r.sy,r.raw_x,r.raw_y,r.yaw,r.pitch,r.step_x,r.step_y,r.left_x,r.left_y,r.adjust_x,r.adjust_y,r.fov);
@@ -54,7 +54,7 @@ struct PresentTrace {
                     int(p.ok),p.fwd[0],p.fwd[1],p.fwd[2],p.right[0],p.right[1],p.right[2],p.pitch,
                     long(r.count_hr),r.last,long(r.stats_hr),r.stats.PresentCount,r.stats.PresentRefreshCount,
                     r.stats.SyncRefreshCount,time(r.stats.SyncQPCTime.QuadPart));
-                std::fprintf(file,",%d,%.9g,%.9g,%d,%.6f,%d,%.1f",r.subpixel,r.translation,r.orbit,r.aim_clock,time(r.aim_time),r.mouse_src,r.mouse_hz);
+                std::fprintf(file,",%d,%.9g,%.9g,%d,%.6f,%.1f",r.subpixel,r.translation,r.orbit,r.aim_clock,time(r.aim_time),r.mouse_hz);
                 for (unsigned pass=0;pass<2;++pass) {
                     std::fputc(',',file);
                     if (visual && r.pixels) {
@@ -102,9 +102,8 @@ struct PresentTrace {
         }
         r.buffer=sc->get_current_back_buffer_index();
         r.enabled=g_settings.fg_fresh_mouse;r.clean=g_settings.clean_warp;
-        r.burst_pace=g_settings.fg_burst_pace;r.fg_mouse=g_settings.fg_foreground_mouse;
+        r.burst_pace=g_settings.fg_burst_pace;
         r.aim_clock=g_settings.fg_aim_clock;
-        r.mouse_src=g_input.active_source();
         r.mouse_hz=static_cast<float>(g_input.measured_hz());
     }
     void finish(reshade::api::swapchain* sc) {

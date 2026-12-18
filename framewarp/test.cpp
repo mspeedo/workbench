@@ -164,7 +164,7 @@ int main() {
         }
     }
 
-    // In-process foreground GameInput delta tracking, timestamp mapping, and zero-jump dual-source fusion.
+    // In-process foreground GameInput delta tracking, timestamp mapping, and polling rate estimation.
     {
         MouseDeviceTracker dev{};
         int64_t dx = 0, dy = 0;
@@ -197,68 +197,33 @@ int main() {
         assert(map_gameinput_timestamp_to_qpc(1000000, qhz, 200000, 100000, 900000) == 1000000);
         assert(map_gameinput_timestamp_to_qpc(1000000, qhz, 50000, 49000, 1000000) == 1000001);
 
-        // DualMouseState: 1000 Hz foreground GameInput primary + 125 Hz helper ignored (no double-count).
-        DualMouseState dual{};
-        dual.reset(true, true);
+        // MouseRateTracker: requires >=4 intervals, measures 1000 Hz, and ignores >25 ms idle pauses.
+        MouseRateTracker rate{};
         int64_t t = qhz;
-        int64_t hx = 0;
-        // Seed helper at 0.
-        assert(!dual.on_helper_snapshot(0, 0, 0, t, qhz, true, true));
-        for (int ms = 1; ms <= 40; ++ms) {
-            t += qhz / 1000;  // 1 ms (1000 Hz)
-            assert(dual.on_foreground_delta(5, 0, t, qhz, true));
-            if (ms % 8 == 0) {
-                hx += 40;
-                // Helper batch arrives every 8 ms: must NOT double-count while GameInput is active.
-                assert(!dual.on_helper_snapshot(hx, 0, t, t, qhz, true, true));
-            }
+        rate.record(t, qhz);
+        for (int i = 1; i <= 3; ++i) {
+            t += qhz / 1000;
+            rate.record(t, qhz);
+            assert(rate.hz(qhz) == 0.0);
         }
-        assert(dual.active == InputSource::GameInput);
-        assert(dual.acc_x == 200 && dual.acc_y == 0);
-        const double gi_hz = dual.active_hz(qhz);
-        assert(gi_hz > 950.0 && gi_hz < 1050.0);
-
-        // Toggling prefer_foreground OFF switches cleanly to Helper with ZERO jump.
         t += qhz / 1000;
-        assert(!dual.on_helper_snapshot(hx, 0, t, t, qhz, false, true));
-        assert(dual.active == InputSource::Helper);
-        assert(dual.acc_x == 200);
-        for (int k = 1; k <= 10; ++k) {
-            t += qhz * 8 / 1000;  // 8 ms (125 Hz)
-            hx += 40;
-            assert(dual.on_helper_snapshot(hx, 0, t, t, qhz, false, true));
-        }
-        assert(dual.acc_x == 600);
-        const double helper_hz = dual.active_hz(qhz);
-        assert(helper_hz > 115.0 && helper_hz < 135.0);
-
-        // Re-enabling prefer_foreground promotes smoothly back to GameInput on next foreground packet.
+        rate.record(t, qhz);
+        assert(rate.hz(qhz) > 990.0 && rate.hz(qhz) < 1010.0);
+        // 100 ms idle pause does not drag down the measured rate.
+        t += qhz / 10;
+        rate.record(t, qhz);
         t += qhz / 1000;
-        assert(dual.on_foreground_delta(5, 1, t, qhz, true));
-        assert(dual.active == InputSource::GameInput);
-        assert(dual.acc_x == 605 && dual.acc_y == 1);
-
-        // While unfocused, helper movement must NOT trigger watchdog demotion.
-        for (int k = 1; k <= 60; ++k) {
+        rate.record(t, qhz);
+        assert(rate.hz(qhz) > 990.0 && rate.hz(qhz) < 1010.0);
+        // Reset and measure 125 Hz cleanly.
+        rate.reset();
+        assert(rate.hz(qhz) == 0.0);
+        rate.record(t, qhz);
+        for (int i = 0; i < 8; ++i) {
             t += qhz * 8 / 1000;
-            hx += 10;
-            assert(!dual.on_helper_snapshot(hx, 0, t, t, qhz, true, false));
+            rate.record(t, qhz);
         }
-        assert(dual.active == InputSource::GameInput && dual.acc_x == 605);
-
-        // In foreground, if GameInput goes silent for >350 ms while helper moves, watchdog demotes seamlessly.
-        bool demoted = false;
-        for (int k = 1; k <= 60; ++k) {
-            t += qhz * 8 / 1000;
-            hx += 10;
-            if (dual.on_helper_snapshot(hx, 0, t, t, qhz, true, true)) {
-                demoted = true;
-                break;
-            }
-        }
-        assert(demoted && dual.active == InputSource::Helper);
-        // Zero jump: only the single 10-count packet was applied upon demotion!
-        assert(dual.acc_x == 615 && dual.acc_y == 1);
+        assert(rate.hz(qhz) > 120.0 && rate.hz(qhz) < 130.0);
     }
 }
 

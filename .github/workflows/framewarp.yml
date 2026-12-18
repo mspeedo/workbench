@@ -72,7 +72,7 @@ jobs:
           Copy-Item ../framewarp/README.md bin/START-HERE.md
           Copy-Item ../mfg/LICENSE bin/LICENSE-MFG.txt
           Copy-Item ../renodx/external/Detours/LICENSE* bin/LICENSE-Detours.md
-          Get-FileHash bin/*.addon64,bin/*.exe | Format-List
+          Get-FileHash bin/*.addon64 | Format-List
       - uses: actions/upload-artifact@v4
         with:
           name: Universal-FrameWarp-MFG-x64
