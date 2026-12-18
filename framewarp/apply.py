@@ -441,7 +441,7 @@ edit("settings.cpp",'    f("FGMarkerCorrection", s.fg_anchor);','''    f("FGMark
     f("FGSubpixel", s.fg_subpixel);''')
 edit("main.cpp",'                changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));','''                changed(ImGui::Checkbox("Subpixel rotation", &s.fg_subpixel));
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Falls back for translation and separated HUD.");
+                    ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Skips extra first-person translation warp. Falls back for separated HUD.");
                 changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));''')
 edit("main.cpp","                s.fg_anchor = false;", "                s.fg_anchor = false;\n                s.fg_subpixel = true;")
 # The compose and blit tables are separate. The compose pass still uses
@@ -500,3 +500,17 @@ warp("        trace->submit=qpc_now();","""        trace->submit=qpc_now();
         trace->subpixel=filtered;
         trace->translation=travel;
         trace->orbit=cam.orbit;""")
+
+# Keep route selection and the final matrix on the same rotation-only path.
+warp("    int stability = 0;", "    int stability = 0;\n    bool rotation_only = false;")
+warp("    View submitted;", """    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
+        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;
+    View submitted;""")
+warp("                add_orbit(c,v.yaw,v.pitch,yaw,pitch,v.eye);", """                if (target.rotation_only) {
+                    for (float& axis : v.eye) axis=0.f;
+                } else {
+                    add_orbit(c,v.yaw,v.pitch,yaw,pitch,v.eye);
+                }""")
+warp("""    const bool filter_candidate = warped && target.fresh.marker && g_settings.fg_subpixel &&
+        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;""",
+     "    const bool filter_candidate = warped && target.rotation_only;")

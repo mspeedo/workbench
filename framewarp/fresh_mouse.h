@@ -167,7 +167,7 @@ inline float slow_turn(float fallback,float raw,float last,float step,unsigned r
         std::isfinite(last) && std::isfinite(step))) return fallback;
     // Strongly grouped submissions: the 8 ms activity window can expire
     // halfway through a group. Never switch prediction on/off within that
-    // group based on packet age or speed. Pace the actual remaining turn.
+    // group based on packet age or speed. Pace corrections to the camera lead.
     if (share>=.60f && std::isfinite(newest) && std::isfinite(share)) {
         const float available=step+raw-last;
         const float dead=.01f*count;
@@ -183,12 +183,17 @@ inline float slow_turn(float fallback,float raw,float last,float step,unsigned r
             if (newest*correction<0) correction=0;
             return last-step+newest+correction;
         }
-        // No real reversal. Avoid a one-picture snap if the camera has
-        // consumed slightly more input than the helper accounted for.
-        if (step*available<0)
-            return last-step+std::clamp(available,-settle,settle);
-        const float slots=1.f+float(remaining-1)*share*.85f;
-        return last-step+available/slots;
+        // Raw includes the turn already scheduled in the rest of the
+        // group. Track only the lead beyond that endpoint. Changing the
+        // lead by at most 30% of a stride preserves forward motion.
+        const float lead=raw-step*float(remaining-1);
+        if (std::fabs(lead)<.25f*count && newest==0) {
+            // Release the lead when the game catches up. Never pull back
+            // against the camera to force convergence at the last slot.
+            return last+std::clamp((lead-last)/float(remaining),-.60f*stride,.60f*stride);
+        }
+        const float limit=.30f*stride;
+        return last+std::clamp(.12f*(lead-last),-limit,limit);
     }
     const float rate=stride*8.f/(ms*count);
     if (rate>=3.5f || std::fabs(recent)>(rate*1.6f+1.f)*count) return fallback;
