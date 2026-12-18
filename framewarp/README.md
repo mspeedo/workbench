@@ -16,7 +16,7 @@ Choose In the game's frames. Start with FG 2x, 100% and Auto. Try 70% if turns o
 
 ## Fresh mouse sampling (FG)
 
-In the Frame Warp panel, select **In the game's frames**, enable FG support and check **Fresh mouse sampling (FG)**. The switch defaults off and persists as `FGFreshMouse` in `Reflex2Warp.ini`. Reset FG timing also turns it off. Keep camera following and Reflex markers enabled. Turn the camera with the mouse for automatic sensitivity measurement or set sensitivity manually.
+In the Frame Warp panel, select **In the game's frames**, enable FG support and keep **Fresh mouse sampling (FG)** enabled (now on by default; persists as `FGFreshMouse` in `Reflex2Warp.ini` and stays on under **Reset FG timing**). Keep camera following and Reflex markers enabled. Turn the camera with the mouse for automatic sensitivity measurement or set sensitivity manually.
 
 The add-on matches the input marker to the rendered Streamline camera. For each picture it computes the remaining rotation to that camera and adds the new mouse counts since the marker. It replaces the predicted rotation and applies a smooth $C^1$ radial soft-knee rotation limit (up to 4.5% edge budget for first-person rotation-only warps with edge blur enabled) so fast flicks never hit a hard clipping wall. The FG lead controls continue to govern the ordinary prediction path. A missing camera match, stale timestamp, uncalibrated automatic yaw or inactive mouse leaves the standard path in place. Direct NGX games without a matching Streamline camera use the standard path too.
 

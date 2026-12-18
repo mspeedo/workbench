@@ -161,7 +161,7 @@ warp('submitted = game_view(qpc_now(), cam, target, x, y);',
 # ------------------------------------------------------------------------------
 Path("src/fresh_mouse.h").write_text(insert("fresh_mouse.h"), encoding="utf-8")
 
-edit("settings.h", "int fg_advance_percent = 100;", """bool fg_fresh_mouse = false;
+edit("settings.h", "int fg_advance_percent = 100;", """bool fg_fresh_mouse = true;
     bool fg_foreground_mouse = true;
     bool fg_aim_clock = true;
     bool fg_burst_pace = true;
@@ -225,7 +225,7 @@ edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''     
                     ImGui::TextWrapped("Standard timing in use. Fresh input needs mouse motion, calibrated sensitivity and a matched Reflex camera.");
             }
             if (ImGui::Button("Reset FG timing")) {
-                s.fg_fresh_mouse = false;
+                s.fg_fresh_mouse = true;
                 s.fg_foreground_mouse = true;
                 g_input.set_prefer_foreground(true);
                 s.fg_aim_clock = true;
@@ -471,6 +471,8 @@ warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_m
 warp("    View submitted;", """    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
         !cam.direct && cam.orbit == 0 && g_settings.debug_view == 0;
     View submitted;""")
+warp("        in.route = select_route(cam, h, frame, now, game_aim_elapsed(cam, target, now), [&] {",
+     "        in.route = target.fresh.marker ? WarpRoute::live : select_route(cam, h, frame, now, game_aim_elapsed(cam, target, now), [&] {")
 
 warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", """        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;
         if (fg && target.fresh.marker) {
