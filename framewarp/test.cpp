@@ -91,6 +91,13 @@ int main() {
         assert(std::fabs(v-.75f*u)<1e-8f);
         // Mismatched marker and no input: never snap a full count.
         assert(std::fabs(fine_aim_axis(u,0,0,0,0,0,6,tick))<.25f*tick);
+        assert(matching_pan(4*u,4.5f*u) && !matching_pan(-4*u,4*u) && !matching_pan(0,0));
+        // A dropped prediction and its return must both stay within 20% of a stride.
+        const float drop=fine_aim_axis(3*u,10*u,4*u,0,6*u,0,6,tick,true);
+        const float rise=fine_aim_axis(8*u,drop,4*u,2,6*u,u,6,tick,true);
+        assert(std::fabs(drop/u-9.2f)<1e-4f && std::fabs(rise/u-10.f)<1e-4f);
+        assert(fine_aim_axis(5*u,10*u,4*u,2,6*u,-u,6,tick,true)==
+               fine_aim_axis(5*u,10*u,4*u,2,6*u,-u,6,tick,false));
         // Same prediction on a sustained fast turn.
         assert(fine_aim_axis(8*u,9*u,4*u,2,6*u,u,6,tick)==pan_axis(8*u,9*u,4*u,2,6*u,u,6));
     }

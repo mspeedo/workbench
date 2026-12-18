@@ -224,11 +224,12 @@ warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used =
 
 edit("settings.h","bool fg_fresh_mouse = false;", """bool fg_fresh_mouse = false;
     bool fg_steady_pan = true;
-    bool fg_fine_aim = true;
+    bool fg_fine_aim = true, fg_pan_pacing = true;
     int fg_mouse_stability = 65;""")
 edit("settings.cpp",'f("FGFreshMouse", s.fg_fresh_mouse);','''f("FGFreshMouse", s.fg_fresh_mouse);
     f("FGSteadyPan", s.fg_steady_pan);
     f("FGFineAim", s.fg_fine_aim);
+    f("FGPanPacing", s.fg_pan_pacing);
     f("FGMouseStability", s.fg_mouse_stability);''')
 edit("settings.cpp","    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);", """    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);
     s.fg_mouse_stability = std::clamp(s.fg_mouse_stability, 0, 90);""")
@@ -240,6 +241,11 @@ edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fr
                     changed(ImGui::Checkbox("Fine aim correction", &s.fg_fine_aim));
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Keep small mouse movements responsive and reduce jumps when reversing direction.");
+                    if (s.fg_fine_aim) {
+                        changed(ImGui::Checkbox("Continuous pan pacing", &s.fg_pan_pacing));
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Limit sudden changes in warp during sustained turns. Disable to compare with the previous correction.");
+                    }
                 }
                 if (!s.fg_steady_pan) {
                 changed(ImGui::SliderInt("Mouse stability", &s.fg_mouse_stability, 0, 90, "%d%%", 0));
@@ -249,12 +255,13 @@ edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fr
 edit("main.cpp","                s.fg_fresh_mouse = false;", """                s.fg_fresh_mouse = false;
                 s.fg_steady_pan = true;
                 s.fg_fine_aim = true;
+                s.fg_pan_pacing = true;
                 s.fg_mouse_stability = 65;""")
 warp("    FreshMouse fresh;", """    FreshMouse fresh;
     FreshHistory previous;
     unsigned fresh_place = 0;
     int64_t interval = 0;
-    bool steady_pan = false, fine_aim = false;
+    bool steady_pan = false, fine_aim = false, pan_pacing = false;
     unsigned fresh_size = 0;
     uint64_t fresh_frame = 0;
     int stability = 0;""")
@@ -266,6 +273,7 @@ warp("                target.fresh = ref;", """                target.fresh = re
                 target.fresh_size = g_fg.cadence.size;
                 target.steady_pan = g_settings.fg_steady_pan;
                 target.fine_aim = g_settings.fg_fine_aim;
+                target.pan_pacing = g_settings.fg_pan_pacing;
                 target.stability = target.steady_pan ? 0 : g_settings.fg_mouse_stability;
                 target.fresh_place = g_fg.cadence.place;
                 target.interval = (end.t-g_fg.prev.base.t)/target.fresh_size;""")
@@ -288,13 +296,22 @@ warp("                // Replace the predicted turn, preserving the existing tra
                             prev.remaining_yaw-v.pan.remaining_yaw;
                         const float sp=first?v.pan.remaining_pitch/(target.fresh_size-1):
                             prev.remaining_pitch-v.pan.remaining_pitch;
-                        const auto axis=[&](float raw,float last,float step,int64_t recent,int64_t delta,float scale) {
+                        // Count matching strides only across real frame boundaries.
+                        v.pan.step_x=sy;
+                        v.pan.step_y=sp;
+                        const auto run=[&](float step,float prior,unsigned n) {
+                            if (!first) return n;
+                            return matching_pan(step,prior) ? std::min(n+1u,2u) : 0u;
+                        };
+                        v.pan.runs_x=run(sy,prev.step_x,prev.runs_x);
+                        v.pan.runs_y=run(sp,prev.step_y,prev.runs_y);
+                        const auto axis=[&](float raw,float last,float step,int64_t recent,int64_t delta,float scale,unsigned runs) {
                             if(target.fine_aim)
-                                return fine_aim_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms,scale);
+                                return fine_aim_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms,scale,target.pan_pacing && runs>=2);
                             return pan_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms);
                         };
-                        yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count);
-                        pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count);
+                        yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);
+                        pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count,v.pan.runs_y);
                     }
                 }
                 if (target.stability>0) {

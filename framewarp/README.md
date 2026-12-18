@@ -37,3 +37,6 @@ Disable Steady pan correction to return to the previous Mouse stability slider. 
 ## Build
 
 Follow .github/workflows/framewarp.yml on Windows x64. It pins the three repositories, runs apply.py and integrate_mfg.py from the Reflex2Warp checkout, builds the MFG object, links it into reflex2warp.addon64 and runs the timing and upstream checks. See LICENSE, LICENSE-MFG.txt, LICENSE-Detours.md and THIRD_PARTY_NOTICES.md in the distribution.
+
+
+**Continuous pan pacing** (FGPanPacing, default on) operates under Fine aim correction. After three similar rendered strides on an axis it limits abrupt changes in the warp offset between display pictures. New opposite input bypasses this limit. A stop or acceleration can feel different while the rendered camera catches up. For a live comparison with the previous build, toggle only Continuous pan pacing.

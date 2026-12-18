@@ -34,6 +34,8 @@ struct PanSample {
     unsigned place=0;
     float remaining_yaw=0, remaining_pitch=0;
     float advance=0;
+    float step_x=0, step_y=0;
+    unsigned runs_x=0, runs_y=0;
 };
 
 inline float pan_advance(const PanSample& before,const PanSample& sample,int64_t period) {
@@ -70,8 +72,12 @@ inline float pan_axis(float raw,float last,float step,float advance,
 // Preserve individual mouse counts. At a marker hand-off the game's measured
 // rotation can disagree with the helper by a count or two. Reconcile only
 // this difference, never average the new movement with the previous movement.
+inline bool matching_pan(float step,float prior) {
+    return step*prior>0 && std::fabs(step-prior)<=.22f*std::fabs(prior);
+}
+
 inline float fine_aim_axis(float raw,float last,float step,float advance,
-                           float recent,float newest,float ms,float sensitivity) {
+                           float recent,float newest,float ms,float sensitivity,bool pace=false) {
     const float count=std::fabs(sensitivity);
     if (!(count>0 && ms>0 && std::isfinite(count) && std::isfinite(step) &&
           std::isfinite(last) && std::isfinite(raw) && std::isfinite(newest))) return raw;
@@ -83,7 +89,24 @@ inline float fine_aim_axis(float raw,float last,float step,float advance,
     weight*=weight*(3.f-2.f*weight);
     const bool reversing=step*newest<0 || (newest!=0 && newest*last<0);
     if (reversing) weight=0;
-    if (weight>=1.f) return pan;
+    // A burst can accumulate several slots of prediction. When a packet
+    // misses the recent window or a new marker resets advance, abruptly
+    // discarding this lead can move even a steadily turning scene backwards.
+    // Bound the change of correction relative to the picture's own motion.
+    // Leave starts, reversals, accelerations and large discontinuities live.
+    float paced=pan;
+    if (pace && weight>0 && step*last>0 && step*recent>=0 && std::fabs(step)<.05f) {
+        const float stride=std::fabs(step);
+        const float sign=step>0 ? 1.f : -1.f;
+        const float expected=stride*8.f/ms;
+        const float burst=std::max(0.f,std::fabs(recent)-1.6f*expected-count);
+        const float change=(pan-last)*sign;
+        if (std::fabs(change)<=std::min(.015f,4.f*stride+count)) {
+            const float release=recent==0 ? stride : .20f*stride;
+            paced=last+sign*std::clamp(change,-release,.20f*stride+burst);
+        }
+    }
+    if (weight>=1.f) return paced;
     const float carried=last-step+newest;
     const float mismatch=carried-raw;
     // Do not carry tracking errors across camera discontinuities.
@@ -94,7 +117,7 @@ inline float fine_aim_axis(float raw,float last,float step,float advance,
     // A real reversal starts on the first opposite count.
     if (newest*adjust<0) adjust=0;
     const float fine=carried+adjust;
-    return fine+weight*(pan-fine);
+    return fine+weight*(paced-fine);
 }
 
 inline bool recent_fine_motion(int64_t event,int64_t now,int64_t hz) {
@@ -128,3 +151,4 @@ inline void stabilize_fresh(const FreshHistory& prev, uint64_t frame, unsigned s
     pitch+=mix*dy;
 }
 }
+
