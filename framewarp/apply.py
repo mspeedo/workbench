@@ -1037,3 +1037,4 @@ bat.write_text(bat_text.replace(" and %OUT%\\reflex2warp_input.exe", ""), encodi
 
 
 exec(compile(insert("cyberpunk.py"), "cyberpunk.py", "exec"))
+exec(compile(insert("side_bars.py"), "side_bars.py", "exec"))

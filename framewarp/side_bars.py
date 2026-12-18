@@ -1,0 +1,64 @@
+Path("src/side_bars.h").write_text(insert("side_bars.h"), encoding="utf-8")
+edit("settings.h","    float edge_blur = 1.0f;", """    int side_bars = 0; // 0 off, 1 manual pixels per side, 2 automatic
+    int side_pixels = 160;
+    float edge_blur = 1.0f;""")
+edit("settings.cpp",'    f("EdgeBlur", s.edge_blur);','''    f("SideBars", s.side_bars);
+    f("SideBarPixels", s.side_pixels);
+    f("EdgeBlur", s.edge_blur);''')
+edit("settings.cpp","    auto& s = g_settings;","""    auto& s = g_settings;
+    if (s.side_bars<0 || s.side_bars>2) s.side_bars=0;
+    s.side_pixels=std::clamp(s.side_pixels,0,4096);""")
+edit("main.cpp",'#include "settings.h"', '#include "settings.h"\n#include "side_bars.h"')
+edit("main.cpp",'        ImGui::TextDisabled("Mirrors and softens the scenery at uncovered edges. Set to zero to disable.");','''        ImGui::TextDisabled("Mirrors and softens the scenery at uncovered edges. Set to zero to disable.");
+        const char* bar_modes[]={"Off","Manual","Auto"};
+        changed(ImGui::Combo("Black side bars", &s.side_bars, bar_modes, 3));
+        if (s.side_bars) {
+            if (s.side_bars==1)
+                changed(ImGui::SliderInt("Width per side", &s.side_pixels, 0,
+                    st.width ? int(std::min(4096u,st.width/4)) : 1024, "%d px", 0));
+            else
+                ImGui::TextWrapped("Estimates side exposure for FG rotation. Top and bottom edges and nearby moving objects may still show artifacts.");
+            if (st.width && st.height) {
+                const auto px=side_bar_width(s.side_bars,s.side_pixels,st.width,st.height,
+                    st.vfov_deg*.01745329252f,s.max_angle*.01745329252f,
+                    s.fg_fresh_mouse && s.fg_subpixel && s.edge_blur>.01f);
+                ImGui::TextDisabled("%u px per side | %u x %u visible",px,st.width-2*px,st.height);
+            }
+            ImGui::TextWrapped("Covers the outside of the picture including HUD elements. The center stays at its original scale.");
+        }''')
+warp('#include "settings.h"', '#include "settings.h"\n#include "side_bars.h"')
+warp("const float fraction = !c.direct ? 0.025f :", "const float fraction = !c.direct ? normal_turn_budget :")
+warp("? 0.045f : 0.025f;", "? wide_turn_budget : normal_turn_budget;")
+warp("void set_blit_params(", """// Only clear the outer strips in the output target. Scissoring the final
+// blit avoids sampling the hidden border without changing the viewport.
+D3D12_RECT visible_area(ID3D12GraphicsCommandList* list,D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                        uint32_t w,uint32_t h,const CamParams& cam) {
+    const auto& s=g_settings;
+    const LONG inset=LONG(side_bar_width(s.side_bars,s.side_pixels,w,h,cam.vfov,cam.max_angle,
+                      s.fg_fresh_mouse && s.fg_subpixel && s.edge_blur>.01f));
+    if (inset) {
+        const D3D12_RECT strips[2]={{0,0,inset,LONG(h)},{LONG(w)-inset,0,LONG(w),LONG(h)}};
+        const float black[4]={0.f,0.f,0.f,1.f};
+        list->ClearRenderTargetView(rtv,black,2,strips);
+    }
+    return {inset,0,LONG(w)-inset,LONG(h)};
+}
+
+void set_blit_params(""")
+warp("        const D3D12_RECT sc{0, 0, LONG(w), LONG(h)};",
+     "        const D3D12_RECT sc=visible_area(L,rtv,w,h,cam);")
+warp("        const D3D12_RECT sc{0, 0, LONG(td.Width), LONG(td.Height)};",
+     "        const D3D12_RECT sc=visible_area(L,rtv,uint32_t(td.Width),td.Height,shown.cam);")
+warp("""    }
+    const bool captured=trace && present_trace.visual""","""    } else if (g_settings.side_bars && !big_ui) {
+        // A missing camera match in one FG slot must not flash the edges.
+        const auto bar_rtv=rtv_at(UINT(p.slot_index));
+        D3D12_RENDER_TARGET_VIEW_DESC desc{};
+        desc.Format=f.format;
+        desc.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
+        g_dev.dev->CreateRenderTargetView(bb,&desc,bar_rtv);
+        visible_area(L,bar_rtv,w,h,cam);
+    }
+    const bool captured=trace && present_trace.visual""")
+warp("            st.pivot = g_status.pivot;", """            st.vfov_deg = g_status.vfov_deg;
+            st.pivot = g_status.pivot;""")

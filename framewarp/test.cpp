@@ -1,8 +1,30 @@
 #include "src/fg_lead.h"
 #include <cassert>
+#include "src/side_bars.h"
 #include "src/fresh_mouse.h"
 #include "src/input_fusion.h"
 int main() {
+    using r2w::side_bar_width;
+    assert(side_bar_width(0,160,3440,1440,1,.35f,true)==0);
+    assert(side_bar_width(1,111,3440,1440,1,.35f,true)==111);
+    assert(side_bar_width(1,-1,3440,1440,1,.35f,true)==0);
+    assert(side_bar_width(1,9999,3441,1440,1,.35f,true)==860);
+    assert(side_bar_width(2,0,3440,1440,1.03375268f,.35f,true)==160);
+    assert(side_bar_width(2,0,3440,1440,1,0,true)==0);
+    assert(side_bar_width(2,0,0,1440,1,.35f,true)==0);
+    // Verify that the exposed side stays inside the bars for the FG
+    // rotational envelope even for rays at the upper and lower corners.
+    for (unsigned w : {1920u,2560u,3440u,3840u,5120u}) {
+        for (int deg=15;deg<=100;++deg) {
+            float vfov=float(deg*3.14159265359/180.);
+            unsigned px=side_bar_width(2,0,w,1440,vfov,.35f,true);
+            assert(px && px<=w/4);
+            double y=std::tan(vfov*.5),x=y*w/1440.;
+            double inner=x*(1.-2.*px/w);
+            double distance=std::asin((x-inner)/(std::sqrt(1+x*x)*std::sqrt(1+inner*inner+y*y)));
+            assert(distance>=.045*std::max(2*x/(1+x*x),2*y/(1+y*y)));
+        }
+    }
     using r2w::fg_lead_ticks;
     constexpr int hz = 10000000;
     for (int fps=10;fps<=360;++fps) for(int n=2;n<=6;++n) {
