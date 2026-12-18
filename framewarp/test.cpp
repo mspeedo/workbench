@@ -30,4 +30,22 @@ int main() {
         assert(!fresh_rotation(ref,111,1000,503,198,NAN,-.001f,yaw,pitch));
         assert(!fresh_rotation(ref,210,1000,503,198,.001f,-.001f,yaw,pitch));
     }
+
+    FreshHistory prior{8,100,4,.012f,0.f,1.f};
+    auto step=[&](int strength,int frame,int size,int stamp,float recent,float turn){
+        float pitch=0;
+        stabilize_fresh(prior,frame,size,stamp,1000,1.f,strength,recent,0.f,turn,pitch);
+        return turn;
+    };
+    assert(step(0,9,4,105,.01f,.016f)==.016f);
+    assert(step(65,9,4,105,-.01f,.016f)==.016f);
+    assert(step(65,9,4,105,.01f,-.016f)==-.016f);
+    assert(step(65,9,4,105,0,.016f)==.016f);
+    assert(step(65,10,4,105,.01f,.016f)==.016f);
+    assert(step(65,9,6,105,.01f,.016f)==.016f);
+    assert(step(65,9,4,180,.01f,.016f)==.016f);
+    assert(std::fabs(step(65,9,4,105,.01f,.016f)-.0134f)<1e-6f);
+    assert(step(90,9,4,105,.02f,.10f)>.092f);
+    // Stationary correction during a uniform pan must be untouched.
+    assert(step(65,9,4,105,.01f,.012f)==.012f);
 }

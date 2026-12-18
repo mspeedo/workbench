@@ -22,6 +22,8 @@ The add-on matches the input marker to the rendered Streamline camera. For each 
 
 This experimental setting targets raw mouse look. Turn it off if smoothing, acceleration or variable sensitivity causes overshoot. Only use in offline single-player games.
 
+**Mouse stability** defaults to 65% with fresh sampling enabled. Higher values smooth the correction during a steady pan. Set it to 0% to compare with the original sampling. The add-on still reads the latest count for each picture. It drops history on a timing gap, FG size change or lost match. Smoothing backs off on stops and reversals. The INI key is FGMouseStability (0 to 90).
+
 ## Design
 
 * [JeanueOW](https://github.com/JeanueOW/reflex2warp/tree/0108301dee0c2bd22b558ed5398cdd1512f062fd) supplies camera matching, depth, HUD protection, presentation and FG cadence checks. New configurations default to in-game presentation.

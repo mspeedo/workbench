@@ -218,3 +218,42 @@ warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
 warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used = warped && submitted.fresh;
     st.warping = warped;
     st.hud_source""")
+
+edit("settings.h","bool fg_fresh_mouse = false;", """bool fg_fresh_mouse = false;
+    int fg_mouse_stability = 65;""")
+edit("settings.cpp",'f("FGFreshMouse", s.fg_fresh_mouse);','''f("FGFreshMouse", s.fg_fresh_mouse);
+    f("FGMouseStability", s.fg_mouse_stability);''')
+edit("settings.cpp","    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);", """    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);
+    s.fg_mouse_stability = std::clamp(s.fg_mouse_stability, 0, 90);""")
+edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fresh_mouse) {
+                changed(ImGui::SliderInt("Mouse stability", &s.fg_mouse_stability, 0, 90, "%d%%", 0));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Smooth uneven FG camera steps. Set to 0 for the original fresh input.");''')
+edit("main.cpp","                s.fg_fresh_mouse = false;", """                s.fg_fresh_mouse = false;
+                s.fg_mouse_stability = 65;""")
+warp("    FreshMouse fresh;", """    FreshMouse fresh;
+    FreshHistory previous;
+    unsigned fresh_size = 0;
+    uint64_t fresh_frame = 0;
+    int stability = 0;""")
+warp("    const bool timed = game_target(p, cam, target);", """    static thread_local FreshHistory last_fresh;
+    const bool timed = game_target(p, cam, target);""")
+warp("                target.fresh = ref;", """                target.fresh = ref;
+                target.previous = last_fresh;
+                target.fresh_frame = frame;
+                target.fresh_size = g_fg.cadence.size;
+                target.stability = g_settings.fg_mouse_stability;""")
+warp("                // Replace the predicted turn, preserving the existing translation and orbit.", """                if (target.stability>0) {
+                    int64_t old_x=0, old_y=0;
+                    bool covered=false;
+                    if (camera::mouse_at(now-qpc_freq()*8/1000,old_x,old_y,&covered) && covered)
+                        stabilize_fresh(target.previous,target.fresh_frame,target.fresh_size,now,qpc_freq(),
+                            c.vfov,target.stability,float(x-old_x)*c.yaw_per_count,
+                            float(y-old_y)*c.pitch_per_count,yaw,pitch);
+                }
+                // Replace the predicted turn, preserving the existing translation and orbit.""")
+warp("    st.fresh_mouse_used = warped && submitted.fresh;", """    st.fresh_mouse_used = warped && submitted.fresh;
+    // Publish once, only after submission. Route trials must not advance history.
+    last_fresh = st.fresh_mouse_used && target.stability>0
+        ? FreshHistory{frame,qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov}
+        : FreshHistory{};""")
