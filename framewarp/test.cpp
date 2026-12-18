@@ -48,4 +48,27 @@ int main() {
     assert(step(90,9,4,105,.02f,.10f)>.092f);
     // Stationary correction during a uniform pan must be untouched.
     assert(step(65,9,4,105,.01f,.012f)==.012f);
+
+    PanSample a{100,0,0,80,0},b{101,0,0,80,1};
+    assert(std::fabs(pan_advance(a,b,5)-.8f)<1e-6f);
+    b.time=105;
+    assert(pan_advance(a,b,5)==0);
+    b.time=101;b.marker=90;
+    assert(pan_advance(a,b,5)==0);
+    assert(pan_axis(.003f,.006f,.002f,0,.0032f,.001f,5)>.0044f);
+    assert(pan_axis(-.003f,-.006f,-.002f,0,-.0032f,-.001f,5)<-.0044f);
+    assert(pan_axis(.003f,.006f,.002f,1,.0032f,-.001f,5)==.003f);
+    assert(pan_axis(.003f,.006f,.002f,1,0,0,5)==.003f);
+    for(int dir:{-1,1})for(int count=2;count<=6;count++){
+        float last=dir*.009f;
+        PanSample prev{100,0,0,90,0};
+        for(int i=1;i<count;++i){
+            PanSample cur{100+i,0,0,90,unsigned(i)};
+            cur.advance=pan_advance(prev,cur,4);
+            float out=pan_axis(dir*(.009f-i*.00075f),last,dir*.001f,cur.advance,
+                               dir*.002f,dir*.00025f,4);
+            assert(std::fabs(out-dir*.009f)<1e-6f);
+            last=out;prev=cur;
+        }
+    }
 }

@@ -220,19 +220,30 @@ warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used =
     st.hud_source""")
 
 edit("settings.h","bool fg_fresh_mouse = false;", """bool fg_fresh_mouse = false;
+    bool fg_steady_pan = true;
     int fg_mouse_stability = 65;""")
 edit("settings.cpp",'f("FGFreshMouse", s.fg_fresh_mouse);','''f("FGFreshMouse", s.fg_fresh_mouse);
+    f("FGSteadyPan", s.fg_steady_pan);
     f("FGMouseStability", s.fg_mouse_stability);''')
 edit("settings.cpp","    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);", """    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);
     s.fg_mouse_stability = std::clamp(s.fg_mouse_stability, 0, 90);""")
 edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fresh_mouse) {
+                changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Compensate for uneven FG submission timing during continuous turns. Replaces mouse smoothing.");
+                if (!s.fg_steady_pan) {
                 changed(ImGui::SliderInt("Mouse stability", &s.fg_mouse_stability, 0, 90, "%d%%", 0));
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Smooth uneven FG camera steps. Set to 0 for the original fresh input.");''')
+                    ImGui::SetTooltip("Smooth uneven FG camera steps. Set to 0 for the original fresh input.");
+                }''')
 edit("main.cpp","                s.fg_fresh_mouse = false;", """                s.fg_fresh_mouse = false;
+                s.fg_steady_pan = true;
                 s.fg_mouse_stability = 65;""")
 warp("    FreshMouse fresh;", """    FreshMouse fresh;
     FreshHistory previous;
+    unsigned fresh_place = 0;
+    int64_t interval = 0;
+    bool steady_pan = false;
     unsigned fresh_size = 0;
     uint64_t fresh_frame = 0;
     int stability = 0;""")
@@ -242,8 +253,36 @@ warp("                target.fresh = ref;", """                target.fresh = re
                 target.previous = last_fresh;
                 target.fresh_frame = frame;
                 target.fresh_size = g_fg.cadence.size;
-                target.stability = g_settings.fg_mouse_stability;""")
-warp("                // Replace the predicted turn, preserving the existing translation and orbit.", """                if (target.stability>0) {
+                target.steady_pan = g_settings.fg_steady_pan;
+                target.stability = target.steady_pan ? 0 : g_settings.fg_mouse_stability;
+                target.fresh_place = g_fg.cadence.place;
+                target.interval = (end.t-g_fg.prev.base.t)/target.fresh_size;""")
+warp("                // Replace the predicted turn, preserving the existing translation and orbit.", """                v.pan = {now,x,y,target.fresh.marker,target.fresh_place,
+                         target.fresh.to_marker_yaw,target.fresh.to_marker_pitch,0.f};
+                if (target.steady_pan && target.interval>0 && target.previous.stamp &&
+                    target.previous.frame+1==target.fresh_frame && target.previous.size==target.fresh_size &&
+                    now>=target.previous.stamp && now-target.previous.stamp<=qpc_freq()/20 &&
+                    std::fabs(c.vfov-target.previous.fov)<.02f) {
+                    const auto& prev=target.previous.pan;
+                    const bool first=target.fresh_place==0 && prev.place+1==target.fresh_size &&
+                        prev.marker<target.fresh.marker;
+                    const bool next=target.fresh_place==prev.place+1 && prev.marker==target.fresh.marker;
+                    int64_t ox=0, oy=0;
+                    bool covered=false;
+                    if ((first || next) && camera::mouse_at(now-qpc_freq()*8/1000,ox,oy,&covered) && covered) {
+                        v.pan.advance=pan_advance(prev,v.pan,target.interval);
+                        const float ms=float(qpc_ms(target.interval));
+                        const float sy=first?v.pan.remaining_yaw/(target.fresh_size-1):
+                            prev.remaining_yaw-v.pan.remaining_yaw;
+                        const float sp=first?v.pan.remaining_pitch/(target.fresh_size-1):
+                            prev.remaining_pitch-v.pan.remaining_pitch;
+                        yaw=pan_axis(yaw,target.previous.yaw,sy,v.pan.advance,
+                            float(x-ox)*c.yaw_per_count,float(x-prev.x)*c.yaw_per_count,ms);
+                        pitch=pan_axis(pitch,target.previous.pitch,sp,v.pan.advance,
+                            float(y-oy)*c.pitch_per_count,float(y-prev.y)*c.pitch_per_count,ms);
+                    }
+                }
+                if (target.stability>0) {
                     int64_t old_x=0, old_y=0;
                     bool covered=false;
                     if (camera::mouse_at(now-qpc_freq()*8/1000,old_x,old_y,&covered) && covered)
@@ -254,6 +293,9 @@ warp("                // Replace the predicted turn, preserving the existing tra
                 // Replace the predicted turn, preserving the existing translation and orbit.""")
 warp("    st.fresh_mouse_used = warped && submitted.fresh;", """    st.fresh_mouse_used = warped && submitted.fresh;
     // Publish once, only after submission. Route trials must not advance history.
-    last_fresh = st.fresh_mouse_used && target.stability>0
-        ? FreshHistory{frame,qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov}
+    last_fresh = st.fresh_mouse_used && (target.stability>0 || target.steady_pan)
+        ? FreshHistory{frame,qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov,submitted.pan}
         : FreshHistory{};""")
+
+warp("    bool fresh = false;", """    bool fresh = false;
+    PanSample pan;""")

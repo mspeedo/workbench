@@ -22,7 +22,9 @@ The add-on matches the input marker to the rendered Streamline camera. For each 
 
 This experimental setting targets raw mouse look. Turn it off if smoothing, acceleration or variable sensitivity causes overshoot. Only use in offline single-player games.
 
-**Mouse stability** defaults to 65% with fresh sampling enabled. Higher values smooth the correction during a steady pan. Set it to 0% to compare with the original sampling. The add-on still reads the latest count for each picture. It drops history on a timing gap, FG size change or lost match. Smoothing backs off on stops and reversals. The INI key is FGMouseStability (0 to 90).
+**Steady pan correction** is on by default when Fresh mouse sampling is enabled. It uses the turn between successive picture cameras to compensate for generated pictures submitted closer together than their expected display intervals. It keeps the latest mouse counts and adds a bounded forward correction only on axes with matching recent movement. There is no averaging of earlier corrections. It may overshoot when a turn stops abruptly. The INI key is FGSteadyPan.
+
+Disable Steady pan correction to return to the previous Mouse stability slider. Set the slider to 0% for the original unfiltered input. Its saved value is preserved when switching modes.
 
 ## Design
 

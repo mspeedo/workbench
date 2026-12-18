@@ -28,11 +28,47 @@ inline bool fresh_rotation(const FreshMouse& ref, int64_t now, int64_t hz,
 
 // In a steady turn the picture camera already advances evenly. Stabilize
 // only its angular correction, never the whole camera or the raw event stream.
+
+struct PanSample {
+    int64_t time=0, x=0, y=0, marker=0;
+    unsigned place=0;
+    float remaining_yaw=0, remaining_pitch=0;
+    float advance=0;
+};
+
+inline float pan_advance(const PanSample& before,const PanSample& sample,int64_t period) {
+    if (!period || sample.time<before.time || sample.marker!=before.marker ||
+        sample.place!=before.place+1) return 0.f;
+    // Pictures can be submitted in a burst. Count how far the ideal display
+    // slot is ahead of this sample, in picture intervals, within this group.
+    const float elapsed=float(sample.time-before.time)/float(period);
+    return std::max(0.f,std::min(float(sample.place),before.advance+1.f-elapsed));
+}
+
+inline float pan_axis(float raw,float last,float step,float advance,
+                      float recent,float newest,float interval_ms) {
+    // The correction is relative to each picture's own orientation.
+    // Reject stationary axes, reversals, changes of direction and camera cuts.
+    if (!(interval_ms>0 && step*recent>0 && step*newest>=0 && step*raw>0 &&
+          std::isfinite(raw) && std::isfinite(last) && std::fabs(step)<.05f)) return raw;
+    const float ratio=(recent/step)*(interval_ms/8.f);
+    if (!(ratio>.30f && ratio<2.8f)) return raw;
+    const float sign=step>0 ? 1.f : -1.f;
+    const float stride=std::fabs(step);
+    // Keep the entire fresh input. Only fill the missing forward motion.
+    // A reference reset must not reverse the displayed direction in a pan.
+    const float budget=std::min(.012f,stride*std::min(advance,16.f/interval_ms));
+    const float forward=sign*raw+budget;
+    const float floor=sign*last-.75f*stride;
+    return sign*std::max(forward,std::min(floor,sign*raw+.015f));
+}
+
 struct FreshHistory {
     uint64_t frame = 0;
     int64_t stamp = 0;
     unsigned size = 0;
     float yaw = 0, pitch = 0, fov = 0;
+    PanSample pan;
 };
 inline void stabilize_fresh(const FreshHistory& prev, uint64_t frame, unsigned size,
                             int64_t now, int64_t hz, float fov, int strength,
