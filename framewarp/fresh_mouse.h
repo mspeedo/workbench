@@ -66,6 +66,41 @@ inline float pan_axis(float raw,float last,float step,float advance,
     return sign*std::max(forward,std::min(floor,sign*raw+.015f));
 }
 
+
+// Preserve individual mouse counts. At a marker hand-off the game's measured
+// rotation can disagree with the helper by a count or two. Reconcile only
+// this difference, never average the new movement with the previous movement.
+inline float fine_aim_axis(float raw,float last,float step,float advance,
+                           float recent,float newest,float ms,float sensitivity) {
+    const float count=std::fabs(sensitivity);
+    if (!(count>0 && ms>0 && std::isfinite(count) && std::isfinite(step) &&
+          std::isfinite(last) && std::isfinite(raw) && std::isfinite(newest))) return raw;
+    const float pan=pan_axis(raw,last,step,advance,recent,newest,ms);
+    const float rate=std::fabs(step)*8.f/(ms*count);
+    // Fade prediction in by camera speed, not by whether a single mouse
+    // packet happened to arrive in the last eight milliseconds.
+    float weight=std::clamp((rate-1.25f)/2.25f,0.f,1.f);
+    weight*=weight*(3.f-2.f*weight);
+    const bool reversing=step*newest<0 || (newest!=0 && newest*last<0);
+    if (reversing) weight=0;
+    if (weight>=1.f) return pan;
+    const float carried=last-step+newest;
+    const float mismatch=carried-raw;
+    // Do not carry tracking errors across camera discontinuities.
+    if (std::fabs(mismatch)>std::min(.015f,12.f*count)) return raw;
+    const float fraction=std::clamp(ms/30.f,.08f,.50f);
+    const float limit=count*std::clamp(ms/32.f,.10f,.40f);
+    float adjust=std::clamp(-mismatch*fraction,-limit,limit);
+    // A real reversal starts on the first opposite count.
+    if (newest*adjust<0) adjust=0;
+    const float fine=carried+adjust;
+    return fine+weight*(pan-fine);
+}
+
+inline bool recent_fine_motion(int64_t event,int64_t now,int64_t hz) {
+    return event>0 && event<=now && now-event<hz*150/1000;
+}
+
 struct FreshHistory {
     uint64_t frame = 0;
     int64_t stamp = 0;

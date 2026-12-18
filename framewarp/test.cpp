@@ -74,4 +74,24 @@ int main() {
             last=out;prev=cur;
         }
     }
+
+    assert(recent_fine_motion(100,101,1000));
+    assert(!recent_fine_motion(0,101,1000));
+    assert(!recent_fine_motion(100,260,1000));
+    constexpr float tick=.0007f;
+    for(int dir:{-1,1}) {
+        const float u=dir*tick;
+        // First count and an immediate opposite count must both survive.
+        float v=fine_aim_axis(u,0,0,0,u,u,6,tick);
+        assert(std::fabs(v-u)<1e-8f);
+        v=fine_aim_axis(0,v,0,0,0,-u,6,tick);
+        assert(std::fabs(v)<1e-8f);
+        // No new packet while the game consumes a quarter count.
+        v=fine_aim_axis(.75f*u,u,.25f*u,3,u,0,6,tick);
+        assert(std::fabs(v-.75f*u)<1e-8f);
+        // Mismatched marker and no input: never snap a full count.
+        assert(std::fabs(fine_aim_axis(u,0,0,0,0,0,6,tick))<.25f*tick);
+        // Same prediction on a sustained fast turn.
+        assert(fine_aim_axis(8*u,9*u,4*u,2,6*u,u,6,tick)==pan_axis(8*u,9*u,4*u,2,6*u,u,6));
+    }
 }

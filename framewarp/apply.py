@@ -180,7 +180,10 @@ warp("    float reach = 1.0f;   // ... then this share of the rest of the way to
 warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_ms = qpc_ms(target.lead);
         if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&
             g_settings.use_markers && p.cam_match == 2 && p.cam.has_index && p.cam.index == p.present_index &&
-            (!observe || bench.mode == 1) && mouse_in_use(qpc_now()) && camera::follows_mouse() == 1 &&
+            (!observe || bench.mode == 1) &&
+            (mouse_in_use(qpc_now()) || (g_settings.fg_steady_pan && g_settings.fg_fine_aim &&
+             recent_fine_motion(g_input.last_event_qpc(),qpc_now(),qpc_freq()))) &&
+            camera::follows_mouse() == 1 &&
             (!g_settings.sens_auto || camera::measured().yaw_ok)) {
             FreshMouse ref;
             const auto& end = g_fg.current.base;
@@ -221,9 +224,11 @@ warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used =
 
 edit("settings.h","bool fg_fresh_mouse = false;", """bool fg_fresh_mouse = false;
     bool fg_steady_pan = true;
+    bool fg_fine_aim = true;
     int fg_mouse_stability = 65;""")
 edit("settings.cpp",'f("FGFreshMouse", s.fg_fresh_mouse);','''f("FGFreshMouse", s.fg_fresh_mouse);
     f("FGSteadyPan", s.fg_steady_pan);
+    f("FGFineAim", s.fg_fine_aim);
     f("FGMouseStability", s.fg_mouse_stability);''')
 edit("settings.cpp","    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);", """    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);
     s.fg_mouse_stability = std::clamp(s.fg_mouse_stability, 0, 90);""")
@@ -231,6 +236,11 @@ edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fr
                 changed(ImGui::Checkbox("Steady pan correction", &s.fg_steady_pan));
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Compensate for uneven FG submission timing during continuous turns. Replaces mouse smoothing.");
+                if (s.fg_steady_pan) {
+                    changed(ImGui::Checkbox("Fine aim correction", &s.fg_fine_aim));
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Keep small mouse movements responsive and reduce jumps when reversing direction.");
+                }
                 if (!s.fg_steady_pan) {
                 changed(ImGui::SliderInt("Mouse stability", &s.fg_mouse_stability, 0, 90, "%d%%", 0));
                 if (ImGui::IsItemHovered())
@@ -238,12 +248,13 @@ edit("main.cpp","            if (s.fg_fresh_mouse) {",'''            if (s.fg_fr
                 }''')
 edit("main.cpp","                s.fg_fresh_mouse = false;", """                s.fg_fresh_mouse = false;
                 s.fg_steady_pan = true;
+                s.fg_fine_aim = true;
                 s.fg_mouse_stability = 65;""")
 warp("    FreshMouse fresh;", """    FreshMouse fresh;
     FreshHistory previous;
     unsigned fresh_place = 0;
     int64_t interval = 0;
-    bool steady_pan = false;
+    bool steady_pan = false, fine_aim = false;
     unsigned fresh_size = 0;
     uint64_t fresh_frame = 0;
     int stability = 0;""")
@@ -254,6 +265,7 @@ warp("                target.fresh = ref;", """                target.fresh = re
                 target.fresh_frame = frame;
                 target.fresh_size = g_fg.cadence.size;
                 target.steady_pan = g_settings.fg_steady_pan;
+                target.fine_aim = g_settings.fg_fine_aim;
                 target.stability = target.steady_pan ? 0 : g_settings.fg_mouse_stability;
                 target.fresh_place = g_fg.cadence.place;
                 target.interval = (end.t-g_fg.prev.base.t)/target.fresh_size;""")
@@ -276,10 +288,13 @@ warp("                // Replace the predicted turn, preserving the existing tra
                             prev.remaining_yaw-v.pan.remaining_yaw;
                         const float sp=first?v.pan.remaining_pitch/(target.fresh_size-1):
                             prev.remaining_pitch-v.pan.remaining_pitch;
-                        yaw=pan_axis(yaw,target.previous.yaw,sy,v.pan.advance,
-                            float(x-ox)*c.yaw_per_count,float(x-prev.x)*c.yaw_per_count,ms);
-                        pitch=pan_axis(pitch,target.previous.pitch,sp,v.pan.advance,
-                            float(y-oy)*c.pitch_per_count,float(y-prev.y)*c.pitch_per_count,ms);
+                        const auto axis=[&](float raw,float last,float step,int64_t recent,int64_t delta,float scale) {
+                            if(target.fine_aim)
+                                return fine_aim_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms,scale);
+                            return pan_axis(raw,last,step,v.pan.advance,float(recent)*scale,float(delta)*scale,ms);
+                        };
+                        yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count);
+                        pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count);
                     }
                 }
                 if (target.stability>0) {

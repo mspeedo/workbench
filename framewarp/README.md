@@ -24,6 +24,8 @@ This experimental setting targets raw mouse look. Turn it off if smoothing, acce
 
 **Steady pan correction** is on by default when Fresh mouse sampling is enabled. It uses the turn between successive picture cameras to compensate for generated pictures submitted closer together than their expected display intervals. It keeps the latest mouse counts and adds a bounded forward correction only on axes with matching recent movement. There is no averaging of earlier corrections. It may overshoot when a turn stops abruptly. The INI key is FGSteadyPan.
 
+**Fine aim correction** defaults on under Steady pan correction. It uses the helper’s last movement timestamp so a one-count nudge can activate fresh sampling. At low angular speeds it reduces forward prediction and reconciles small mismatches between the marker and camera gradually. It applies the new mouse delta immediately, including when reversing. Disable it for a direct comparison with the previous steady pan behavior. The INI key is FGFineAim.
+
 Disable Steady pan correction to return to the previous Mouse stability slider. Set the slider to 0% for the original unfiltered input. Its saved value is preserved when switching modes.
 
 ## Design
