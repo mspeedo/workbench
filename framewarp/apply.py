@@ -412,3 +412,24 @@ edit("main.cpp","        if (!s.present_mode && s.fg_support) {","""        if (
             }
         }
         if (!s.present_mode && s.fg_support) {""")
+warp("struct Slot {\n    BenchSlot bench;", """struct Slot {
+    BenchSlot bench;
+    ComPtr<ID3D12Resource> strip;
+    DXGI_FORMAT strip_format=DXGI_FORMAT_UNKNOWN;
+    unsigned strip_id=0;
+    int64_t strip_start=0;""")
+warp("        s.bench = BenchSlot{};", """        s.bench = BenchSlot{};
+        s.strip.Reset();
+        s.strip_id=0;""")
+warp("    auto& bench=s.bench;", """    if (s.strip_id) trace_read_strip(s);
+    auto& bench=s.bench;""")
+warp("    if(observe) {\n        bench_copy(bench,L,bb,true);","""    const bool captured=trace && present_trace.visual && trace_record_strip(s,L,f.bb_copy.Get(),bb);
+    if(observe) {
+        bench_copy(bench,L,bb,true);""")
+warp("        trace->submit=qpc_now();","""        trace->submit=qpc_now();
+        if (captured) {
+            s.strip_id=present_trace.n;
+            s.strip_start=present_trace.start;
+        }""")
+edit("main.cpp",'            switch(g_warp.capture_state()) {','''            ImGui::TextWrapped("Ctrl+Shift+F7 also records 128 x 16 pixel strips just above center before and after each warp.");
+            switch(g_warp.capture_state()) {''')

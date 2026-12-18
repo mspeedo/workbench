@@ -9,6 +9,7 @@ struct PresentRow {
     int64_t x=0,y=0;
     float sx=0,sy=0,raw_x=0,raw_y=0,yaw=0,pitch=0,step_x=0,step_y=0;
     float left_x=0,left_y=0,adjust_x=0,adjust_y=0,fov=0;
+    bool pixels=false;
     camera::Pose pose{};
     UINT last=0;
     HRESULT count_hr=E_PENDING,stats_hr=E_PENDING;
@@ -16,6 +17,8 @@ struct PresentRow {
 };
 struct PresentTrace {
     PresentRow rows[4096];
+    bool visual=false;
+    std::vector<unsigned char> strips;
     int64_t start=0,x0=0,y0=0;
     unsigned n=0;
     reshade::api::swapchain* chain=nullptr;
@@ -31,7 +34,7 @@ struct PresentTrace {
         FILE* file=_wfopen(path.c_str(),L"wbx");
         bool ok=false;
         if(file) {
-            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,steady,fine,pacing,anchor,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms\n",file);
+            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,steady,fine,pacing,anchor,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,before_green,after_green\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
@@ -44,10 +47,23 @@ struct PresentTrace {
                 std::fprintf(file,",%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g",
                     r.sx,r.sy,r.raw_x,r.raw_y,r.yaw,r.pitch,r.step_x,r.step_y,r.left_x,r.left_y,r.adjust_x,r.adjust_y,r.fov);
                 const auto& p=r.pose;
-                std::fprintf(file,",%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%ld,%u,%ld,%u,%u,%u,%.6f\n",
+                std::fprintf(file,",%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%ld,%u,%ld,%u,%u,%u,%.6f",
                     int(p.ok),p.fwd[0],p.fwd[1],p.fwd[2],p.right[0],p.right[1],p.right[2],p.pitch,
                     long(r.count_hr),r.last,long(r.stats_hr),r.stats.PresentCount,r.stats.PresentRefreshCount,
                     r.stats.SyncRefreshCount,time(r.stats.SyncQPCTime.QuadPart));
+                for (unsigned pass=0;pass<2;++pass) {
+                    std::fputc(',',file);
+                    if (visual && r.pixels) {
+                        const char hex[]="0123456789abcdef";
+                        const auto* src=strips.data()+i*4096+pass*2048;
+                        char encoded[4096];
+                        for(unsigned k=0;k<2048;++k) {
+                            encoded[k*2]=hex[src[k]>>4];encoded[k*2+1]=hex[src[k]&15];
+                        }
+                        std::fwrite(encoded,1,sizeof(encoded),file);
+                    }
+                }
+                std::fputc('\n',file);
             }
             ok=!std::ferror(file);
             ok=std::fclose(file)==0 && ok;
@@ -55,6 +71,7 @@ struct PresentTrace {
         logf(Log::info,"Frame Warp trace: %u records, %s %s",n,ok?"saved":"write failed",utf8(path).c_str());
         trace_state.store(ok?2:3);
         start=0;chain=nullptr;n=0;
+        std::vector<unsigned char>().swap(strips);
     }
     void begin(reshade::api::swapchain* sc,uint64_t frame,int64_t entry,bool foreground,int64_t x,int64_t y) {
         row=nullptr;
@@ -66,6 +83,8 @@ struct PresentTrace {
         }
         if(!start && foreground && !g_settings.present_mode && hot) {
             start=entry;chain=sc;x0=x;y0=y;n=0;
+            visual=(GetAsyncKeyState(VK_SHIFT)&0x8000)!=0;
+            if (visual) strips.resize(4096*4096);
             trace_state.store(1);
         }
         if(!start || chain!=sc)return;
@@ -93,3 +112,61 @@ struct PresentTrace {
     }
 };
 static PresentTrace present_trace;
+// Small scene patch a little above the crosshair. Each slot is reused only
+// after begin_frame has observed its GPU fence. No wait or Map at submission.
+static void trace_read_strip(Slot& s) {
+    auto& t=present_trace;
+    const auto id=s.strip_id;
+    s.strip_id=0;
+    if (!id || !s.strip || !t.start || s.strip_start!=t.start || id>t.n || !t.visual) return;
+    void* data=nullptr;
+    D3D12_RANGE read{0,32768};
+    if (FAILED(s.strip->Map(0,&read,&data)))return;
+    auto* out=t.strips.data()+(id-1)*4096;
+    for (unsigned line=0;line<32;++line) {
+        const auto* src=static_cast<const unsigned char*>(data)+1024*line;
+        for (unsigned x=0;x<128;++x) {
+            unsigned g;
+            if (s.strip_format==DXGI_FORMAT_R10G10B10A2_UNORM) {
+                unsigned packed;
+                std::memcpy(&packed,src+4*x,4);
+                g=(packed>>12)&255;
+            } else if (s.strip_format==DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                unsigned short half;
+                std::memcpy(&half,src+8*x+2,2);
+                g=(half&0x8000)?0:std::min(255u,unsigned(half)>>7);
+            } else g=src[4*x+1];
+            *out++=static_cast<unsigned char>(g);
+        }
+    }
+    D3D12_RANGE none{0,0};
+    s.strip->Unmap(0,&none);
+    t.rows[id-1].pixels=true;
+}
+static bool trace_record_strip(Slot& s,ID3D12GraphicsCommandList* l,ID3D12Resource* before,ID3D12Resource* after) {
+    const auto d=after->GetDesc();
+    const auto fmt=d.Format;
+    if (d.Width<128 || d.Height<64 || d.SampleDesc.Count!=1 ||
+        !(fmt==DXGI_FORMAT_R10G10B10A2_UNORM || fmt==DXGI_FORMAT_R16G16B16A16_FLOAT ||
+          fmt==DXGI_FORMAT_R8G8B8A8_UNORM || fmt==DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
+    if (!s.strip) s.strip=make_buffer(32768,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_COPY_DEST,L"Frame Warp diagnostic strip");
+    if (!s.strip) return false;
+    const UINT left=UINT(d.Width/2)-64,top=d.Height*2/5-8;
+    const D3D12_BOX box{left,top,0,left+128,top+16,1};
+    for (UINT pass=0;pass<2;++pass) {
+        D3D12_TEXTURE_COPY_LOCATION dst{},src{};
+        dst.pResource=s.strip.Get();
+        dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Offset=pass*16384;
+        dst.PlacedFootprint.Footprint={fmt,128,16,1,1024};
+        src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.pResource=pass?after:before;
+        const auto state=pass?D3D12_RESOURCE_STATE_RENDER_TARGET:kNpsr;
+        barrier(l,src.pResource,state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        l->CopyTextureRegion(&dst,0,0,0,&src,&box);
+        barrier(l,src.pResource,D3D12_RESOURCE_STATE_COPY_SOURCE,state);
+    }
+    s.strip_format=fmt;
+    return true;
+}
