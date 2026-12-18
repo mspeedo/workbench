@@ -66,3 +66,9 @@ For a short check, use Advanced > Debug > Tint the HUD (magenta), then turn debu
 In Advanced > Frame generation and artefacts, choose Black side bars. Off is the default. Manual sets the same pixel width on both sides. Auto estimates the maximum horizontal exposure for FG rotation using the field of view, output aspect ratio and angle limits. It rounds up in eight-pixel steps and leaves two pixels for filtering. It does not follow individual mouse movements. Changes in FOV, resolution or warp settings may change Auto width. Manual stays fixed, subject to the 25% per-side safety cap.
 
 The addon clears the strips to opaque black and restricts the final draw to the center without rescaling. HUD pixels under the bars are hidden. The bars apply while FrameWarp is presenting and can disappear when paused or in menus. They do not address top/bottom artifacts, translation, or all non-FG warps. Use Manual if necessary. INI keys are SideBars (0 off, 1 manual, 2 auto) and SideBarPixels (default 160 per side).
+
+### Optimized HUD composition
+
+With the Cyberpunk fix enabled, **Optimized HUD composition** (CyberpunkFastHUD, default on) combines UI restoration with the rotation filter on eligible Fresh Mouse Sampling turns with subpixel filtering. The border protects sampling without pinning the whole border to the screen. On generated frames the clean image is aligned using camera rotation. Translation, moving objects, translucent panels and rapidly changing HUD elements can still leave residual artifacts.
+
+Look for **CP2077 fast HUD active (real)** and **CP2077 fast HUD active (generated)** once per session in ReShade.log. These confirm use at least once. Debug views and frames lacking the required camera or mask data use the normal path. For a comparison leave the Cyberpunk fix on and toggle only Optimized HUD composition with debug off.
