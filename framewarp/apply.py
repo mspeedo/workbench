@@ -659,7 +659,7 @@ bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
                 if (span <= active_gap) {
                     t = double(qpc - a.qpc) / span;
                 } else {
-                    const double pkt = std::clamp(g_pkt_period_qpc, freq * 0.001, freq * 0.012);
+                    const double pkt = std::clamp(g_pkt_period_qpc, freq * 0.000125, freq * 0.012);
                     const double start = double(b.qpc) - pkt;
                     t = double(qpc) <= start ? 0.0 : std::clamp((double(qpc) - start) / pkt, 0.0, 1.0);
                 }
@@ -701,9 +701,9 @@ bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
     return true;
 }""")
 
-edit("settings.h", "    bool fg_trajectory = true;", "    bool fg_trajectory = true;\n    bool fg_aim_clock = true;\n    bool fg_burst_pace = true;")
-edit("settings.cpp", '    f("FGTrajectory", s.fg_trajectory);', '    f("FGTrajectory", s.fg_trajectory);\n    f("FGAimClock", s.fg_aim_clock);\n    f("FGBurstPace", s.fg_burst_pace);')
-edit("main.cpp", "                s.fg_trajectory = true;", "                s.fg_trajectory = true;\n                s.fg_aim_clock = true;\n                s.fg_burst_pace = true;")
+edit("settings.h", "    bool fg_trajectory = true;", "    bool fg_trajectory = true;\n    bool fg_aim_clock = true;\n    bool fg_burst_pace = true;\n    bool fg_foreground_mouse = true;")
+edit("settings.cpp", '    f("FGTrajectory", s.fg_trajectory);', '    f("FGTrajectory", s.fg_trajectory);\n    f("FGAimClock", s.fg_aim_clock);\n    f("FGBurstPace", s.fg_burst_pace);\n    f("FGForegroundMouse", s.fg_foreground_mouse);')
+edit("main.cpp", "                s.fg_trajectory = true;", "                s.fg_trajectory = true;\n                s.fg_aim_clock = true;\n                s.fg_burst_pace = true;\n                s.fg_foreground_mouse = true;\n                g_input.set_prefer_foreground(true);")
 edit("main.cpp",
      'ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Skips extra first-person translation warp. Falls back for separated HUD.");',
      'ImGui::SetTooltip("Anti-ringed Catmull-Rom subpixel filter for first-person turns, including with separated HUD. Eliminates pixel-grid crawl and bilinear sharpness pulsing.");')
@@ -715,7 +715,13 @@ edit("main.cpp",
                                     ImGui::SetTooltip("Sample packet-edge interpolated mouse history at uniform display cadence across bursts and Hardware Flip Metering, with continuous marker-bias reconciliation and soft-knee rotation limits.");
                                 changed(ImGui::Checkbox("Burst present pacing (FG)", &s.fg_burst_pace));
                                 if (ImGui::IsItemHovered())
-                                    ImGui::SetTooltip("Space burst-submitted FG pictures evenly across the frame interval (slot 0 submits immediately) to prevent DXGI FLIP_DISCARD frame drops and burst-and-hold microjudder on GPUs without Hardware Flip Metering.");''')
+                                    ImGui::SetTooltip("Space burst-submitted FG pictures evenly across the frame interval (slot 0 submits immediately) to prevent DXGI FLIP_DISCARD frame drops and burst-and-hold microjudder on GPUs without Hardware Flip Metering.");
+                                if (ImGui::Checkbox("Foreground 1000 Hz mouse (GameInput)", &s.fg_foreground_mouse)) {
+                                    g_input.set_prefer_foreground(s.fg_foreground_mouse);
+                                    changed(true);
+                                }
+                                if (ImGui::IsItemHovered())
+                                    ImGui::SetTooltip("Capture mouse deltas in-process via Windows GameInput at native 1000+ Hz polling rate (bypassing Windows 11 125 Hz background raw-input throttling), with automatic zero-jump fallback to reflex2warp_input.exe.");''')
 
 warp("bool latch_once() {", "std::atomic<bool> g_fresh_poll{false};\n\nbool latch_once() {")
 warp("    camera::record_mouse(now, x, y);",
@@ -974,4 +980,465 @@ edit("shaders.h", """    // Reuse the exact submitted target-to-rendered matrix.
             }
         }
     }""")
+
+# In-process foreground 1000+ Hz mouse capture via Windows GameInput v0 with automatic
+# zero-jump fallback to reflex2warp_input.exe (bypasses Windows 11 125 Hz background raw-input throttle).
+Path("src/gameinput_v0.h").write_text(insert("gameinput_v0.h"), encoding="utf-8")
+Path("src/input_fusion.h").write_text(insert("input_fusion.h"), encoding="utf-8")
+
+Path("src/input_client.h").write_text(r'''#pragma once
+// Mouse input client: in-process foreground GameInput (native 1000+ Hz, bypasses Windows 11
+// 125 Hz background RIDEV_INPUTSINK throttling) with automatic zero-jump fallback to the
+// reflex2warp_input.exe helper process.
+#include "common.h"
+#include "gameinput_v0.h"
+#include "input_fusion.h"
+#include "input_shared.h"
+#include <atomic>
+
+namespace r2w {
+
+class InputClient {
+public:
+    InputClient();
+    // Starts in-process GameInput (if available) and reflex2warp_input.exe as fallback.
+    bool start();
+    void stop();
+    // True when foreground GameInput is registered or the helper heartbeat is alive.
+    bool alive();
+    // Running sums of raw mouse counts (right/down positive), tear-free across X/Y.
+    void read(int64_t& x, int64_t& y) const;
+    int64_t events() const;
+    int64_t last_event_qpc() const;
+    const char* status() const { return status_buf_; }
+
+    void set_prefer_foreground(bool prefer);
+    int active_source() const { return active_src_.load(std::memory_order_relaxed); }
+    double measured_hz() const;
+
+private:
+    bool start_gameinput();
+    void maybe_sync_helper() const;
+    void sync_helper() const;
+    void publish_locked() const;
+    void on_gi_reading(gi_v0::IReading* reading);
+    static void CALLBACK gi_callback_thunk(uint64_t token, void* context, gi_v0::IReading* reading, bool has_overrun);
+
+    bool started_ = false;
+    HANDLE mapping_ = nullptr;
+    InputShared* shared_ = nullptr;
+    HANDLE process_ = nullptr;
+    int64_t last_beat_ = -1, last_beat_qpc_ = 0;
+
+    HMODULE gi_mod_ = nullptr;
+    gi_v0::IGameInput* gi_ = nullptr;
+    uint64_t gi_token_ = 0;
+    std::atomic<bool> gi_stopping_{false};
+    std::atomic<bool> prefer_fg_{true};
+    mutable std::atomic<int> active_src_{0};
+    mutable std::atomic<int64_t> last_helper_sync_qpc_{0};
+
+    mutable SRWLOCK lock_ = SRWLOCK_INIT;
+    mutable MouseDeviceTracker devices_{};
+    mutable DualMouseState dual_{};
+
+    mutable std::atomic<uint64_t> snap_seq_{0};
+    mutable std::atomic<int64_t> snap_x_{0};
+    mutable std::atomic<int64_t> snap_y_{0};
+    mutable std::atomic<int64_t> snap_qpc_{0};
+    mutable std::atomic<int64_t> snap_events_{0};
+
+    const char* helper_err_ = "not started";
+    char status_buf_[128]{};
+};
+
+extern InputClient g_input;
+
+}  // namespace r2w
+''', encoding="utf-8")
+
+Path("src/input_client.cpp").write_text(r'''#include "input_client.h"
+#include "camera.h"
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <string>
+
+namespace r2w {
+
+InputClient g_input;
+
+namespace {
+
+bool process_in_foreground() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+
+}  // namespace
+
+InputClient::InputClient() {
+    std::snprintf(status_buf_, sizeof(status_buf_), "%s", "not started");
+}
+
+void InputClient::publish_locked() const {
+    const uint64_t s = snap_seq_.load(std::memory_order_relaxed);
+    snap_seq_.store(s + 1, std::memory_order_release);
+    snap_x_.store(dual_.acc_x, std::memory_order_relaxed);
+    snap_y_.store(dual_.acc_y, std::memory_order_relaxed);
+    snap_qpc_.store(dual_.last_qpc, std::memory_order_relaxed);
+    snap_events_.store(dual_.events, std::memory_order_relaxed);
+    active_src_.store(static_cast<int>(dual_.active), std::memory_order_relaxed);
+    snap_seq_.store(s + 2, std::memory_order_release);
+}
+
+void CALLBACK InputClient::gi_callback_thunk(uint64_t, void* context, gi_v0::IReading* reading, bool) {
+    if (auto* self = static_cast<InputClient*>(context)) self->on_gi_reading(reading);
+}
+
+void InputClient::on_gi_reading(gi_v0::IReading* reading) {
+    if (!reading || gi_stopping_.load(std::memory_order_acquire)) return;
+    gi_v0::MouseState ms{};
+    if (!reading->GetMouseState(&ms)) return;
+
+    IUnknown* dev = nullptr;
+    reading->GetDevice(&dev);
+    const uint64_t dev_key = reinterpret_cast<uintptr_t>(dev);
+    if (dev) dev->Release();
+
+    const int64_t now_qpc = qpc_now();
+    const int64_t freq = qpc_freq();
+    const uint64_t gi_now = gi_ ? gi_->GetCurrentTimestamp() : 0;
+    const uint64_t gi_ts = reading->GetTimestamp();
+
+    int64_t out_x = 0, out_y = 0, out_qpc = 0;
+    bool applied = false;
+    AcquireSRWLockExclusive(&lock_);
+    int64_t dx = 0, dy = 0;
+    if (devices_.update(dev_key, ms.positionX, ms.positionY, dx, dy)) {
+        const int64_t pkt_qpc = map_gameinput_timestamp_to_qpc(
+            now_qpc, freq, gi_now, gi_ts, dual_.gi_last_qpc);
+        const bool pref = prefer_fg_.load(std::memory_order_relaxed);
+        applied = dual_.on_foreground_delta(dx, dy, pkt_qpc, freq, pref);
+        if (applied) {
+            out_x = dual_.acc_x;
+            out_y = dual_.acc_y;
+            out_qpc = dual_.last_qpc;
+            publish_locked();
+        } else {
+            active_src_.store(static_cast<int>(dual_.active), std::memory_order_relaxed);
+        }
+    }
+    ReleaseSRWLockExclusive(&lock_);
+
+    if (applied && !gi_stopping_.load(std::memory_order_acquire)) {
+        camera::record_mouse(out_qpc, out_x, out_y);
+        camera::record_mouse_event(out_qpc, out_x, out_y);
+    }
+}
+
+bool InputClient::start_gameinput() {
+    struct Candidate { const wchar_t* wide; const char* ascii; };
+    const Candidate dlls[] = {
+        {L"GameInput.dll", "GameInput.dll"},
+        {L"GameInputRedist.dll", "GameInputRedist.dll"},
+    };
+    for (const Candidate& dll : dlls) {
+        HMODULE mod = LoadLibraryW(dll.wide);
+        if (!mod) continue;
+        gi_v0::IGameInput* gi = nullptr;
+        HRESULT hr = E_FAIL;
+        if (auto init_fn = reinterpret_cast<gi_v0::InitializeFn>(GetProcAddress(mod, "GameInputInitialize"))) {
+            hr = init_fn(gi_v0::kIID_IGameInput, reinterpret_cast<void**>(&gi));
+        }
+        if (FAILED(hr) || !gi) {
+            if (auto create_fn = reinterpret_cast<gi_v0::CreateFn>(GetProcAddress(mod, "GameInputCreate"))) {
+                hr = create_fn(&gi);
+            }
+        }
+        if (FAILED(hr) || !gi) continue;
+
+        // Seed existing mouse cumulative baseline before registering the callback.
+        gi_v0::IReading* seed = nullptr;
+        if (SUCCEEDED(gi->GetCurrentReading(gi_v0::kKindMouse, nullptr, &seed)) && seed) {
+            gi_v0::MouseState ms{};
+            if (seed->GetMouseState(&ms)) {
+                IUnknown* dev = nullptr;
+                seed->GetDevice(&dev);
+                const uint64_t dev_key = reinterpret_cast<uintptr_t>(dev);
+                if (dev) dev->Release();
+                int64_t dx = 0, dy = 0;
+                AcquireSRWLockExclusive(&lock_);
+                devices_.update(dev_key, ms.positionX, ms.positionY, dx, dy, true);
+                ReleaseSRWLockExclusive(&lock_);
+            }
+            seed->Release();
+        }
+
+        uint64_t token = 0;
+        hr = gi->RegisterReadingCallback(
+            nullptr, gi_v0::kKindMouse, 0.0f, this, &InputClient::gi_callback_thunk, &token);
+        if (SUCCEEDED(hr) && token != 0) {
+            gi_mod_ = mod;
+            gi_ = gi;
+            gi_token_ = token;
+            logf(Log::info, "mouse input: in-process foreground GameInput active (%s)", dll.ascii);
+            return true;
+        }
+        gi->Release();
+        logf(Log::warning, "mouse input: GameInput RegisterReadingCallback failed (0x%08lx)",
+             static_cast<unsigned long>(hr));
+    }
+    logf(Log::info, "mouse input: GameInput unavailable, using reflex2warp_input.exe");
+    return false;
+}
+
+bool InputClient::start() {
+    if (started_) return (gi_ && gi_token_) || shared_ != nullptr;
+    started_ = true;
+    gi_stopping_.store(false, std::memory_order_release);
+
+    const bool gi_ok = start_gameinput();
+    AcquireSRWLockExclusive(&lock_);
+    dual_.reset(gi_ok, prefer_fg_.load(std::memory_order_relaxed));
+    publish_locked();
+    ReleaseSRWLockExclusive(&lock_);
+
+    bool helper_started = false;
+    wchar_t name[64];
+    swprintf(name, 64, kInputMappingFormat, static_cast<unsigned long>(GetCurrentProcessId()));
+    mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(InputShared), name);
+    if (!mapping_) {
+        helper_err_ = "could not create the shared memory block";
+    } else {
+        const bool existed = GetLastError() == ERROR_ALREADY_EXISTS;
+        shared_ = static_cast<InputShared*>(MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(InputShared)));
+        if (!shared_) {
+            helper_err_ = "could not map the shared memory block";
+            CloseHandle(mapping_);
+            mapping_ = nullptr;
+        } else {
+            if (!existed || shared_->magic != kInputMagic || shared_->version != kInputVersion) {
+                ZeroMemory(shared_, sizeof(InputShared));
+                shared_->version = kInputVersion;
+                shared_->magic = kInputMagic;
+            }
+            shared_->quit = 0;
+
+            if (existed && shared_->helper_pid) {
+                HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(shared_->helper_pid));
+                if (p && WaitForSingleObject(p, 0) == WAIT_TIMEOUT) {
+                    process_ = p;
+                    helper_err_ = "running";
+                    helper_started = true;
+                    logf(Log::info, "mouse helper already running (pid %d)", shared_->helper_pid);
+                } else if (p) {
+                    CloseHandle(p);
+                }
+            }
+
+            if (!helper_started) {
+                const HMODULE self = self_module();
+                const std::wstring folders[] = {module_folder(self), listed_module_folder(self), module_folder(nullptr)};
+                std::wstring exe, searched;
+                for (const std::wstring& folder : folders) {
+                    if (folder.empty()) continue;
+                    const std::wstring candidate = folder + L"reflex2warp_input.exe";
+                    if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                        exe = candidate;
+                        break;
+                    }
+                    if (searched.find(folder) == std::wstring::npos)
+                        searched += (searched.empty() ? L"" : L", ") + folder;
+                }
+                if (exe.empty()) {
+                    helper_err_ = "reflex2warp_input.exe is missing (put it next to reflex2warp.addon64)";
+                    if (gi_ok)
+                        logf(Log::info, "mouse helper not found; using in-process GameInput foreground only");
+                    else
+                        logf(Log::error, "%s; looked in %s", helper_err_, utf8(searched).c_str());
+                } else {
+                    std::wstring cmd = L"\"" + exe + L"\" " + std::to_wstring(GetCurrentProcessId());
+                    STARTUPINFOW si{};
+                    si.cb = sizeof(si);
+                    PROCESS_INFORMATION pi{};
+                    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                        const DWORD error = GetLastError();
+                        helper_err_ = "could not start reflex2warp_input.exe";
+                        logf(gi_ok ? Log::warning : Log::error, "CreateProcess(%s) failed: %lu", utf8(exe).c_str(), error);
+                    } else {
+                        CloseHandle(pi.hThread);
+                        process_ = pi.hProcess;
+                        helper_err_ = "starting";
+                        helper_started = true;
+                        logf(Log::info, "mouse helper started (pid %lu): %s", pi.dwProcessId, utf8(exe).c_str());
+                    }
+                }
+            }
+        }
+    }
+
+    if (shared_) sync_helper();
+    alive();
+    return gi_ok || helper_started;
+}
+
+void InputClient::stop() {
+    gi_stopping_.store(true, std::memory_order_release);
+    if (gi_ && gi_token_) {
+        gi_->StopCallback(gi_token_);
+        gi_->UnregisterCallback(gi_token_, 100000);
+        gi_token_ = 0;
+    }
+    if (gi_) {
+        gi_->Release();
+        gi_ = nullptr;
+    }
+    // Intentionally leave gi_mod_ loaded since stop() can run under DllMain(DLL_PROCESS_DETACH).
+    gi_mod_ = nullptr;
+
+    if (shared_) shared_->quit = 1;
+    if (process_) {
+        CloseHandle(process_);
+        process_ = nullptr;
+    }
+    if (shared_) {
+        UnmapViewOfFile(shared_);
+        shared_ = nullptr;
+    }
+    if (mapping_) {
+        CloseHandle(mapping_);
+        mapping_ = nullptr;
+    }
+    started_ = false;
+    helper_err_ = "stopped";
+    std::snprintf(status_buf_, sizeof(status_buf_), "%s", "stopped");
+}
+
+void InputClient::set_prefer_foreground(bool prefer) {
+    prefer_fg_.store(prefer, std::memory_order_relaxed);
+    if (started_) sync_helper();
+}
+
+void InputClient::maybe_sync_helper() const {
+    if (!shared_) return;
+    const bool using_gi = active_src_.load(std::memory_order_relaxed) == static_cast<int>(InputSource::GameInput);
+    const bool pref_fg = prefer_fg_.load(std::memory_order_relaxed);
+    if (!using_gi || !pref_fg) {
+        sync_helper();
+        return;
+    }
+    const int64_t now = qpc_now();
+    const int64_t prev = last_helper_sync_qpc_.load(std::memory_order_relaxed);
+    if (now - prev >= qpc_freq() / 50) sync_helper();
+}
+
+void InputClient::sync_helper() const {
+    if (!shared_) return;
+    const int64_t hx = shared_->acc_x;
+    const int64_t hy = shared_->acc_y;
+    const int64_t hq = shared_->last_qpc;
+    const int64_t now = qpc_now();
+    const int64_t freq = qpc_freq();
+    const bool pref = prefer_fg_.load(std::memory_order_relaxed);
+    const bool fg = process_in_foreground();
+    last_helper_sync_qpc_.store(now, std::memory_order_relaxed);
+
+    AcquireSRWLockExclusive(&lock_);
+    const InputSource prev_src = dual_.active;
+    const bool advanced = dual_.on_helper_snapshot(hx, hy, hq, now, freq, pref, fg);
+    if (advanced || dual_.active != prev_src) publish_locked();
+    ReleaseSRWLockExclusive(&lock_);
+}
+
+void InputClient::read(int64_t& x, int64_t& y) const {
+    maybe_sync_helper();
+    for (;;) {
+        const uint64_t s0 = snap_seq_.load(std::memory_order_acquire);
+        if (s0 & 1ULL) continue;
+        const int64_t rx = snap_x_.load(std::memory_order_relaxed);
+        const int64_t ry = snap_y_.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (snap_seq_.load(std::memory_order_relaxed) == s0) {
+            x = rx;
+            y = ry;
+            return;
+        }
+    }
+}
+
+int64_t InputClient::events() const {
+    maybe_sync_helper();
+    return snap_events_.load(std::memory_order_acquire);
+}
+
+int64_t InputClient::last_event_qpc() const {
+    maybe_sync_helper();
+    return snap_qpc_.load(std::memory_order_acquire);
+}
+
+double InputClient::measured_hz() const {
+    AcquireSRWLockShared(&lock_);
+    const double hz = dual_.active_hz(qpc_freq());
+    ReleaseSRWLockShared(&lock_);
+    return hz;
+}
+
+bool InputClient::alive() {
+    if (shared_) sync_helper();
+
+    bool helper_ok = false;
+    if (shared_) {
+        const int64_t beat = shared_->heartbeat, now = qpc_now();
+        if (beat != last_beat_) {
+            last_beat_ = beat;
+            last_beat_qpc_ = now;
+        }
+        helper_ok = beat > 0 && qpc_ms(now - last_beat_qpc_) < 1000.0;
+        if (helper_ok) helper_err_ = "running";
+        else if (process_ && WaitForSingleObject(process_, 0) == WAIT_OBJECT_0)
+            helper_err_ = "the helper exited (blocked by security software?)";
+        else if (process_)
+            helper_err_ = "waiting for the helper";
+    }
+
+    const bool gi_ok = gi_ != nullptr && gi_token_ != 0;
+    const bool pref = prefer_fg_.load(std::memory_order_relaxed);
+    const InputSource src = static_cast<InputSource>(active_src_.load(std::memory_order_relaxed));
+    const double hz = measured_hz();
+
+    if (src == InputSource::GameInput && gi_ok) {
+        if (hz >= 10.0)
+            std::snprintf(status_buf_, sizeof(status_buf_), "GameInput foreground (~%.0f Hz)", hz);
+        else
+            std::snprintf(status_buf_, sizeof(status_buf_), "GameInput foreground (active)");
+    } else if (helper_ok) {
+        if (hz >= 10.0) {
+            if (gi_ok && !pref)
+                std::snprintf(status_buf_, sizeof(status_buf_), "helper (foreground off, ~%.0f Hz)", hz);
+            else if (gi_ok)
+                std::snprintf(status_buf_, sizeof(status_buf_), "helper fallback (~%.0f Hz)", hz);
+            else
+                std::snprintf(status_buf_, sizeof(status_buf_), "helper (~%.0f Hz)", hz);
+        } else {
+            std::snprintf(status_buf_, sizeof(status_buf_), "%s", gi_ok && !pref ? "helper (foreground off)" : "helper running");
+        }
+    } else {
+        std::snprintf(status_buf_, sizeof(status_buf_), "%s", helper_err_);
+    }
+
+    return gi_ok || helper_ok;
+}
+
+}  // namespace r2w
+''', encoding="utf-8")
+
+edit("main.cpp",
+     '    if (!g_input.start()) logf(Log::warning, "mouse helper: %s", g_input.status());',
+     '    g_input.set_prefer_foreground(g_settings.fg_foreground_mouse);\n    if (!g_input.start()) logf(Log::warning, "mouse input: %s", g_input.status());')
+edit("main.cpp",
+     '        yes_no("Mouse helper:", g_input.alive(), g_input.status(), g_input.status());',
+     '        const bool input_ok = g_input.alive();\n        yes_no("Mouse input:", input_ok, g_input.status(), g_input.status());')
+
 
