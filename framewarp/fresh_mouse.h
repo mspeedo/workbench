@@ -7,6 +7,8 @@ namespace r2w {
 struct FreshMouse {
     int64_t marker = 0, x = 0, y = 0;
     float to_marker_yaw = 0, to_marker_pitch = 0;
+    float group_yaw = 0, group_pitch = 0;
+    bool has_group_delta = false;
 };
 inline bool fresh_marker_valid(int64_t marker, int64_t camera, int64_t now, int64_t hz) {
     return marker > 0 && marker == camera && now >= marker && now-marker <= hz/10;
@@ -19,6 +21,21 @@ inline bool fresh_rotation(const FreshMouse& ref, int64_t now, int64_t hz,
     if (!fresh_marker_valid(ref.marker,ref.marker,now,hz)) return false;
     const float dx = float(double(x)-double(ref.x))*sx;
     const float dy = float(double(y)-double(ref.y))*sy;
+    const float a = ref.to_marker_yaw+dx, b = ref.to_marker_pitch+dy;
+    if (!std::isfinite(a) || !std::isfinite(b)) return false;
+    yaw = a;
+    pitch = b;
+    return true;
+}
+
+// Same as fresh_rotation, accepting sub-count floating-point mouse samples
+// interpolated at a virtual aim timestamp to avoid integer-count quantization.
+inline bool fresh_rotation_f(const FreshMouse& ref, int64_t now, int64_t hz,
+                             double x, double y, float sx, float sy,
+                             float& yaw, float& pitch) {
+    if (!fresh_marker_valid(ref.marker,ref.marker,now,hz)) return false;
+    const float dx = float((x-double(ref.x))*double(sx));
+    const float dy = float((y-double(ref.y))*double(sy));
     const float a = ref.to_marker_yaw+dx, b = ref.to_marker_pitch+dy;
     if (!std::isfinite(a) || !std::isfinite(b)) return false;
     yaw = a;
@@ -68,6 +85,14 @@ struct PanSample {
     MouseAnchor anchor_x, anchor_y;
     float prior_x=0, prior_y=0;
     bool trajectory=false;
+    // Causal virtual aim clock and continuous marker-bias state.
+    int64_t aim_time=0;
+    double period_ema=0.0;
+    double group_min_slack=0.0;
+    double slack_pull=0.0;
+    int64_t marker_x=0, marker_y=0;
+    float bias_x=0.f, bias_y=0.f;
+    bool clock_valid=false;
 };
 
 inline float pan_advance(const PanSample& before,const PanSample& sample,int64_t period) {
@@ -290,5 +315,116 @@ inline void stabilize_fresh(const FreshHistory& prev, uint64_t frame, unsigned s
     yaw+=mix*dx;
     pitch+=mix*dy;
 }
+
+// Smooth C1 soft-knee compression: linear and exact up to knee*limit,
+// smoothly approaching limit asymptotically without hard-wall velocity clipping.
+inline float soft_clamp(float v, float limit, float knee = 0.80f) {
+    if (!(limit > 0.f) || !std::isfinite(v)) return 0.f;
+    const float k = knee * limit;
+    const float a = std::fabs(v);
+    if (a <= k) return v;
+    const float span = limit - k;
+    const float excess = a - k;
+    const float mag = k + span * (excess / (excess + span));
+    return v < 0.f ? -mag : mag;
 }
+
+// Radial C1 elliptical soft-knee limit in 2D: preserves exact turn direction
+// on curved and diagonal pans without box-corner kinks or hard saturation walls.
+inline void soft_limit_2d(float& yaw, float& pitch, float yaw_limit, float pitch_limit, float knee = 0.80f) {
+    if (!(yaw_limit > 0.f && pitch_limit > 0.f) || !std::isfinite(yaw) || !std::isfinite(pitch)) {
+        yaw = pitch = 0.f;
+        return;
+    }
+    const float nx = yaw / yaw_limit, ny = pitch / pitch_limit;
+    const float r = std::hypot(nx, ny);
+    if (r <= knee || !(r > 0.f)) return;
+    const float span = 1.f - knee;
+    const float excess = r - knee;
+    const float r_out = knee + span * (excess / (excess + span));
+    const float s = r_out / r;
+    yaw *= s;
+    pitch *= s;
+}
+
+// Advance a causal virtual aim timestamp at the smoothed display picture cadence.
+// Unifies burst-submitted, semi-burst, and evenly-paced (HFM) MFG without mode
+// switches or IIR motion lag: the last picture of a group stays at live input
+// while earlier burst pictures sample exact historical mouse at their display phase.
+inline bool aim_clock_step(PanSample& cur, const PanSample& prev, bool continuous,
+                           int64_t now, int64_t period, int64_t hz,
+                           unsigned place, unsigned size) {
+    if (size < 2 || size > 6 || place >= size || period <= 0 || hz <= 0 || now <= 0) return false;
+    const double raw_p = double(period);
+    if (!continuous || !prev.clock_valid || prev.period_ema <= 0.0) {
+        cur.period_ema = raw_p;
+        const int64_t lead_back = std::llround(double(size - 1 - place) * raw_p);
+        cur.aim_time = now - lead_back;
+        cur.group_min_slack = double(now - cur.aim_time);
+        cur.slack_pull = 0.0;
+        cur.clock_valid = true;
+        return true;
+    }
+    const bool first = (place == 0);
+    if (first) {
+        const double rel = std::fabs(raw_p - prev.period_ema) / prev.period_ema;
+        const double alpha = rel > 0.25 ? 0.50 : 0.15;
+        cur.period_ema = prev.period_ema + alpha * (raw_p - prev.period_ema);
+        const double cushion = std::min(0.20 * cur.period_ema, double(hz) * 0.0008);
+        if (prev.group_min_slack > cushion) {
+            cur.slack_pull = std::min(0.05 * cur.period_ema,
+                0.25 * (prev.group_min_slack - cushion) / double(size));
+        } else {
+            cur.slack_pull = 0.0;
+        }
+    } else {
+        cur.period_ema = prev.period_ema;
+        cur.slack_pull = prev.slack_pull;
+    }
+    int64_t candidate = prev.aim_time + std::llround(cur.period_ema + cur.slack_pull);
+    const int64_t max_lag = std::max<int64_t>(std::llround(double(size) * cur.period_ema), hz * 40 / 1000);
+    if (candidate < now - max_lag) candidate = now - max_lag;
+    if (candidate > now) candidate = now;
+    const double slack = double(now - candidate);
+    cur.group_min_slack = first ? slack : std::min(prev.group_min_slack, slack);
+    cur.aim_time = candidate;
+    cur.clock_valid = true;
+    return true;
+}
+
+// Reconcile marker-to-camera discrepancies across every real game frame boundary
+// at all turning speeds. Soft-clamps without hard resets and bleeds gently toward 0.
+inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool continuous,
+                                  bool first, int64_t marker_x, int64_t marker_y,
+                                  float group_yaw, float group_pitch, bool has_group_delta,
+                                  float sx, float sy, unsigned size) {
+    cur.marker_x = marker_x;
+    cur.marker_y = marker_y;
+    if (!continuous || !prev.clock_valid || size < 2 || size > 6 ||
+        !std::isfinite(sx) || !std::isfinite(sy)) {
+        cur.bias_x = 0.f;
+        cur.bias_y = 0.f;
+        return;
+    }
+    float bx = prev.bias_x, by = prev.bias_y;
+    if (first && has_group_delta && prev.marker > 0 && prev.marker < cur.marker) {
+        const auto update_axis = [](float bias, float cam_d, int64_t dcounts, float scale) {
+            const float count = std::fabs(scale);
+            if (!(count > 0.f) || !std::isfinite(cam_d)) return bias * 0.5f;
+            const float mouse_d = float(double(dcounts) * double(scale));
+            const float eps = cam_d - mouse_d;
+            const float max_err = std::max(0.012f, 0.35f * std::fabs(cam_d) + 4.f * count);
+            if (!std::isfinite(eps) || std::fabs(eps) > max_err) return bias * 0.5f;
+            const float cap = std::min(0.015f, std::max(0.004f, 6.f * count));
+            return soft_clamp(bias - eps, cap, 0.75f);
+        };
+        bx = update_axis(bx, group_yaw, marker_x - prev.marker_x, sx);
+        by = update_axis(by, group_pitch, marker_y - prev.marker_y, sy);
+    }
+    const float decay = (size == 4) ? 0.94f : std::pow(0.94f, 4.f / float(size));
+    cur.bias_x = bx * decay;
+    cur.bias_y = by * decay;
+}
+}
+
 

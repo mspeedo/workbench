@@ -195,4 +195,94 @@ int main() {
         assert(pace_trajectory(x,y,history,tick,0,sample,size));
         assert(std::fabs(x-tick)<1.e-8f);
     }
+
+    // Sub-count fresh_rotation_f and C1 soft limits.
+    {
+        FreshMouse ref{1000, 500, 200, .006f, 0.f};
+        float yaw=0, pitch=0;
+        assert(fresh_rotation_f(ref, 1010, 1000, 502.5, 199.25, .001f, -.001f, yaw, pitch));
+        assert(std::fabs(yaw - .0085f) < 1e-6f && std::fabs(pitch - .00075f) < 1e-6f);
+
+        // Linear region is exact; above knee is strictly monotonic, C1, and < limit.
+        assert(soft_clamp(.01f, .025f, .80f) == .01f);
+        assert(soft_clamp(-.02f, .025f, .80f) == -.02f);
+        const float s1 = soft_clamp(.025f, .025f, .80f);
+        const float s2 = soft_clamp(.050f, .025f, .80f);
+        assert(s1 > .020f && s1 < s2 && s2 < .025f);
+        assert(std::fabs(soft_clamp(-.050f, .025f, .80f) + s2) < 1e-7f);
+
+        // Radial 2D soft limit preserves exact direction on diagonals.
+        float dy = .04f, dp = .03f;
+        soft_limit_2d(dy, dp, .03f, .02f, .80f);
+        assert(std::hypot(dy/.03f, dp/.02f) < 1.f);
+        assert(std::fabs((dy/dp) - (.04f/.03f)) < 1e-6f);
+    }
+
+    // Causal virtual aim clock + continuous marker bias across burst, semi-burst, and HFM.
+    for (unsigned size : {2u, 3u, 4u, 6u}) {
+        constexpr int64_t hz = 10000000;
+        const int64_t frame_ticks = hz / 60;
+        const int64_t period = frame_ticks / size;
+        for (double burst_frac : {0.05, 0.35, 0.50, 1.0}) {
+            const int64_t burst_dt = std::llround(double(period) * burst_frac);
+            PanSample prev{};
+            int64_t prev_aim = 0;
+            bool have_prev = false;
+            for (int g = 0; g < 30; ++g) {
+                const int64_t t_marker = int64_t(g + 1) * frame_ticks;
+                for (unsigned place = 0; place < size; ++place) {
+                    const int64_t now = t_marker + hz * 20 / 1000 + int64_t(place) * burst_dt;
+                    PanSample cur{};
+                    cur.time = now;
+                    cur.marker = t_marker;
+                    cur.place = place;
+                    assert(aim_clock_step(cur, prev, have_prev, now, period, hz, place, size));
+                    assert(cur.clock_valid && cur.aim_time <= now);
+                    if (g >= 1) {
+                        const double step_ratio = double(cur.aim_time - prev_aim) / double(period);
+                        assert(step_ratio > 0.94 && step_ratio < 1.06);
+                    }
+                    if (g >= 24 && place + 1 == size) {
+                        // Final slot converges to within the ~0.8 ms jitter cushion of live input.
+                        assert(now - cur.aim_time <= hz / 1000 + period / 20);
+                    }
+                    prev_aim = cur.aim_time;
+                    prev = cur;
+                    have_prev = true;
+                }
+            }
+        }
+    }
+
+    // Continuous marker bias absorbs high-speed marker error without hard snaps and decays cleanly.
+    {
+        constexpr float sx = .0007f;
+        PanSample prev{};
+        prev.clock_valid = true;
+        prev.marker = 1000;
+        prev.marker_x = 1000;
+        // High-speed turn: 80 counts/frame (~3.2 deg), with 2-count marker discrepancy.
+        PanSample cur{};
+        cur.clock_valid = true;
+        cur.marker = 2000;
+        reconcile_marker_bias(cur, prev, true, true, 1082, 0, 80.f * sx, 0.f, true, sx, -sx, 4);
+        // eps = 80*sx - 82*sx = -2*sx -> bias becomes +2*sx * 0.94 (not disabled at high speed!)
+        assert(cur.bias_x > 1.8f * sx && cur.bias_x < 2.0f * sx);
+        // Repeated small errors soft-clamp rather than snapping to zero.
+        for (int i = 0; i < 20; ++i) {
+            PanSample nxt{};
+            nxt.clock_valid = true;
+            nxt.marker = cur.marker + 1000;
+            reconcile_marker_bias(nxt, cur, true, true, cur.marker_x + 84, 0, 80.f * sx, 0.f, true, sx, -sx, 4);
+            assert(nxt.bias_x > 0.f && nxt.bias_x <= 0.015f);
+            cur = nxt;
+        }
+        // Camera cut decays bias gracefully rather than amplifying.
+        PanSample cut{};
+        cut.clock_valid = true;
+        cut.marker = cur.marker + 1000;
+        reconcile_marker_bias(cut, cur, true, true, cur.marker_x, 0, 0.3f, 0.f, true, sx, -sx, 4);
+        assert(std::fabs(cut.bias_x) < 0.6f * std::fabs(cur.bias_x));
+    }
 }
+

@@ -1,7 +1,7 @@
 name: Universal FrameWarp
 on:
   push:
-    branches: [feat/universal-framewarp-mfg]
+    branches: [feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth]
     paths: ['framewarp/**', '.github/workflows/framewarp.yml']
   workflow_dispatch:
 permissions:

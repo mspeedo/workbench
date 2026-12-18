@@ -564,3 +564,296 @@ warp("                            if (end_view.valid && pace_turn_2d(end_view.ya
                                 pace_trajectory(end_view.yaw,end_view.pitch,target.previous,sy,sp,v.pan,target.fresh_size);
                             if (trajectory || (end_view.valid && pace_turn_2d(end_view.yaw,end_view.pitch,""")
 warp("                                v.pan.share,target.fresh_size)) {","                                v.pan.share,target.fresh_size))) {")
+
+# ------------------------------------------------------------------------------
+# Smoothness & low-latency MFG upgrades:
+#   1. Raise kSlots from 4 to 8 so 4x-6x MFG bursts do not stall on GPU fences.
+#   2. Sub-count floating-point mouse history (mouse_at_f) + 0.5 ms polling.
+#   3. Causal Virtual Aim Clock + speed-independent marker bias + C1 radial soft knee.
+#   4. HUD-compatible, anti-ringed 5-tap Catmull-Rom FGSubpixel filtering.
+# ------------------------------------------------------------------------------
+warp("constexpr int kSlots = 4;                 // game-queue frames the add-on can have in flight",
+     "constexpr int kSlots = 8;                 // game-queue frames the add-on can have in flight")
+
+edit("camera.h", "bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);",
+     """bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);
+bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled = nullptr);""")
+
+edit("camera.cpp", """    y = a.y + std::llround(double(b.y - a.y) * t);
+    return true;
+}""", """    y = a.y + std::llround(double(b.y - a.y) * t);
+    return true;
+}
+
+bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
+    std::lock_guard<std::mutex> lock(g_mouse_mutex);
+    if (sampled) *sampled = false;
+    if (!g_mouse_n) return false;
+    const int oldest = (g_mouse_next + kMouse - g_mouse_n) % kMouse;
+    const MouseSample& last = g_mouse[(g_mouse_next + kMouse - 1) % kMouse];
+    const MouseSample& first = g_mouse[oldest];
+    if (sampled) *sampled = qpc >= first.qpc && qpc <= last.qpc;
+    if (qpc >= last.qpc) {
+        x = double(last.x);
+        y = double(last.y);
+        return true;
+    }
+    if (qpc < first.qpc) {
+        x = double(first.x);
+        y = double(first.y);
+        return false;
+    }
+    int lo = 0, hi = g_mouse_n - 1;
+    while (hi - lo > 1) {
+        const int mid = (lo + hi) / 2;
+        if (g_mouse[(oldest + mid) % kMouse].qpc <= qpc)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    const MouseSample& a = g_mouse[(oldest + lo) % kMouse];
+    const MouseSample& b = g_mouse[(oldest + hi) % kMouse];
+    const double t = b.qpc > a.qpc ? double(qpc - a.qpc) / double(b.qpc - a.qpc) : 0.0;
+    x = double(a.x) + double(b.x - a.x) * t;
+    y = double(a.y) + double(b.y - a.y) * t;
+    return true;
+}""")
+
+edit("settings.h", "    bool fg_trajectory = true;", "    bool fg_trajectory = true;\n    bool fg_aim_clock = true;")
+edit("settings.cpp", '    f("FGTrajectory", s.fg_trajectory);', '    f("FGTrajectory", s.fg_trajectory);\n    f("FGAimClock", s.fg_aim_clock);')
+edit("main.cpp", "                s.fg_trajectory = true;", "                s.fg_trajectory = true;\n                s.fg_aim_clock = true;")
+edit("main.cpp",
+     'ImGui::SetTooltip("Filter fractional turns from the original picture. May soften fine details. Skips extra first-person translation warp. Falls back for separated HUD.");',
+     'ImGui::SetTooltip("Anti-ringed Catmull-Rom subpixel filter for first-person turns, including with separated HUD. Eliminates pixel-grid crawl and bilinear sharpness pulsing.");')
+edit("main.cpp",
+     'ImGui::SetTooltip("Carry camera velocity across generated and real pictures. May soften the first movement or reversal. Disable for the previous joint pacing.");',
+     '''ImGui::SetTooltip("Carry camera velocity across generated and real pictures. May soften the first movement or reversal. Disable for the previous joint pacing.");
+                                changed(ImGui::Checkbox("Causal virtual aim clock", &s.fg_aim_clock));
+                                if (ImGui::IsItemHovered())
+                                    ImGui::SetTooltip("Sample sub-count mouse history at uniform display cadence across bursts and Hardware Flip Metering, with continuous marker-bias reconciliation and soft-knee rotation limits.");''')
+
+warp("bool latch_once() {", "std::atomic<bool> g_fresh_poll{false};\n\nbool latch_once() {")
+warp("        due.QuadPart = busy ? -5000 : -10000;  // 0.5 ms while a frame waits for the GPU, else 1 ms",
+     "        due.QuadPart = (busy || g_fresh_poll.load(std::memory_order_relaxed)) ? -5000 : -10000;  // 0.5 ms while active or Fresh FG")
+warp("    g_hist_qpc[frame % 32] = qpc_now();",
+     """    g_hist_qpc[frame % 32] = qpc_now();
+    camera::record_mouse(g_hist_qpc[frame % 32], mx, my);
+    g_fresh_poll.store(g_fg.on && g_settings.fg_fresh_mouse, std::memory_order_relaxed);""")
+
+warp("    bool trajectory = false;", "    bool trajectory = false;\n    bool aim_clock = false;")
+warp("                ref.to_marker_pitch = motion.pitch;", """                ref.to_marker_pitch = motion.pitch;
+                camera::Motion group_motion;
+                if (g_fg.cadence.place == 0 && g_fg.prev_ok && g_fg.prev.base.ok &&
+                    g_fg.prev.base.t < end.t &&
+                    camera::motion_at(end.t, g_fg.prev.base, false, group_motion, options) &&
+                    group_motion.sampled && group_motion.known == end.t) {
+                    ref.group_yaw = group_motion.yaw;
+                    ref.group_pitch = group_motion.pitch;
+                    ref.has_group_delta = true;
+                }""")
+warp("                target.trajectory = g_settings.fg_trajectory;",
+     "                target.trajectory = g_settings.fg_trajectory;\n                target.aim_clock = g_settings.fg_aim_clock;")
+
+warp("""                v.pan.anchor_x.raw=yaw;
+                v.pan.anchor_y.raw=pitch;
+                if (target.steady_pan && target.interval>0 && target.previous.stamp &&""",
+     """                v.pan.anchor_x.raw=yaw;
+                v.pan.anchor_y.raw=pitch;
+                bool clock_used=false;
+                if (target.aim_clock && target.steady_pan && target.fine_aim && target.pan_pacing && target.interval>0) {
+                    const auto& prev=target.previous.pan;
+                    const bool same_stream=target.previous.stamp &&
+                        target.previous.frame+1==target.fresh_frame &&
+                        target.previous.size==target.fresh_size &&
+                        now>=target.previous.stamp && now-target.previous.stamp<=qpc_freq()/20 &&
+                        std::fabs(c.vfov-target.previous.fov)<.02f;
+                    const bool first=same_stream && target.fresh_place==0 &&
+                        prev.place+1==target.fresh_size && prev.marker<target.fresh.marker;
+                    const bool next=same_stream && target.fresh_place==prev.place+1 &&
+                        prev.marker==target.fresh.marker;
+                    const bool cont=first || next;
+                    if (aim_clock_step(v.pan,prev,cont,now,target.interval,qpc_freq(),target.fresh_place,target.fresh_size)) {
+                        if (cont) {
+                            v.pan.step_x=first?v.pan.remaining_yaw/(target.fresh_size-1):
+                                prev.remaining_yaw-v.pan.remaining_yaw;
+                            v.pan.step_y=first?v.pan.remaining_pitch/(target.fresh_size-1):
+                                prev.remaining_pitch-v.pan.remaining_pitch;
+                        } else if (target.fresh_place==0 && target.fresh_size>=2) {
+                            v.pan.step_x=v.pan.remaining_yaw/(target.fresh_size-1);
+                            v.pan.step_y=v.pan.remaining_pitch/(target.fresh_size-1);
+                        }
+                        reconcile_marker_bias(v.pan,prev,cont,first,target.fresh.x,target.fresh.y,
+                            target.fresh.group_yaw,target.fresh.group_pitch,target.fresh.has_group_delta,
+                            c.yaw_per_count,c.pitch_per_count,target.fresh_size);
+                        double mx=double(x), my=double(y);
+                        bool covered=false;
+                        if (v.pan.aim_time<now) {
+                            if (!camera::mouse_at_f(v.pan.aim_time,mx,my,&covered) || !covered) {
+                                mx=double(x); my=double(y);
+                            }
+                        }
+                        float ay=yaw, ap=pitch;
+                        if (fresh_rotation_f(target.fresh,now,qpc_freq(),mx,my,c.yaw_per_count,c.pitch_per_count,ay,ap)) {
+                            v.pan.anchor_x.raw=ay;
+                            v.pan.anchor_y.raw=ap;
+                            v.pan.anchor_x.offset=v.pan.bias_x;
+                            v.pan.anchor_y.offset=v.pan.bias_y;
+                            yaw=ay+v.pan.bias_x;
+                            pitch=ap+v.pan.bias_y;
+                            clock_used=true;
+                        } else {
+                            v.pan.clock_valid=false;
+                        }
+                    }
+                }
+                if (!clock_used && target.steady_pan && target.interval>0 && target.previous.stamp &&""")
+
+warp("        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target.reach), fg, phase);",
+     """        if (v.fresh && v.pan.clock_valid) {
+            if (!std::isfinite(v.yaw) || !std::isfinite(v.pitch) || !finite_matrix(v.eye)) return {};
+            if (c.missing_subject_depth || phase <= 0) return View{0, 0, {}, v.valid, v.sampled};
+            const float tan_y = std::tan(c.vfov * 0.5f), tan_x = tan_y * c.aspect;
+            const float budget = (target.rotation_only && g_settings.edge_blur > 0.01f) ? 0.045f : 0.025f;
+            const auto edge_lim = [&](float tangent) {
+                const float edge = budget * 2.0f * tangent / (1.0f + tangent * tangent);
+                return std::min(c.max_angle, edge) * phase;
+            };
+            const float yaw_lim = edge_lim(tan_x), pitch_lim = edge_lim(tan_y);
+            if (!(yaw_lim > 0 && pitch_lim > 0)) return {};
+            if (!target.rotation_only) add_orbit(c, v.yaw, v.pitch, 0, 0, v.eye);
+            soft_limit_2d(v.yaw, v.pitch, yaw_lim, pitch_lim, 0.80f);
+            if (!target.rotation_only) {
+                const float dist = std::max(c.orbit, 10.0f * c.near_o);
+                const float max_shift = 0.03f * dist * std::min(tan_x, tan_y) * phase;
+                const float len = std::sqrt(v.eye[0] * v.eye[0] + v.eye[1] * v.eye[1] + v.eye[2] * v.eye[2]);
+                if (len > max_shift && len > 0.f) {
+                    const float s = max_shift / len;
+                    for (float& d : v.eye) d *= s;
+                }
+                add_orbit(c, 0, 0, v.yaw, v.pitch, v.eye);
+            }
+            return v;
+        }
+        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target.reach), fg, phase);""")
+
+warp("        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);",
+     """        const int64_t submit_now = qpc_now();
+        camera::record_mouse(submit_now, x, y);
+        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(submit_now, cam, target, x, y);""")
+
+warp("            trace->adjust_x=a.anchor_x.offset;trace->adjust_y=a.anchor_y.offset;",
+     "            trace->adjust_x=a.anchor_x.offset;trace->adjust_y=a.anchor_y.offset;\n            trace->aim_time=a.aim_time;")
+
+warp("        ? FreshHistory{frame,qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov,submitted.pan}",
+     "        ? FreshHistory{frame,submitted.pan.time?submitted.pan.time:qpc_now(),target.fresh_size,submitted.yaw,submitted.pitch,cam.vfov,submitted.pan}")
+
+# HUD-compatible anti-ringed 5-tap Catmull-Rom FGSubpixel.
+warp("""    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
+        !p.hud_used && !cam.direct && cam.orbit==0 && g_settings.debug_view==0;""",
+     """    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
+        !cam.direct && cam.orbit==0 && g_settings.debug_view==0;""")
+warp("    write_srv(p.base+kBlitSrv+4,filter_candidate?f.bb_copy.Get():nullptr,typed_format(f.format));",
+     "    write_srv(p.base+kBlitSrv+4,filter_candidate?in.hudless:nullptr,filter_candidate?typed_format(in.hudless->GetDesc().Format):typed_format(f.format));")
+warp("        if (filter_candidate) barrier(L,f.bb_copy.Get(),kNpsr,kAllSrv);",
+     "        if (filter_candidate) barrier(L,in.hudless,kNpsr,kAllSrv);")
+warp("        if (filter_candidate) barrier(L,f.bb_copy.Get(),kAllSrv,kNpsr);",
+     "        if (filter_candidate) barrier(L,in.hudless,kAllSrv,kNpsr);")
+
+edit("shaders.h",
+     '#define RS "RootConstants(num32BitConstants=8, b0), CBV(b1, flags = DATA_VOLATILE), DescriptorTable(SRV(t0, numDescriptors=5), visibility=SHADER_VISIBILITY_PIXEL)"',
+     '#define RS "RootConstants(num32BitConstants=8, b0), CBV(b1, flags = DATA_VOLATILE), DescriptorTable(SRV(t0, numDescriptors=5), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter = FILTER_MIN_MAG_MIP_LINEAR, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP, visibility = SHADER_VISIBILITY_PIXEL)"')
+edit("shaders.h",
+     "Texture2D<float4> prior_or_scene : register(t4);",
+     "Texture2D<float4> prior_or_scene : register(t4);\nSamplerState linear_clamp : register(s0);")
+edit("shaders.h", """    // Reuse the exact submitted target-to-rendered matrix. Filter from
+    // the source once, never resample the already warped output.
+    [branch] if (convert == 3 && filter_rotation > 0.5)
+    {
+        float2 clip_xy = i.pos.xy / size * float2(2,-2) + float2(-1,1);
+        float4 src = mul(float4(clip_xy,0.99999,1),to_drawn);
+        float2 xy = (src.xy / max(src.w,1e-6) * float2(0.5,-0.5) + 0.5) * size - 0.5;
+        [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && mask.Load(p)<0.001)
+        {
+            int3 a0=int3(floor(xy),0), a1=a0+int3(1,0,0);
+            int3 b0=a0+int3(0,1,0), b1=b0+int3(1,0,0);
+            float protected_area=max(max(mask.Load(a0),mask.Load(a1)),max(mask.Load(b0),mask.Load(b1)));
+            [branch] if (protected_area<0.001)
+            {
+                float2 t=frac(xy);
+                float3 lo=lerp(prior_or_scene.Load(a0).rgb,prior_or_scene.Load(a1).rgb,t.x);
+                float3 hi=lerp(prior_or_scene.Load(b0).rgb,prior_or_scene.Load(b1).rgb,t.x);
+                c.rgb=lerp(lo,hi,t.y);
+            }
+        }
+    }""", """    // Reuse the exact submitted target-to-rendered matrix. Filter from
+    // the source once with anti-ringed 5-tap Catmull-Rom, preserving separated HUD.
+    [branch] if (convert == 3 && filter_rotation > 0.5)
+    {
+        float4 hud = ui.Load(p);
+        [branch] if (hud.a >= 0.999)
+        {
+            c.rgb = hud.rgb;
+        }
+        else
+        {
+            float2 clip_xy = i.pos.xy / size * float2(2,-2) + float2(-1,1);
+            float4 src = mul(float4(clip_xy,0.99999,1),to_drawn);
+            float2 xy = (src.xy / max(src.w,1e-6) * float2(0.5,-0.5) + 0.5) * size - 0.5;
+            [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && mask.Load(p)<0.001)
+            {
+                int3 a0=int3(floor(xy),0), a1=a0+int3(1,0,0);
+                int3 b0=a0+int3(0,1,0), b1=b0+int3(1,0,0);
+                float protected_area=max(max(mask.Load(a0),mask.Load(a1)),max(mask.Load(b0),mask.Load(b1)));
+                [branch] if (protected_area<0.001)
+                {
+                    float2 f=frac(xy);
+                    float3 c00=prior_or_scene.Load(a0).rgb;
+                    float3 c10=prior_or_scene.Load(a1).rgb;
+                    float3 c01=prior_or_scene.Load(b0).rgb;
+                    float3 c11=prior_or_scene.Load(b1).rgb;
+                    bool use_cr = all(xy>=1.0) && all(xy<size-2.0);
+                    if (use_cr)
+                    {
+                        float outer = max(
+                            max(max(mask.Load(a0+int3(-1,0,0)),mask.Load(a0+int3(2,0,0))),
+                                max(mask.Load(a0+int3(-1,1,0)),mask.Load(a0+int3(2,1,0)))),
+                            max(max(mask.Load(a0+int3(0,-1,0)),mask.Load(a0+int3(1,-1,0))),
+                                max(mask.Load(a0+int3(0,2,0)),mask.Load(a0+int3(1,2,0)))));
+                        use_cr = outer < 0.001;
+                    }
+                    float3 sampled;
+                    [branch] if (use_cr)
+                    {
+                        float2 f2=f*f;
+                        float2 w0=f*(-0.5+f*(1.0-0.5*f));
+                        float2 w1=1.0+f2*(-2.5+1.5*f);
+                        float2 w2=f*(0.5+f*(2.0-1.5*f));
+                        float2 w3=f2*(-0.5+0.5*f);
+                        float2 w12=w1+w2;
+                        float2 inv_size=1.0/size;
+                        float2 base_pos=floor(xy)+0.5;
+                        float2 tc0=(base_pos-1.0)*inv_size;
+                        float2 tc3=(base_pos+2.0)*inv_size;
+                        float2 tc12=(base_pos+w2/w12)*inv_size;
+                        float wt=w12.x*w0.y, wl=w0.x*w12.y, wc=w12.x*w12.y, wr=w3.x*w12.y, wb=w12.x*w3.y;
+                        float3 sum=
+                            prior_or_scene.SampleLevel(linear_clamp,float2(tc12.x,tc0.y),0).rgb*wt +
+                            prior_or_scene.SampleLevel(linear_clamp,float2(tc0.x,tc12.y),0).rgb*wl +
+                            prior_or_scene.SampleLevel(linear_clamp,tc12,0).rgb*wc +
+                            prior_or_scene.SampleLevel(linear_clamp,float2(tc3.x,tc12.y),0).rgb*wr +
+                            prior_or_scene.SampleLevel(linear_clamp,float2(tc12.x,tc3.y),0).rgb*wb;
+                        sampled = sum / (wt+wl+wc+wr+wb);
+                        float3 lo_b=min(min(c00,c10),min(c01,c11));
+                        float3 hi_b=max(max(c00,c10),max(c01,c11));
+                        sampled = clamp(sampled,lo_b,hi_b);
+                    }
+                    else
+                    {
+                        sampled = lerp(lerp(c00,c10,f.x),lerp(c01,c11,f.x),f.y);
+                    }
+                    c.rgb = hud.rgb + sampled * (1.0 - hud.a);
+                }
+            }
+        }
+    }""")
+
