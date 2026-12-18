@@ -66,6 +66,8 @@ struct PanSample {
     unsigned runs_x=0, runs_y=0;
     float share=0;
     MouseAnchor anchor_x, anchor_y;
+    float prior_x=0, prior_y=0;
+    bool trajectory=false;
 };
 
 inline float pan_advance(const PanSample& before,const PanSample& sample,int64_t period) {
@@ -246,6 +248,29 @@ struct FreshHistory {
     float yaw = 0, pitch = 0, fov = 0;
     PanSample pan;
 };
+// Follow the bounded lead while carrying velocity in final camera space.
+// For constant camera speed and target, both error poles are at decay.
+// This avoids ringing without queuing an extra picture.
+inline bool pace_trajectory(float& yaw,float& pitch,const FreshHistory& previous,
+                            float sx,float sy,PanSample& current,unsigned size) {
+    if (size<2 || size>6 || !std::isfinite(sx) || !std::isfinite(sy)) return false;
+    const auto& prev=previous.pan;
+    const float decay=size==4 ? .69f : std::pow(.69f,4.f/float(size));
+    const float follow=(1.f-decay)*(1.f-decay);
+    const auto axis=[&](float goal,float last,float step,float prior_step,float prior_offset) {
+        const float velocity=prev.trajectory ? prior_step+last-prior_offset : step;
+        return last+follow*(goal-last)+decay*decay*(velocity-step);
+    };
+    float x=axis(yaw,previous.yaw,sx,prev.step_x,prev.prior_x);
+    float y=axis(pitch,previous.pitch,sy,prev.step_y,prev.prior_y);
+    if (!std::isfinite(x) || !std::isfinite(y)) return false;
+    current.prior_x=previous.yaw;
+    current.prior_y=previous.pitch;
+    current.trajectory=true;
+    yaw=x; pitch=y;
+    return true;
+}
+
 inline void stabilize_fresh(const FreshHistory& prev, uint64_t frame, unsigned size,
                             int64_t now, int64_t hz, float fov, int strength,
                             float recent_x, float recent_y, float& yaw, float& pitch) {

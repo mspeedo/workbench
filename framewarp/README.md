@@ -60,3 +60,7 @@ FGSubpixel defaults on under Fresh mouse sampling. For first-person rotations it
 ## Joint axis pacing
 
 FGVectorPacing defaults on under Continuous pan pacing. For closely grouped pictures the addon subtracts the camera rotation still scheduled in the group, limits the resulting target to the camera angle budget and changes the previous warp towards that target using a common weight for yaw and pitch. The weight increases with camera speed and on a reversal of the overall direction. Tiny movements from rest and widely spaced submissions retain the previous behavior. Fast reversals can lose some initial lead. Disable Joint axis pacing to compare with the previous independent-axis build.
+
+## Trajectory pacing
+
+FGTrajectory defaults on under Joint axis pacing. In closely grouped submissions it reconstructs the last camera step from the interpolated step and the actual change in submitted warp. Both axes carry that velocity into the current picture while tracking the bounded mouse lead. History resets after a discontinuity or fallback. This adds no frame queue, but the first input or a sudden reversal can feel softer. Turn off Trajectory pacing alone to restore the previous joint algorithm.

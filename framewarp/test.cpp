@@ -175,4 +175,24 @@ int main() {
         assert(!pace_turn_2d(x,y,0,0,0,0,tick,1,size));
         assert(!pace_turn_2d(x,y,0,0,tick,0,tick,.3f,size));
     }
+
+    for (unsigned size=2; size<=6; ++size) {
+        FreshHistory history{};
+        for (int i=0;i<120;++i) {
+            PanSample sample{};
+            float x=tick,y=-tick;
+            assert(pace_trajectory(x,y,history,0,0,sample,size));
+            assert(x>=history.yaw-1.e-8f && x<=tick+1.e-8f && std::fabs(x+y)<1.e-8f);
+            history.yaw=x; history.pitch=y; history.pan=sample;
+        }
+        assert(std::fabs(history.yaw-tick)<1.e-8f);
+        float x=tick,y=-tick;
+        PanSample sample{};
+        assert(pace_trajectory(x,y,history,tick,0,sample,size));
+        assert(x>0 && x<tick);
+        x=tick;
+        history.pan={};
+        assert(pace_trajectory(x,y,history,tick,0,sample,size));
+        assert(std::fabs(x-tick)<1.e-8f);
+    }
 }

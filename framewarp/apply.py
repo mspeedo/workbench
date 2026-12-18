@@ -548,3 +548,19 @@ warp("""                        yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.
                             yaw=axis(yaw,target.previous.yaw,sy,x-ox,x-prev.x,c.yaw_per_count,v.pan.runs_x);
                             pitch=axis(pitch,target.previous.pitch,sp,y-oy,y-prev.y,c.pitch_per_count,v.pan.runs_y);
                         }""")
+
+edit("settings.h","    bool fg_vector = true;","    bool fg_vector = true;\n    bool fg_trajectory = true;")
+edit("settings.cpp",'    f("FGVectorPacing", s.fg_vector);','    f("FGVectorPacing", s.fg_vector);\n    f("FGTrajectory", s.fg_trajectory);')
+edit("main.cpp","                s.fg_vector = true;", "                s.fg_vector = true;\n                s.fg_trajectory = true;")
+edit("main.cpp",'                                ImGui::SetTooltip("Pace turns in two dimensions to reduce jumps during circles and flicks. May reduce the lead after a fast reversal.");','''                                ImGui::SetTooltip("Pace turns in two dimensions to reduce jumps during circles and flicks. May reduce the lead after a fast reversal.");
+                            if (s.fg_vector) {
+                                changed(ImGui::Checkbox("Trajectory pacing", &s.fg_trajectory));
+                                if (ImGui::IsItemHovered())
+                                    ImGui::SetTooltip("Carry camera velocity across generated and real pictures. May soften the first movement or reversal. Disable for the previous joint pacing.");
+                            }''')
+warp("    bool vector_pacing = false;", "    bool vector_pacing = false;\n    bool trajectory = false;")
+warp("                target.vector_pacing = g_settings.fg_vector;", "                target.vector_pacing = g_settings.fg_vector;\n                target.trajectory = g_settings.fg_trajectory;")
+warp("                            if (end_view.valid && pace_turn_2d(end_view.yaw,end_view.pitch,", """                            const bool trajectory=end_view.valid && target.trajectory &&
+                                pace_trajectory(end_view.yaw,end_view.pitch,target.previous,sy,sp,v.pan,target.fresh_size);
+                            if (trajectory || (end_view.valid && pace_turn_2d(end_view.yaw,end_view.pitch,""")
+warp("                                v.pan.share,target.fresh_size)) {","                                v.pan.share,target.fresh_size))) {")
