@@ -337,156 +337,78 @@ warp("    st.fresh_mouse_used = warped && submitted.fresh;", """    st.fresh_mou
 warp("    bool fresh = false;", """    bool fresh = false;
     PanSample pan;""")
 
-# Keep each captured picture's marker and angular offset immutable. The
-# presenter must never look up the capture thread's current FG group.
-warp("    GameTarget refresh;","""    FreshMouse display_ref;
-    bool display_generated = false;
-    GameTarget refresh;""")
-warp("struct PSlot {","struct PSlot {\n    BenchSlot bench;")
-warp("std::atomic<uint64_t> g_pres_presented{0};","""std::atomic<uint64_t> g_pres_presented{0};
-std::atomic<bool> g_pres_fresh{false};""")
-warp("        st.movement_warped = cam.refresh.move;", """        st.movement_warped = cam.refresh.move;
-        cam.display_generated = p.generated;
-        if (cam.refresh.lead>0 && cam.refresh.follow && g_settings.fg_fresh_mouse &&
-            g_settings.use_markers && !cam.direct && cam.extra_yaw==0 && p.cam_match==2 &&
-            p.cam.has_index && p.cam.index==p.present_index) {
-            FreshMouse ref;
-            const auto& end=g_fg.current.base;
-            camera::Motion motion;
-            camera::MotionOptions options;
-            options.in_game=true;
-            options.orbit=cam.orbit;
-            if (end.ok && !end.ngx && cam.base.t<=end.t &&
-                hooks::frame_ref(p.present_index,ref.x,ref.y,ref.marker) &&
-                fresh_marker_valid(ref.marker,end.t,qpc_now(),qpc_freq()) &&
-                camera::motion_at(end.t,cam.base,false,motion,options) &&
-                motion.sampled && motion.known==end.t) {
-                ref.to_marker_yaw=motion.yaw;
-                ref.to_marker_pitch=motion.pitch;
-                cam.display_ref=ref;
-            }
-        }""")
-warp("void presenter_loop(Overlay& overlay, HANDLE timer) {","""// The normal presenter view provides translation and a safe fallback.
-// Never cache this rotation in GroupRefresh, including on repeated pictures.
-static View display_mouse_view(const CamParams& c, View v, bool probe) {
-    if (!v.valid || !c.display_ref.marker || !g_settings.fg_fresh_mouse ||
-        !g_settings.follow_game_camera || !g_settings.use_markers) return v;
-    const auto now=qpc_now();
-    if (!probe && (camera::follows_mouse()!=1 ||
-        (g_settings.sens_auto && !camera::measured().yaw_ok) ||
-        !(mouse_in_use(now) || recent_fine_motion(g_input.last_event_qpc(),now,qpc_freq())))) return v;
-    int64_t x,y;
-    g_input.read(x,y);
-    float yaw,pitch;
-    if (!fresh_rotation(c.display_ref,qpc_now(),qpc_freq(),x,y,c.yaw_per_count,c.pitch_per_count,yaw,pitch)) return v;
-    View live=v;
-    add_orbit(c,v.yaw,v.pitch,yaw,pitch,live.eye);
-    live.yaw=yaw;
-    live.pitch=pitch;
-    live.sampled=false;
-    live.fresh=true;
-    live=limit_game_view(c,live,true);
-    return live.valid ? live : v;
+edit("settings.h","    bool fg_fine_aim = true, fg_pan_pacing = true;", """    bool fg_fine_aim = true, fg_pan_pacing = true;
+    bool fg_anchor = false;""")
+edit("settings.cpp",'    f("FGPanPacing", s.fg_pan_pacing);','''    f("FGPanPacing", s.fg_pan_pacing);
+    f("FGMarkerCorrection", s.fg_anchor);''')
+edit("main.cpp",'                    if (s.fg_fine_aim) {','''                    if (s.fg_fine_aim) {
+                        changed(ImGui::Checkbox("Marker correction (experimental)", &s.fg_anchor));
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Reconcile small discrepancies when the game consumes a new mouse sample. Off uses the previous timing.");''')
+edit("main.cpp","                s.fg_fine_aim = true;", "                s.fg_fine_aim = true;\n                s.fg_anchor = false;")
+warp("    bool steady_pan = false, fine_aim = false, pan_pacing = false;", "    bool steady_pan = false, fine_aim = false, pan_pacing = false, anchor = false;")
+warp("                target.fine_aim = g_settings.fg_fine_aim;","""                target.fine_aim = g_settings.fg_fine_aim;
+                target.anchor = g_settings.fg_anchor;""")
+warp("                if (target.steady_pan && target.interval>0 && target.previous.stamp &&","""                v.pan.anchor_x.raw=yaw;
+                v.pan.anchor_y.raw=pitch;
+                if (target.steady_pan && target.interval>0 && target.previous.stamp &&""")
+warp("                        v.pan.step_y=sp;","""                        v.pan.step_y=sp;
+                        if(target.fine_aim && target.anchor && prev.time>0) {
+                            yaw=anchor_turn(v.pan.anchor_x,prev.anchor_x,now,qpc_freq(),sy,
+                                float(x-prev.x)*c.yaw_per_count,ms,c.yaw_per_count,first);
+                            pitch=anchor_turn(v.pan.anchor_y,prev.anchor_y,now,qpc_freq(),sp,
+                                float(y-prev.y)*c.pitch_per_count,ms,c.pitch_per_count,first);
+                        }""")
+edit("warp.h","    // ReShade events.","""    // ReShade events.
+    void trace_finish(reshade::api::swapchain* sc);
+    int capture_state() const;""")
+warp("// Warp in the game's frames: the frame", "static std::atomic<int> trace_state{0};\n"+insert("present_trace.inc")+"\n// Warp in the game's frames: the frame")
+warp("void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {","""void Warp::trace_finish(reshade::api::swapchain* sc) { present_trace.finish(sc); }
+int Warp::capture_state() const { return trace_state.load(); }
+
+void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
+    const auto trace_entry=qpc_now();""")
+warp("    if (foreground) handle_keys();","""    if (foreground) handle_keys();
+    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
+warp("    const bool timed = game_target(p, cam, target);","""    const bool timed = game_target(p, cam, target);
+    auto* trace=present_trace.row;
+    if(trace) {
+        trace->matched=p.cam_match;trace->timed=timed;
+        trace->sx=cam.yaw_per_count;trace->sy=cam.pitch_per_count;
+        trace->pose=cam.base;trace->fov=cam.vfov;
+    }""")
+warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());","""    if (trace) {
+        trace->submit=qpc_now();
+        trace->route=int(in.route);trace->warped=warped;
+        trace->fresh=warped && submitted.fresh;
+        trace->hud=p.hud_used;
+        trace->yaw=submitted.yaw;trace->pitch=submitted.pitch;
+        trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
+        if (submitted.fresh) {
+            const auto& a=submitted.pan;
+            trace->sample=a.time;trace->x=a.x;trace->y=a.y;trace->marker=a.marker;
+            trace->step_x=a.step_x;trace->step_y=a.step_y;
+            trace->left_x=a.remaining_yaw;trace->left_y=a.remaining_pitch;
+            trace->raw_x=a.anchor_x.raw;trace->raw_y=a.anchor_y.raw;
+            trace->adjust_x=a.anchor_x.offset;trace->adjust_y=a.anchor_y.offset;
+        }
+    }
+    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());""")
+edit("main.cpp","void on_reshade_present(","""void finish_trace(reshade::api::command_queue*,reshade::api::swapchain* sc) {
+    if(g_warp.capture_state()==1 && sc && sc->get_device()->get_api()==reshade::api::device_api::d3d12)
+        g_warp.trace_finish(sc);
 }
 
-void presenter_loop(Overlay& overlay, HANDLE timer) {""")
-warp("        // The slot's last frame: when the GPU started its work, and for how long it ran.","""        bench_collect(ps.bench);
-        // The slot's last frame: when the GPU started its work, and for how long it ran.""")
-warp("        const UINT base = kPresBase + UINT(pi) * kPSlotDescriptors;", """        const auto record_start=qpc_now();
-        const bool observed=g_settings.presenter_probe && bench_start(ps.bench,g_pres.queue.Get(),L,back,sequence,shown.cam.display_generated);
-        const bool probe=observed && ps.bench.mode==1;
-        const UINT base = kPresBase + UINT(pi) * kPSlotDescriptors;""")
-warp("        if (fixed_refresh) fixed_view = presenter_view(due, shown.cam, &group_refresh);","""        if (fixed_refresh) fixed_view = presenter_view(due, shown.cam, &group_refresh);
-        const View base_view=fixed_view;
-        if (shown.cam.display_ref.marker) fixed_view=display_mouse_view(shown.cam,base_view,probe);""")
-warp("        if (FAILED(L->Close())) {\n            error(\"could not close the command list\", 1000.0);", """        if (observed) {
-            L->EndQuery(ps.bench.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);
-            L->ResolveQueryData(ps.bench.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ps.bench.times.Get(),0);
-        }
-        if (FAILED(L->Close())) {
-            error("could not close the command list", 1000.0);""")
-warp("""        else if (fixed_refresh)
-            write_matrix_view(ps.matrix_ptr, shown.cam, fixed_view);""","""        else if (fixed_refresh) {
-            // Fixed cameras were already bound above. Matrix routes can
-            // take one last sample immediately before queue submission.
-            if (shown.cam.display_ref.marker) fixed_view=display_mouse_view(shown.cam,base_view,probe);
-            write_matrix_view(ps.matrix_ptr, shown.cam, fixed_view);
-        }""")
-warp("        last_present = qpc_now();","""        last_present = qpc_now();
-        g_pres_fresh.store(fixed_view.fresh);
-        if (fixed_view.fresh) g_turn_source.store(3,std::memory_order_relaxed);
-        if (observed) {
-            auto& b=ps.bench;
-            b.pending=true;
-            b.ok=fixed_view.valid;
-            b.stamp=qpc_ms(ps.submitted);
-            b.cpu=qpc_ms(ps.submitted-record_start);
-            b.yaw=fixed_view.yaw*57.295779513;
-            b.lead=0;
-            b.comparable=false;
-            // Presenter-only diagnostic in otherwise unused error column.
-            b.error=fixed_view.fresh?1.:0.;
-        }""")
-warp("    for (PSlot& s : g_pres.slots) {\n        s.active = false;", """    g_pres_fresh.store(false);
-    for (PSlot& s : g_pres.slots) {
-        s.bench=BenchSlot{};
-        s.active = false;""")
-warp("    st.turns = st.overlay_mode ? g_own_turns : g_game_turns;", """    if (st.overlay_mode) st.fresh_mouse_used=st.overlay_shown && g_pres_fresh.load();
-    st.turns = st.overlay_mode ? g_own_turns : g_game_turns;""")
-edit("settings.h","    bool fg_fresh_mouse = false;", """    bool fg_fresh_mouse = false;
-    bool presenter_probe = false; // instrumented host only, never persisted""")
-edit("settings.cpp","#include <cstdlib>","#include <cstdlib>\n#include <cwchar>")
-edit("settings.cpp","        g_settings.present_mode=0;", """        const wchar_t* args=GetCommandLineW();
-        const bool probe=on && std::wcsstr(args,L"--camera warp-mouse") &&
-            std::wcsstr(args,L"--framegen ") && !std::wcsstr(args,L"--framegen 1");
-        g_settings.presenter_probe=probe;
-        g_settings.present_mode=probe?1:0;
-        if (probe) {
-            g_settings.fg_fresh_mouse=true;
-            g_settings.use_markers=true;
-            g_settings.clean_warp=0;
-            g_settings.present_fps_cap=0;
-        }""")
-edit("main.cpp","        if (!s.present_mode && s.fg_support) {","""        if (s.present_mode && s.fg_support) {
-            changed(ImGui::Checkbox("Fresh mouse sampling (FG)", &s.fg_fresh_mouse));
-            if (s.fg_fresh_mouse) {
-                ImGui::TextWrapped("Samples on every presenter refresh. Pan pacing and mouse smoothing are bypassed. Latency reduction still controls the fallback view.");
-                ImGui::TextDisabled("%s",st.fresh_mouse_used ? "Fresh input active on last refresh" :
-                    "Waiting for motion, matched camera, Reflex markers and calibration");
+void on_reshade_present(""")
+for fn in ("register_event","unregister_event"):
+    line=f"            reshade::{fn}<reshade::addon_event::present>(on_present);"
+    edit("main.cpp",line,line+f"\n            reshade::{fn}<reshade::addon_event::finish_present>(finish_trace);")
+edit("main.cpp","        if (!s.present_mode && s.fg_support) {","""        if (!s.present_mode) {
+            ImGui::TextWrapped("Ctrl+F7 in game records 5 seconds of frame order, relative mouse counts and warp timing to FrameWarp-*.csv next to the add-on.");
+            switch(g_warp.capture_state()) {
+            case 1: ImGui::TextDisabled("Recording frame timing...");break;
+            case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
+            case 3: ImGui::TextWrapped("Could not save capture. Check folder permissions and ReShade.log.");break;
             }
         }
         if (!s.present_mode && s.fg_support) {""")
-
-# A compositor waitable may signal as soon as the queue is drained, even
-# many times per refresh. Never infer refresh rate from those short gaps.
-warp("void presenter_loop(Overlay& overlay, HANDLE timer) {","""static int64_t monitor_interval(HWND hwnd) {
-    MONITORINFOEXW info{};
-    info.cbSize=sizeof(info);
-    DEVMODEW mode{};
-    mode.dmSize=sizeof(mode);
-    if (GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),
-                        reinterpret_cast<MONITORINFO*>(&info)) &&
-        EnumDisplaySettingsW(info.szDevice,ENUM_CURRENT_SETTINGS,&mode) &&
-        mode.dmDisplayFrequency>=24 && mode.dmDisplayFrequency<=1000)
-        return qpc_freq()/int64_t(mode.dmDisplayFrequency);
-    return refresh_period(0);
-}
-
-void presenter_loop(Overlay& overlay, HANDLE timer) {
-    RefreshClock clock_fg;
-    int64_t mode_period=0,mode_checked=0;""")
-warp("""        if (cap > 0 && last_present) sleep_until(last_present + qpc_freq() / std::max(cap, 1), timer);""","""        const bool pace_fg=g_settings.fg_fresh_mouse && g_settings.fg_support &&
-            ms_since(hooks::g_info.fg_qpc.load())<1000.;
-        if (pace_fg) {
-            const auto tick=qpc_now();
-            if (!mode_period || tick-mode_checked>=qpc_freq()) {
-                mode_period=monitor_interval(hwnd);
-                mode_checked=tick;
-            }
-            const auto cadence=cap>0 ? std::max<int64_t>(mode_period,qpc_freq()/cap) : mode_period;
-            sleep_until(clock_fg.deadline(tick,cadence),timer);
-        } else {
-            clock_fg={};
-            if (cap>0 && last_present) sleep_until(last_present+qpc_freq()/std::max(cap,1),timer);
-        }""")
-warp("        int64_t interval = period;","        int64_t interval = pace_fg ? mode_period : period;")

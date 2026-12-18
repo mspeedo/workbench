@@ -15,16 +15,6 @@ int main() {
     assert(fg_lead_ticks(50000,hz,-1,-1)==5000);
     assert(fg_lead_ticks(50000,hz,999,999)==50000);
     using namespace r2w;
-    RefreshClock clock;
-    assert(clock.deadline(100,10)==100);
-    assert(clock.deadline(101,10)==110);
-    assert(clock.deadline(111,10)==120);
-    assert(clock.deadline(131,10)==130);
-    assert(clock.deadline(135,10)==140);
-    assert(clock.deadline(200,10)==200);
-    assert(clock.deadline(201,10)==210);
-    assert(clock.deadline(211,8)==211);
-    assert(clock.deadline(212,8)==219);
     assert(!fresh_marker_valid(0,0,10,1000));
     assert(!fresh_marker_valid(100,101,110,1000));
     assert(!fresh_marker_valid(100,100,99,1000));
@@ -134,5 +124,19 @@ int main() {
         assert(slow_turn(-u,2*u,u,u,size,u,-u,5,tick,1.f)==-u);
         assert(slow_turn(u,2*u,u,u,size,u,u,5,tick,0.f)==u);
         assert(slow_turn(0,0,0,0,size,0,0,5,tick,1.f)==0);
+    }
+
+    for(int dir:{-1,1}) {
+        const float u=dir*tick;
+        MouseAnchor prior{u,0,100}, marker{.75f*u}, sub{.5f*u}, next{u};
+        // At a marker, one count was consumed early. Keep the new count.
+        float v=anchor_turn(marker,prior,106,1000,.25f*u,u,6,tick,true);
+        assert(std::fabs(v-1.75f*u)<1e-8f);
+        v=anchor_turn(sub,marker,107,1000,.25f*u,0,6,tick,false);
+        assert(std::fabs(v-1.5f*u)<1e-8f);
+        v=anchor_turn(next,sub,131,1000,.5f*u,0,6,tick,true);
+        assert(std::fabs(v-u)<1e-8f);
+        MouseAnchor cut{8*u};
+        assert(anchor_turn(cut,prior,108,1000,u,0,6,tick,true)==8*u);
     }
 }

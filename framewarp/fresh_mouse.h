@@ -4,20 +4,6 @@
 #include <algorithm>
 
 namespace r2w {
-// Pace the CPU side even when the overlay swap chain stops blocking.
-// Preserve small timer errors without issuing bursts after a long stall.
-struct RefreshClock {
-    int64_t previous=0, period=0;
-    int64_t deadline(int64_t now,int64_t interval) {
-        if (interval<=0) { previous=period=0; return now; }
-        if (!previous || period!=interval || now<previous || now-previous>interval+interval/4)
-            previous=now;
-        else
-            previous+=interval;
-        period=interval;
-        return previous;
-    }
-};
 struct FreshMouse {
     int64_t marker = 0, x = 0, y = 0;
     float to_marker_yaw = 0, to_marker_pitch = 0;
@@ -43,6 +29,34 @@ inline bool fresh_rotation(const FreshMouse& ref, int64_t now, int64_t hz,
 // In a steady turn the picture camera already advances evenly. Stabilize
 // only its angular correction, never the whole camera or the raw event stream.
 
+struct MouseAnchor {
+    float raw=0, offset=0;
+    int64_t moved=0;
+};
+
+// Across a marker change the new base plus the change in raw warp
+// should equal the actual new counts. Keep a bounded difference until
+// the game catches up rather than paying it back inside an FG burst.
+inline float anchor_turn(MouseAnchor& current,const MouseAnchor& previous,
+                         int64_t now,int64_t hz,float step,float newest,
+                         float ms,float scale,bool first) {
+    const float count=std::fabs(scale);
+    current.moved=newest!=0 ? now : previous.moved;
+    const float error=first ? step+current.raw-previous.raw-newest : 0.f;
+    const float cap=std::min(.00262f,2.1f*count);
+    if (!(ms>0 && count>0 && std::isfinite(count) && current.moved>0 &&
+          current.moved<=now && std::fabs(error)<=cap &&
+          std::fabs(step)*8.f<3.5f*ms*count)) return current.raw;
+    float offset=previous.offset-error;
+    if (std::fabs(offset)>cap) return current.raw;
+    const auto age=now-current.moved;
+    if (age>hz*32/1000) {
+        const float release=count*std::clamp(ms/30.f,.1f,.5f);
+        offset-=std::clamp(offset,-release,release);
+    }
+    current.offset=offset;
+    return current.raw+offset;
+}
 struct PanSample {
     int64_t time=0, x=0, y=0, marker=0;
     unsigned place=0;
@@ -51,6 +65,7 @@ struct PanSample {
     float step_x=0, step_y=0;
     unsigned runs_x=0, runs_y=0;
     float share=0;
+    MouseAnchor anchor_x, anchor_y;
 };
 
 inline float pan_advance(const PanSample& before,const PanSample& sample,int64_t period) {
