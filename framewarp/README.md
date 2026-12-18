@@ -52,3 +52,11 @@ Angles are in radians. Mouse counts are relative to the start, sampled at the fr
 
 **Ctrl+Shift+F7** also captures a small patch of scenery directly on the game's command list (`before_green` and `after_green`, 128×16 samples each encoded as row-major hexadecimal bytes). Supported formats are RGB10A2, RGBA8, BGRA8 and RGBA16F.
 
+
+## Cyberpunk 2077 HUD fix (experimental)
+
+Under **Game-specific**, enable **Cyberpunk 2077 HUD fix** only for Cyberpunk with Frame Generation, HDR10 (10-bit swap chain) and In the game's frames. Cyberpunk2077HUD defaults to off. This switch overrides generic HUD source toggles for that path without changing their saved values. Leave HUD colour difference and border at their defaults initially.
+
+A temporary full-size FP16 Streamline scene is copied on the tagging list. Without a token the latest indexed Streamline camera within 50 ms supplies a candidate index. Only an exact present-index match on an original picture is used. A GPU probe compares 256 samples across seven encodings and rejects poor matches. Coverage uses the existing difference threshold, border and maximum coverage check. Generated frames can reuse the previous real scene behind the mask and retain their own visible UI pixels. Moving or transparent elements can leave halos. The extra textures and conversion consume VRAM and GPU time.
+
+For a short check, use Advanced > Debug > Tint the HUD (magenta), then turn debug off. If the scene is tinted or the HUD still swims, disable the switch. ReShade.log lines containing CP2077 HUD show snapshot results and sampled conversion IDs. 0 means already encoded, 1–3 are linear 709 at 80, 100 or 1 nit/unit, 4–6 linear 2020 with the same scales, and 255 rejects the pair. A match is a heuristic and needs in-game validation.
