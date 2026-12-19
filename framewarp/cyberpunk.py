@@ -121,3 +121,30 @@ warp("    if (g_fg.on && g_settings.hud_enable && !p.hud_used) ++g_fg.bare;", " 
 warp("    const bool previous = f.previous_ok && p.hud_match == 2", "    const bool previous = !f.cp_active && f.previous_ok && p.hud_match == 2")
 warp("    if (FAILED(L->Close())) {\n        s.stats_pending = false;\n        s.probe_qpc = 0;",
      "    if (FAILED(L->Close())) {\n        s.stats_pending = false;\n        s.cp_pending = false;\n        s.cp_epoch = 0;\n        s.probe_qpc = 0;")
+# Cyberpunk 2077 also tags depth (type 0) via legacy slSetTag without frame tokens;
+# pair unindexed depth tags with the active indexed Streamline camera in FG mode,
+# and keep DLSS depth fallback alive across 3x-6x MFG groups.
+warp("""    } else if (t.type == 0) {
+        if (!g_settings.use_depth) return;
+        if (t.until_present) {
+            store_tag(g_tags_depth, t);
+            g_sl_depth_qpc = qpc_now();
+        } else if (snapshot_fg_tag(g_tags_depth, t)) {
+            g_snapshot_depth_qpc = qpc_now();
+        }
+    }""", """    } else if (t.type == 0) {
+        if (!g_settings.use_depth) return;
+        SlTag d = t;
+        if (!d.has_index && saving_fg_tags() && camera::cp_frame(d.index)) d.has_index = true;
+        if (d.until_present) {
+            store_tag(g_tags_depth, d);
+            g_sl_depth_qpc = qpc_now();
+        } else if (snapshot_fg_tag(g_tags_depth, d)) {
+            g_snapshot_depth_qpc = qpc_now();
+        }
+    }""")
+warp("if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + 2 >= p.frame)) {",
+     "const uint64_t depth_span = g_fg.on && g_fg.cadence.size > 1 ? uint64_t(g_fg.cadence.size) + 1 : 2;\n        if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + depth_span >= p.frame)) {")
+edit("hooks.cpp",
+     "    static std::atomic<int> logged{0};\n    if (logged.fetch_add(1) == 0) {",
+     "    static std::atomic<int> logged{0};\n    const int log_bit = (c.depth_ok && c.orientation_ok) ? 2 : 1;\n    if ((logged.fetch_or(log_bit) & log_bit) == 0) {")
