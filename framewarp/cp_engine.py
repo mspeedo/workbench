@@ -35,7 +35,8 @@ cp_after("settings.cpp", '    f("CyberpunkFastHUD", s.cp_fast);',
     f("CyberpunkNativeLook", s.cp_native_look);
     f("CyberpunkExactHUD", s.cp_exact_hud);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
-         "    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.0f);")
+"""    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.0f);
+    s.cp_fast = true;  // Integrated into Cyberpunk 2077 enhancements.""")
 
 # 3. Lifecycle, ReShade events, and Game-specific -> Cyberpunk 2077 UI in main.cpp.
 cp_after("main.cpp", '#include "camera.h"', '#include "cp_engine.h"')
@@ -43,7 +44,7 @@ cp_after("main.cpp", "            hud::register_events();", "            cp_engi
 cp_after("main.cpp", "            hud::unregister_events();", "            cp_engine::unregister_events();")
 edit("main.cpp", "            hooks::shutdown();", "            cp_engine::shutdown();\n            hooks::shutdown();")
 
-# Replace the Game-specific -> Cyberpunk 2077 UI block with unified master toggle + engine controls.
+# Replace the Game-specific -> Cyberpunk 2077 UI block with unified master toggle, preset button, and engine controls.
 edit("main.cpp",
 '''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
         changed(ImGui::Checkbox("Cyberpunk 2077 HUD fix (experimental)", &s.cp_hud));
@@ -58,9 +59,65 @@ edit("main.cpp",
     }''',
 '''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
         changed(ImGui::Checkbox("Cyberpunk 2077 enhancements", &s.cp_hud));
-        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): engine-level Draw Ahead, weapon plane stabilization, live ADS zoom sensitivity, exact DXIL HUD alpha (with FP16-vs-PQ fallback), and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
+        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): integrated optimized HUD composition, engine-level Draw Ahead, weapon plane stabilization, live ADS zoom sensitivity, exact DXIL HUD alpha (with FP16-vs-PQ fallback), and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
         if (s.cp_hud) {
+            s.cp_fast = true;
             ImGui::Indent();
+            static int64_t cp_preset_qpc = 0;
+            if (ImGui::Button("Apply recommended Cyberpunk 2077 settings")) {
+                s.enabled = true;
+                s.present_mode = 0;
+                s.fg_support = true;
+                s.fg_advance_percent = 100;
+                s.fg_max_ms = 0;
+                s.fg_fresh_mouse = true;
+                s.fg_aim_clock = true;
+                s.fg_burst_pace = true;
+                s.fg_subpixel = true;
+                s.clean_warp = 1;
+                s.cp_hud = true;
+                s.cp_fast = true;
+                s.cp_draw_ahead = 0.70f;
+                s.cp_gun_still = true;
+                s.cp_native_look = true;
+                s.cp_exact_hud = true;
+                s.edge_blur = 1.0f;
+                s.side_bars = 0;
+                s.near_exclude = 1.50f;
+                s.sens_auto = true;
+                s.follow_game_camera = true;
+                s.warp_movement = true;
+                s.warp_movement_third_person = false;
+                s.protect_character = false;
+                s.auto_fov = true;
+                s.max_angle = 20.0f;
+                s.use_depth = true;
+                s.pivot_mode = 1;
+                s.use_markers = true;
+                // Overridden by Cyberpunk 2077 enhancements in HDR10 + FG; set OFF to avoid generic overhead.
+                s.hud_enable = false;
+                s.hud_streamline = false;
+                s.hud_patterns = false;
+                s.hud_threshold = 0.03f;
+                s.hud_dilate = 1;
+                s.hud_max_coverage = 0.40f;
+                s.weapon_mask = false;
+                s.skip_when_cursor = true;
+                s.skip_when_camera_still = true;
+                s.skip_when_no_dlss = false;
+                s.debug_view = 0;
+                s.test_yaw = 0.0f;
+                save_settings();
+                g_settings_dirty = false;
+                cp_preset_qpc = qpc_now();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Configures every add-on option to the recommended Cyberpunk 2077 HDR10 + MFG settings, turns OFF overridden generic HUD/weapon toggles, and saves Reflex2Warp.ini immediately.");
+            const cp_engine::Status cs = cp_engine::status();
+            if (cp_preset_qpc && ms_since(cp_preset_qpc) < 8000.0) {
+                ImGui::TextColored(kGood, "Recommended Cyberpunk 2077 settings applied and saved.%s",
+                    cs.hud_rebuilt == 1 ? "" : " Restart once if DXIL HUD shaders were not patched at startup.");
+            }
             changed(ImGui::SliderFloat("Draw Ahead (reduces blur behind gun)", &s.cp_draw_ahead, 0.0f, 1.0f, s.cp_draw_ahead < 0.01f ? "off" : "%.0f%%", 0));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rotates Cyberpunk's world camera ahead before rendering so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges. 70% recommended.");
             ImGui::BeginDisabled(s.cp_draw_ahead < 0.01f);
@@ -71,9 +128,6 @@ edit("main.cpp",
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
             changed(ImGui::Checkbox("Exact HUD alpha (DXIL shader patch)", &s.cp_exact_hud));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Patches Cyberpunk's two HUD compute shaders at startup via dxcompiler.dll (+ dxil.dll) for exact fractional HUD alpha. Automatically falls back to the FP16-vs-PQ diff mask if unavailable. Requires game restart when toggled.");
-            changed(ImGui::Checkbox("Optimized HUD composition", &s.cp_fast));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Combine HUD and rotation filtering during fresh mouse turns. Disable to compare the original HUD fix.");
-            const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
                 ImGui::TextColored(cs.frame_cam_hooked ? kGood : kWarn,
                     "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | 2.51 Cam %s",
@@ -95,6 +149,57 @@ edit("main.cpp",
             ImGui::Unindent();
         }
     }''')
+
+# Annotate settings overridden by Cyberpunk 2077 enhancements in Advanced -> Camera and Advanced -> HUD and weapon.
+edit("main.cpp",
+'''        if (s.sens_auto) {
+            ImGui::TextWrapped("Measured from the game's camera as you turn with the mouse. Saved for the next start.");
+        } else {''',
+'''        if (s.cp_hud && s.cp_native_look && cp_engine::is_cyberpunk())
+            ImGui::TextDisabled("(overridden by Cyberpunk live look & ADS zoom sensitivity; used as fallback only)");
+        if (s.sens_auto) {
+            ImGui::TextWrapped("Measured from the game's camera as you turn with the mouse. Saved for the next start.");
+        } else {''')
+
+edit("main.cpp",
+'''    if (ImGui::CollapsingHeader("HUD and weapon", 0)) {
+        changed(ImGui::Checkbox("Keep the HUD in place", &s.hud_enable));
+        ImGui::BeginDisabled(!s.hud_enable);
+        changed(ImGui::Checkbox("HUD-less picture from Streamline", &s.hud_streamline));
+        changed(ImGui::Checkbox("Copy the picture before the HUD is drawn", &s.hud_patterns));
+        ImGui::SetItemTooltip("With Frame Generation, leave both HUD sources on to detect UI draws before interpolation.");
+        changed(ImGui::SliderFloat("HUD colour difference", &s.hud_threshold, 0.005f, 0.2f, "%.3f", 0));
+        changed(ImGui::SliderInt("HUD border (pixels)", &s.hud_dilate, 0, 4, "%d", 0));
+        changed(ImGui::SliderFloat("Largest HUD share of the screen", &s.hud_max_coverage, 0.05f, 1.0f, "%.2f", 0));
+        ImGui::EndDisabled();
+        changed(ImGui::Checkbox("Keep the first-person weapon in place (depth from DLSS)", &s.weapon_mask));
+        ImGui::BeginDisabled(!s.weapon_mask);
+        changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
+        ImGui::EndDisabled();''',
+'''    if (ImGui::CollapsingHeader("HUD and weapon", 0)) {
+        const bool cp_override = s.cp_hud && !s.present_mode;
+        if (cp_override)
+            ImGui::TextDisabled("Generic HUD source switches below are overridden by Cyberpunk 2077 enhancements (HDR10 + FG); leave OFF to avoid generic HUD scan overhead.");
+        changed(ImGui::Checkbox("Keep the HUD in place", &s.hud_enable));
+        if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Cyberpunk)"); }
+        ImGui::BeginDisabled(!s.hud_enable || cp_override);
+        changed(ImGui::Checkbox("HUD-less picture from Streamline", &s.hud_streamline));
+        if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Cyberpunk)"); }
+        changed(ImGui::Checkbox("Copy the picture before the HUD is drawn", &s.hud_patterns));
+        ImGui::SetItemTooltip("With Frame Generation, leave both HUD sources on to detect UI draws before interpolation.");
+        if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Cyberpunk)"); }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!s.hud_enable && !cp_override);
+        changed(ImGui::SliderFloat("HUD colour difference", &s.hud_threshold, 0.005f, 0.2f, "%.3f", 0));
+        if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(FP16-vs-PQ fallback)"); }
+        changed(ImGui::SliderInt("HUD border (pixels)", &s.hud_dilate, 0, 4, "%d", 0));
+        changed(ImGui::SliderFloat("Largest HUD share of the screen", &s.hud_max_coverage, 0.05f, 1.0f, "%.2f", 0));
+        ImGui::EndDisabled();
+        changed(ImGui::Checkbox("Keep the first-person weapon in place (depth from DLSS)", &s.weapon_mask));
+        if (s.cp_hud) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Near exclusion + Cyberpunk weapon plane)"); }
+        ImGui::BeginDisabled(!s.weapon_mask);
+        changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
+        ImGui::EndDisabled();''')
 
 # 4. Camera fields (cp_lead_yaw, cp_lead_pitch, cp_has_lead, cp_handed_qpc) & step/lerp updates.
 cp_after("camera.h", "    uint32_t batch_size = 0;  // generated pictures plus the original, if this camera was uniquely matched",
@@ -324,3 +429,7 @@ warp("""                    ref.group_yaw = group_motion.yaw;
 # Keep Draw Ahead armed while Frame Warp is actively warping and update reach latency on real frames.
 cp_after("warp.cpp", "    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
          "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);")
+
+# Preserve last HUD status in the ReShade panel when Cyberpunk 2077 enhancements are active even if generic hud_enable is OFF.
+warp("if (g_settings.hud_enable && g_status.fg_on == g_fg.on && overlay_mode == g_status.overlay_mode) {",
+     "if ((g_settings.hud_enable || (g_settings.cp_hud && g_fg.on && !overlay_mode)) && g_status.fg_on == g_fg.on && overlay_mode == g_status.overlay_mode) {")
