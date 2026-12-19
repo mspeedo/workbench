@@ -5,7 +5,6 @@
 #include "cp_engine_math.h"
 #include "camera.h"
 #include "common.h"
-#include "cp_engine_probe.h"
 #include "hooks.h"
 #include "input_client.h"
 #include "settings.h"
@@ -428,76 +427,24 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     return res;
 }
 
-// Diagnostic probe state (completely idle unless triggered by user button)
-probe::HookAddrs g_hook_addrs{};
-std::mutex g_probe_lock;
-probe::PlaneFrameSnap g_probe_snaps[3]{};
-std::atomic<int> g_probe_state{0};  // 0=idle, 1=countdown, 2=capturing, 3=done, 4=failed
-std::atomic<int> g_probe_snap_count{0};
-std::atomic<int64_t> g_probe_fire_qpc{0};
-std::atomic<int64_t> g_probe_cap_start_qpc{0};
-std::atomic<bool> g_ads_active{false};
-
 void* hk_plane_cameras(void* a, void* b, void* frame) {
     void* const res = g_orig_plane_cameras(a, b, frame);
-    if (!g_settings.cp_hud || !frame) return res;
+    if (!g_settings.cp_hud || !frame || !g_settings.cp_gun_still || !g_camera_update) return res;
 
     auto* const at = static_cast<uint8_t*>(frame);
     const uint8_t* const scene = at + 224;
-    const uint8_t* const wplane = at + 224 + 992 * 2;
-    float scene_zoom = 1.0f, weapon_zoom = 1.0f;
-    std::memcpy(&scene_zoom, scene + 44, 4);
-    std::memcpy(&weapon_zoom, wplane + 44, 4);
-    g_ads_active.store(weapon_zoom > 1.05f || scene_zoom > 1.05f, std::memory_order_relaxed);
-
-    const bool probing = g_probe_state.load(std::memory_order_relaxed) == 2;
-    if (!probing && (!g_settings.cp_gun_still || !g_camera_update)) return res;
-
     float sq[4];
     std::memcpy(sq, scene + 0x10, sizeof(sq));
     const double q[4] = {sq[0], sq[1], sq[2], sq[3]};
     const Axes scene_axes = axes_from_quat(q);
 
     double own_q[4] = {};
-    double lead_yaw = 0.0, lead_pitch = 0.0;
     int match = 0;
     {
         std::lock_guard<std::mutex> lock(g_ring_lock);
-        match = g_ring.match_plane_camera(scene_axes, own_q, &lead_yaw, &lead_pitch);
+        match = g_ring.match_plane_camera(scene_axes, own_q);
     }
 
-    if (probing) {
-        std::lock_guard<std::mutex> plock(g_probe_lock);
-        const int idx = g_probe_snap_count.load(std::memory_order_relaxed);
-        if (g_probe_state.load(std::memory_order_relaxed) == 2 && idx < 3) {
-            auto& snap = g_probe_snaps[idx];
-            snap = probe::PlaneFrameSnap{};
-            snap.valid = true;
-            void* other = nullptr;
-            std::memcpy(&other, at + 9072, sizeof(other));
-            snap.has_other_cam = other != nullptr;
-            snap.match_kind = match;
-            snap.lead_yaw_deg = lead_yaw * (180.0 / 3.14159265358979323846);
-            snap.lead_pitch_deg = lead_pitch * (180.0 / 3.14159265358979323846);
-            std::memcpy(snap.own_q, own_q, sizeof(snap.own_q));
-            std::memcpy(snap.drawn_q, q, sizeof(snap.drawn_q));
-            for (int p = 0; p < 4; ++p) {
-                const uint8_t* const cam = at + 224 + 992 * p;
-                std::memcpy(snap.raw[p], cam, sizeof(snap.raw[p]));
-                std::memcpy(snap.quat[p], cam + 0x10, sizeof(snap.quat[p]));
-                std::memcpy(&snap.fov[p], cam + 32, 4);
-                std::memcpy(&snap.aspect[p], cam + 40, 4);
-                std::memcpy(&snap.zoom[p], cam + 44, 4);
-                std::memcpy(&snap.near_p[p], cam + 64, 4);
-                std::memcpy(&snap.far_p[p], cam + 68, 4);
-                std::memcpy(snap.extra[p], cam + 960, 8);
-                snap.flags[p] = cam[921];
-            }
-            g_probe_snap_count.store(idx + 1, std::memory_order_release);
-        }
-    }
-
-    if (!g_settings.cp_gun_still || !g_camera_update) return res;
     if (match != 2) return res;
 
     const float back[4] = {float(own_q[0]), float(own_q[1]), float(own_q[2]), float(own_q[3])};
@@ -525,7 +472,6 @@ void install_engine_hooks() {
         static const uint8_t after[] = {0x48, 0x8B, 0x93, 0xB8, 0x06, 0x00, 0x00, 0x48, 0x85, 0xD2};
         int found = 0;
         uint8_t* target = find_code_pattern(first, sizeof(first), 4, after, sizeof(after), found);
-        if (found == 1 && target) g_hook_addrs.set_frame_camera = target;
         if (found == 1 && target &&
             hooks::hook_function(target, reinterpret_cast<void*>(&hk_set_frame_camera),
                                  reinterpret_cast<void**>(&g_orig_set_frame_camera), "CP2077 set_frame_camera")) {
@@ -546,7 +492,6 @@ void install_engine_hooks() {
             0x00, 0x00, 0x48, 0x8B, 0xF1, 0x44, 0x0F, 0x29, 0xAC, 0x24, 0xE0, 0x00, 0x00, 0x00, 0xE8};
         int found = 0;
         uint8_t* target = find_code_pattern(first, sizeof(first), 0, nullptr, 0, found);
-        if (found == 1 && target) g_hook_addrs.look_turn = target;
         if (found == 1 && target &&
             hooks::hook_function(target, reinterpret_cast<void*>(&hk_look_turn),
                                  reinterpret_cast<void**>(&g_orig_look_turn), "CP2077 look_turn")) {
@@ -571,8 +516,6 @@ void install_engine_hooks() {
         int found_maker = 0, found_update = 0;
         uint8_t* maker_ptr = find_code_pattern(maker, sizeof(maker), 0, nullptr, 0, found_maker);
         uint8_t* update_ptr = find_code_pattern(update, sizeof(update), 0, nullptr, 0, found_update);
-        if (found_maker == 1 && maker_ptr) g_hook_addrs.plane_cameras = maker_ptr;
-        if (found_update == 1 && update_ptr) g_hook_addrs.camera_update = update_ptr;
         if (found_maker == 1 && maker_ptr) {
             if (found_update == 1 && update_ptr) g_camera_update = reinterpret_cast<CameraUpdateFn>(update_ptr);
             if (hooks::hook_function(maker_ptr, reinterpret_cast<void*>(&hk_plane_cameras),
@@ -645,63 +588,6 @@ bool live_sensitivity(float& yaw_deg, float& pitch_deg) {
     return g_look.current_sensitivity(yaw_deg, pitch_deg);
 }
 
-bool is_ads() {
-    if (!is_cyberpunk() || !g_settings.cp_hud) return false;
-    if (g_planes_hooked.load(std::memory_order_relaxed))
-        return g_ads_active.load(std::memory_order_relaxed);
-    if (g_look_hooked.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(g_look_lock);
-        return g_look.zoom > 1.05;
-    }
-    return false;
-}
-
-void request_probe() {
-    if (!is_cyberpunk()) return;
-    std::lock_guard<std::mutex> plock(g_probe_lock);
-    g_probe_snap_count.store(0, std::memory_order_relaxed);
-    g_probe_fire_qpc.store(qpc_now() + qpc_freq() * 4, std::memory_order_release);
-    g_probe_state.store(1, std::memory_order_release);
-    logf(Log::info, "CP2077 probe: armed (firing in 4.0s)");
-}
-
-bool tick_probe() {
-    const int st = g_probe_state.load(std::memory_order_acquire);
-    if (st == 0 || st == 3 || st == 4) return false;
-    const int64_t now = qpc_now();
-    if (st == 1) {
-        if (now < g_probe_fire_qpc.load(std::memory_order_acquire)) return false;
-        g_probe_snap_count.store(0, std::memory_order_release);
-        g_probe_cap_start_qpc.store(now, std::memory_order_release);
-        g_probe_state.store(2, std::memory_order_release);
-        logf(Log::info, "CP2077 probe: capturing 3 plane frames + 2-frame D3D12 HUD trace");
-        return true;  // tell caller to fire hud::request_trace()
-    }
-    if (st == 2) {
-        const int snaps = g_probe_snap_count.load(std::memory_order_acquire);
-        const bool timed_out = qpc_ms(now - g_probe_cap_start_qpc.load(std::memory_order_relaxed)) > 1500.0;
-        if (snaps < 3 && !timed_out) return false;
-        probe::PlaneFrameSnap local_snaps[3]{};
-        int local_count = 0;
-        {
-            std::lock_guard<std::mutex> plock(g_probe_lock);
-            local_count = std::min(3, g_probe_snap_count.load(std::memory_order_relaxed));
-            for (int i = 0; i < local_count; ++i) local_snaps[i] = g_probe_snaps[i];
-            g_probe_state.store(3, std::memory_order_release);
-        }
-        const char* mode_name = kCamModeNames[unsigned(g_active_mode.load(std::memory_order_relaxed)) & 3u];
-        const float reach_ms = float(g_reach_us.load(std::memory_order_relaxed) * 1e-3);
-        const bool ok = probe::write_report(g_hook_addrs, local_snaps, local_count, g_settings.cp_draw_ahead,
-                                            g_settings.cp_gun_still, g_settings.cp_native_look,
-                                            g_settings.near_exclude, mode_name, reach_ms);
-        g_probe_state.store(ok ? 3 : 4, std::memory_order_release);
-        logf(ok ? Log::info : Log::warning,
-             "CP2077 probe: %s CP2077_Probe.txt (%d plane frames captured)",
-             ok ? "wrote" : "failed to write", local_count);
-    }
-    return false;
-}
-
 Status status() {
     Status st;
     st.is_cyberpunk = is_cyberpunk();
@@ -714,11 +600,6 @@ Status status() {
     st.reach_ms = float(g_reach_us.load(std::memory_order_relaxed) * 1e-3);
     st.ahead_turned = g_ahead_turned.load(std::memory_order_relaxed);
     st.gun_held = g_gun_held.load(std::memory_order_relaxed);
-    st.probe_state = g_probe_state.load(std::memory_order_relaxed);
-    if (st.probe_state == 1) {
-        const double rem = qpc_ms(g_probe_fire_qpc.load(std::memory_order_relaxed) - qpc_now()) * 1e-3;
-        st.probe_countdown = float(std::max(0.0, rem));
-    }
     if (st.look_hooked) {
         std::lock_guard<std::mutex> lock(g_look_lock);
         st.live_zoom = float(g_look.zoom);

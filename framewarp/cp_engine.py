@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_engine_math.h", "cp_engine_probe.h", "cp_engine.h", "cp_engine.cpp"]:
+for name in ["cp_engine_math.h", "cp_engine.h", "cp_engine.cpp"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -24,12 +24,10 @@ edit("../CMakeLists.txt",
 cp_after("settings.h", "    bool cp_hud = false;",
 """    float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
-    bool cp_sight_fill = true;
     bool cp_native_look = true;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
-    f("CyberpunkSightFill", s.cp_sight_fill);
     f("CyberpunkNativeLook", s.cp_native_look);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          "    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);")
@@ -37,25 +35,6 @@ cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
 # 3. Lifecycle and Game-specific -> Cyberpunk 2077 UI in main.cpp.
 cp_after("main.cpp", '#include "camera.h"', '#include "cp_engine.h"')
 edit("main.cpp", "            hooks::shutdown();", "            cp_engine::shutdown();\n            hooks::shutdown();")
-edit("main.cpp", "    hud::on_present(g_warp.present_count());",
-     "    if (cp_engine::tick_probe()) hud::request_trace();\n    hud::on_present(g_warp.present_count());")
-
-# During the D3D12 trace only (zero overhead when not tracing), trace 6 frames (catches real frames under 4x MFG)
-# and split draw runs on pipeline switches so ReShade.log shows every distinct PSO pass on screen-sized targets.
-edit("hud_capture.cpp", "constexpr uint64_t kTraceFrames = 2;", "constexpr uint64_t kTraceFrames = 6;")
-edit("hud_capture.cpp",
-"""    ListState& s = list_state(cmd);
-    s.pipeline = pipe.handle;""",
-"""    ListState& s = list_state(cmd);
-    if (s.run_draws && s.pipeline != pipe.handle) {
-        const uint64_t keep_res = s.run_res;
-        const uint64_t keep_frame = s.run_frame;
-        flush_run(s);
-        s.run_res = keep_res;
-        s.run_frame = keep_frame;
-    }
-    s.pipeline = pipe.handle;""")
-
 # Replace the Game-specific -> Cyberpunk 2077 UI block with unified master toggle, preset button, and engine controls.
 edit("main.cpp",
 '''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
@@ -65,7 +44,7 @@ edit("main.cpp",
     }''',
 '''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
         changed(ImGui::Checkbox("Cyberpunk 2077 enhancements", &s.cp_hud));
-        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): lag-free fractional HUD compositing, engine-level Draw Ahead, weapon plane stabilization, holo sight locking, live ADS zoom sensitivity, and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
+        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): lag-free fractional HUD compositing, engine-level Draw Ahead, weapon plane stabilization, live ADS zoom sensitivity, and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
         if (s.cp_hud) {
             ImGui::Indent();
             static int64_t cp_preset_qpc = 0;
@@ -83,7 +62,6 @@ edit("main.cpp",
                 s.cp_hud = true;
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
-                s.cp_sight_fill = true;
                 s.cp_native_look = true;
                 s.edge_blur = 1.0f;
                 s.side_bars = 0;
@@ -132,8 +110,6 @@ edit("main.cpp",
             changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering planes (plane 2 & plane 3) to the un-predicted game rotation so the gun, arms, and weapon attachments stay rock-steady while the world renders ahead.");
             ImGui::EndDisabled();
-            changed(ImGui::Checkbox("Lock holo gun sights (enclosed & floating ADS)", &s.cp_sight_fill));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Masks both enclosed optic glass and open-sided floating ADS holographic reticles (above the gun mount) into NoWarpMask so Latewarp keeps the hologram locked to the gun. Verify with Advanced > Debug > Show no-warp mask.");
             changed(ImGui::Checkbox("Live look & ADS zoom sensitivity", &s.cp_native_look));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
             const cp_engine::Status cs = cp_engine::status();
@@ -149,17 +125,6 @@ edit("main.cpp",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
                         static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
                 }
-                if (ImGui::Button("Dump CP2077 hooks & passes (in 4s)")) cp_engine::request_probe();
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("After 4 seconds, captures 3 live rendering-plane frames and engine code to CP2077_Probe.txt (next to Cyberpunk2077.exe), plus a 6-frame per-PSO D3D12 HUD trace to ReShade.log.");
-                if (cs.probe_state == 1)
-                    ImGui::TextColored(kWarn, "Probe armed (%.1fs): close ReShade, ADS holo sight, look at marker & move mouse.", cs.probe_countdown);
-                else if (cs.probe_state == 2)
-                    ImGui::TextColored(kWarn, "Probe capturing...");
-                else if (cs.probe_state == 3)
-                    ImGui::TextColored(kGood, "Probe done: upload CP2077_Probe.txt + ReShade.log.");
-                else if (cs.probe_state == 4)
-                    ImGui::TextColored(kWarn, "Probe failed to write CP2077_Probe.txt.");
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }
@@ -382,82 +347,6 @@ edit("shaders.h", "                [branch] if (mode >= 2) {",
 """                [branch] if (mode == 4) {
                     if (cp_tile[uint(int(gi / 16) + y + r) * span + uint(int(gi % 16) + x + r)] != 0) a = 1;
                 } else if (mode >= 2) {""")
-
-# Lock holographic gun sights in kNearMask:
-#   bit 1 (unused.x & 1): fill enclosed transparent sight-glass apertures (Left + Right + Bottom < limit)
-#   bit 2 (unused.x & 2): while ADS with gun metal directly below center, mask open-sided floating hologram reticle oval
-edit("shaders.h",
-"""    const float d = depth.Load(int3(id.xy, 0));
-    const float k = 1.0 - d * (far_o - near_o) / far_o;
-    const float w = k > 1e-6 ? near_o / k : far_o;
-    mask[id.xy] = w < limit ? 1.0 : 0.0;""",
-"""    const float d0 = depth.Load(int3(id.xy, 0));
-    const float k0 = 1.0 - d0 * (far_o - near_o) / far_o;
-    const float w0 = k0 > 1e-6 ? near_o / k0 : far_o;
-    bool near_hit = w0 < limit;
-    [branch] if (!near_hit && unused.x != 0u) {
-        const float2 uv = (float2(id.xy) + 0.5) / float2(size);
-        const float aspect = float(size.x) / max(float(size.y), 1.0);
-        const float dx_c = abs(uv.x - 0.5) * aspect;
-        const int step = max(1, int(size.y / 360));
-        [branch] if ((unused.x & 2u) != 0u) {
-            const float ex = dx_c / 0.105;
-            const float ey = (uv.y - 0.495) / 0.080;
-            if (ex * ex + ey * ey <= 1.0) {
-                const int cx = int(size.x / 2);
-                const int cy = int(size.y / 2);
-                const int sx = 5 * step;
-                bool gun_below = false;
-                [loop] for (int i = 2; i <= 76; ++i) {
-                    const int yq = min(cy + i * step, int(size.y) - 1);
-                    float d1 = depth.Load(int3(cx, yq, 0));
-                    float d2 = depth.Load(int3(max(0, cx - sx), yq, 0));
-                    float d3 = depth.Load(int3(min(int(size.x) - 1, cx + sx), yq, 0));
-                    float k1 = 1.0 - d1 * (far_o - near_o) / far_o;
-                    float k2 = 1.0 - d2 * (far_o - near_o) / far_o;
-                    float k3 = 1.0 - d3 * (far_o - near_o) / far_o;
-                    if ((k1 > 1e-6 ? near_o / k1 : far_o) < limit ||
-                        (k2 > 1e-6 ? near_o / k2 : far_o) < limit ||
-                        (k3 > 1e-6 ? near_o / k3 : far_o) < limit) {
-                        gun_below = true;
-                        break;
-                    }
-                }
-                if (gun_below) near_hit = true;
-            }
-        }
-        [branch] if (!near_hit && (unused.x & 1u) != 0u && dx_c < 0.36 && uv.y > 0.14 && uv.y < 0.90) {
-            const int max_s = 48;
-            int hit_l = 0, hit_r = 0, hit_d = 0;
-            [loop] for (int i = 1; i <= max_s; ++i) {
-                int2 q = clamp(int2(id.xy) - int2(i * step, 0), int2(0, 0), int2(size) - 1);
-                float dq = depth.Load(int3(q, 0));
-                float kq = 1.0 - dq * (far_o - near_o) / far_o;
-                if ((kq > 1e-6 ? near_o / kq : far_o) < limit) { hit_l = i; break; }
-            }
-            if (hit_l > 0) {
-                [loop] for (int i = 1; i <= max_s; ++i) {
-                    int2 q = clamp(int2(id.xy) + int2(i * step, 0), int2(0, 0), int2(size) - 1);
-                    float dq = depth.Load(int3(q, 0));
-                    float kq = 1.0 - dq * (far_o - near_o) / far_o;
-                    if ((kq > 1e-6 ? near_o / kq : far_o) < limit) { hit_r = i; break; }
-                }
-            }
-            if (hit_l > 0 && hit_r > 0 && (hit_l + hit_r) <= 72) {
-                [loop] for (int i = 1; i <= max_s; ++i) {
-                    int2 q = clamp(int2(id.xy) + int2(0, i * step), int2(0, 0), int2(size) - 1);
-                    float dq = depth.Load(int3(q, 0));
-                    float kq = 1.0 - dq * (far_o - near_o) / far_o;
-                    if ((kq > 1e-6 ? near_o / kq : far_o) < limit) { hit_d = i; break; }
-                }
-            }
-            if (hit_l > 0 && hit_r > 0 && hit_d > 0) near_hit = true;
-        }
-    }
-    mask[id.xy] = near_hit ? 1.0 : 0.0;""")
-
-warp("        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {0, 0, 0}};",
-     "        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {(g_settings.cp_hud && g_settings.cp_sight_fill && cp_engine::is_cyberpunk()) ? (1u | (cp_engine::is_ads() ? 2u : 0u)) : 0u, 0, 0}};")
 
 # Fractional HUD compositing + generated-frame translucent background recovery in ps_compose.
 edit("shaders.h",

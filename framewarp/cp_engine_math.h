@@ -228,15 +228,12 @@ struct DrawAheadRing {
     // Match on_plane_cameras scene camera against recent handoffs.
     // Returns: 2 = first-person drawn ahead (restore weapon plane to out_own_q),
     //          1 = matched non-led or non-FP, 3 = matched un-predicted own, 0 = unmatched.
-    int match_plane_camera(const Axes& scene_axes, double out_own_q[4],
-                           double* out_lead_yaw = nullptr, double* out_lead_pitch = nullptr) const {
+    int match_plane_camera(const Axes& scene_axes, double out_own_q[4]) const {
         for (uint64_t n = 0; n < 16 && n < count; ++n) {
             const HandedEntry& h = entries[(count - 1 - n) % 16];
             const bool led = h.lead_yaw_right != 0.0 || h.lead_pitch_up != 0.0;
             if (apart(h.drawn.fwd, scene_axes.fwd) < 5e-5 && apart(h.drawn.right, scene_axes.right) < 5e-5) {
                 std::memcpy(out_own_q, h.own_q, 4 * sizeof(double));
-                if (out_lead_yaw) *out_lead_yaw = h.lead_yaw_right;
-                if (out_lead_pitch) *out_lead_pitch = h.lead_pitch_up;
                 return (led && h.profile.mode == CamFirst) ? 2 : 1;
             }
             if (led) {
