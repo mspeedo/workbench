@@ -1,0 +1,87 @@
+name: Chasm FrameWarp + MFG
+on:
+  push:
+    branches: [feat/chasmlol-framewarp-mfg]
+    paths: ['chasm/**', '.github/workflows/chasm.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: chasm
+      - uses: actions/checkout@v4
+        with:
+          repository: chasmlol/reflex2-framewarp-reshade
+          ref: d102837cb6f0e0f68f7aacf0ce49b64b58a12385
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mavismmg/MFGAdaUnlock-RenoDx
+          ref: fd738a9c549d570783812e6842df7212c0a2185e
+          path: mfg
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: clshortfuse/renodx
+          ref: 66f4a40362cd7840bc0647734c434670539addb0
+          path: renodx
+          persist-credentials: false
+          sparse-checkout: external
+      - name: Fetch only SDKs used by the DLSS-G target
+        working-directory: renodx
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+        run: |
+          git submodule update --init --depth 1 --jobs 6 external/Streamline external/DLSS external/Detours external/json external/frozen external/gtl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - working-directory: renodx/external/Detours/src
+        run: nmake
+      - name: Prepare chasmlol sources and run FrameWarp tests
+        working-directory: base
+        shell: cmd
+        run: |
+          call scripts\fetch-deps.bat || exit /b 1
+          python ../chasm/integrate.py || exit /b 1
+          call tests\run.bat || exit /b 1
+      - name: Build MFG object
+        run: |
+          cmake -S mfg/tests -B mfg/build -G "Visual Studio 17 2022" -A x64 -DRENODX_SOURCE_DIR="${{ github.workspace }}/renodx"
+          cmake --build mfg/build --config Release --target mfgunlock_addon_compile force_policy_tests --parallel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir mfg/build -C Release -R "^force_policy_tests$" --output-on-failure --no-tests=error
+      - name: Build combined x64 add-on
+        working-directory: base
+        shell: cmd
+        run: call build.bat
+      - name: Verify exports and package
+        run: |
+          $bin = "base/build/FrameWarp.addon64"
+          $exports = dumpbin /exports $bin | Out-String
+          foreach ($sym in "AddonInit","AddonUninit","NAME","DESCRIPTION") {
+            if ($exports -notmatch "\b$sym\b") {throw "Missing $sym"}
+          }
+          mkdir package
+          Copy-Item $bin,base/LICENSE,chasm/START-HERE.md package
+          Copy-Item base/README.md package/FrameWarp.md
+          Copy-Item mfg/LICENSE package/LICENSE-MFG.txt
+          Copy-Item renodx/external/Detours/LICENSE* package/LICENSE-Detours.md
+          Copy-Item base/deps/imgui/LICENSE.txt package/LICENSE-ImGui.txt
+          Copy-Item base/deps/reshade/LICENSE.md package/LICENSE-ReShade.md
+          Get-FileHash $bin | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chasm-FrameWarp-MFG-x64
+          path: package/
+          retention-days: 7
+          if-no-files-found: error
