@@ -1,25 +1,19 @@
 // Cyberpunk 2077 engine-level integration.
-// Engine byte patterns, REDengine camera offsets, native 2.51 camera tracker, and DXIL HUD shader
-// patching adapted from chasmlol/reflex2-framewarp-reshade (MIT License).
+// Engine byte patterns, REDengine camera offsets, and native 2.51 camera tracker
+// adapted from chasmlol/reflex2-framewarp-reshade (MIT License).
 #include "cp_engine.h"
 #include "cp_engine_math.h"
-#include "cp_hud_rebuild.h"
 #include "camera.h"
 #include "common.h"
 #include "hooks.h"
 #include "input_client.h"
-#include "rs.h"
 #include "settings.h"
 
-#include <d3d12.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <mutex>
-#include <string>
-#include <vector>
 
 namespace r2w::cp_engine {
 
@@ -28,7 +22,7 @@ namespace {
 using namespace cp_math;
 
 // ----------------------------------------------------------------------------------------------------
-// Process guard & early settings sync
+// Process guard
 // ----------------------------------------------------------------------------------------------------
 
 bool check_cyberpunk_exe() {
@@ -40,17 +34,6 @@ bool check_cyberpunk_exe() {
     if (slash && (!base || slash > base)) base = slash;
     const wchar_t* name = base ? base + 1 : path;
     return _wcsicmp(name, L"Cyberpunk2077.exe") == 0;
-}
-
-std::atomic<bool> g_early_settings_loaded{false};
-std::mutex g_early_settings_lock;
-
-void ensure_early_settings() {
-    if (g_early_settings_loaded.load(std::memory_order_acquire)) return;
-    std::lock_guard<std::mutex> lock(g_early_settings_lock);
-    if (g_early_settings_loaded.load(std::memory_order_relaxed)) return;
-    load_settings();
-    g_early_settings_loaded.store(true, std::memory_order_release);
 }
 
 // ----------------------------------------------------------------------------------------------------
@@ -366,7 +349,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     }
 
     const double share = (g_settings.enabled && !profile.pause())
-                             ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.0f))
+                             ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f))
                              : 0.0;
     const bool warp_active = ms_since(g_last_warp_qpc.load(std::memory_order_relaxed)) < 250.0;
     const double reach_sec = g_reach_us.load(std::memory_order_relaxed) * 1e-6;
@@ -379,7 +362,6 @@ void* hk_set_frame_camera(void* frame, void* camera) {
         g_input.read(cur_ix, cur_iy);
         double unread_x = has_look_mouse ? double(cur_ix - look_x) : 0.0;
         double unread_y = has_look_mouse ? double(cur_iy - look_y) : 0.0;
-        // Guard against stale look_x/y after a pause or large jump.
         if (std::fabs(unread_x) > 500.0 || std::fabs(unread_y) > 500.0) unread_x = unread_y = 0.0;
 
         double vel_x = 0.0, vel_y = 0.0;
@@ -549,208 +531,6 @@ void install_engine_hooks() {
     if (g_frame_cam_hooked.load(std::memory_order_relaxed)) install_native_cameras();
 }
 
-// ----------------------------------------------------------------------------------------------------
-// Live DXIL HUD shader patching & companion shown-surface capture
-// ----------------------------------------------------------------------------------------------------
-
-struct HudShaderState {
-    bool tried = false;
-    std::atomic<bool> ready{false};
-    std::vector<unsigned char> patched;
-};
-
-std::mutex g_hud_rebuild_lock;
-HudShaderState g_hud_shaders[2];
-std::atomic<uint64_t> g_hud_pipes[2][4]{};
-std::atomic<uint32_t> g_hud_pipes_made[2]{};
-std::atomic<int> g_hud_rebuilt{0};  // 0 = idle, 1 = patched, 2 = fallback
-std::atomic<bool> g_hud_seen_disabled{false};
-std::mutex g_hud_reason_lock;
-std::string g_hud_reason;
-
-std::atomic<uint32_t> g_bb_width{0}, g_bb_height{0};
-std::atomic<DXGI_FORMAT> g_bb_format{DXGI_FORMAT_UNKNOWN};
-std::atomic<uint64_t> g_exact_hud_frames{0};
-
-DXGI_FORMAT readable_fmt(DXGI_FORMAT f) {
-    switch (f) {
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM;
-        default: return f;
-    }
-}
-
-bool is_hud_surface(DXGI_FORMAT output, DXGI_FORMAT surface) {
-    const DXGI_FORMAT out = readable_fmt(output);
-    const DXGI_FORMAT surf = readable_fmt(surface);
-    if (out == DXGI_FORMAT_R8G8B8A8_UNORM)
-        return surface == DXGI_FORMAT_R8G8B8A8_TYPELESS || surf == DXGI_FORMAT_R8G8B8A8_UNORM;
-    return out == DXGI_FORMAT_R10G10B10A2_UNORM &&
-           (surf == DXGI_FORMAT_R16G16B16A16_FLOAT || surf == DXGI_FORMAT_R10G10B10A2_UNORM);
-}
-
-struct UiSeen {
-    uint64_t pipeline = 0, checked = 0;
-    uint32_t which = 0;
-    struct Target {
-        uint64_t handle = 0;
-        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-    };
-    Target written[4]{};
-    uint32_t next = 0, ran = 0;
-    // Per-command-list cache of UAV barrier resource checks (cleared on reset_command_list).
-    struct DescCache {
-        uint64_t handle = 0;
-        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-        uint8_t match = 0;  // 0 = empty, 1 = non-HUD, 2 = HUD surface
-    };
-    DescCache cache[16]{};
-};
-thread_local UiSeen t_ui;
-
-bool on_create_pipeline(reshade::api::device* dev, reshade::api::pipeline_layout, uint32_t count,
-                        const reshade::api::pipeline_subobject* subobjects) {
-    if (!dev || dev->get_api() != reshade::api::device_api::d3d12) return false;
-    bool changed = false;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (subobjects[i].type != reshade::api::pipeline_subobject_type::compute_shader ||
-            !subobjects[i].data || subobjects[i].count == 0)
-            continue;
-        auto& shader = *const_cast<reshade::api::shader_desc*>(
-            static_cast<const reshade::api::shader_desc*>(subobjects[i].data));
-        const int k = cp_hud_rebuild::known(shader.code, shader.code_size);
-        if (k < 0) continue;
-
-        ensure_early_settings();
-        if (!g_settings.cp_hud || !g_settings.cp_exact_hud) {
-            g_hud_seen_disabled.store(true, std::memory_order_relaxed);
-            continue;
-        }
-
-        HudShaderState& ours = g_hud_shaders[k];
-        {
-            std::lock_guard<std::mutex> lock(g_hud_rebuild_lock);
-            if (!ours.tried) {
-                ours.tried = true;
-                static cp_hud_rebuild::Tools tools;
-                static bool looked = false, found = false;
-                if (!looked) {
-                    looked = true;
-                    found = cp_hud_rebuild::load(module_folder(self_module()), tools);
-                }
-                std::string why = "dxcompiler.dll not next to add-on or in Windows SDK";
-                if (found)
-                    ours.patched = cp_hud_rebuild::rebuild(tools, cp_hud_rebuild::KNOWN[k].kind,
-                                                           shader.code, shader.code_size, why);
-                if (!ours.patched.empty()) {
-                    ours.ready.store(true, std::memory_order_release);
-                    int none = 0;
-                    g_hud_rebuilt.compare_exchange_strong(none, 1);
-                    logf(Log::info, "CP2077 HUD shader %c rebuilt with exact alpha (%zu bytes, DXC from %s)",
-                         cp_hud_rebuild::KNOWN[k].kind, ours.patched.size(), utf8(tools.from).c_str());
-                } else {
-                    g_hud_rebuilt.store(2, std::memory_order_release);
-                    {
-                        std::lock_guard<std::mutex> rlock(g_hud_reason_lock);
-                        g_hud_reason = why;
-                    }
-                    logf(Log::info, "CP2077 HUD shader %c not rebuilt (%s); using fractional fallback",
-                         cp_hud_rebuild::KNOWN[k].kind, why.c_str());
-                }
-            }
-        }
-        if (!ours.ready.load(std::memory_order_acquire)) continue;
-        shader.code = ours.patched.data();
-        shader.code_size = ours.patched.size();
-        changed = true;
-    }
-    return changed;
-}
-
-void on_init_pipeline(reshade::api::device* dev, reshade::api::pipeline_layout, uint32_t count,
-                      const reshade::api::pipeline_subobject* subobjects, reshade::api::pipeline pipeline) {
-    if (!dev || dev->get_api() != reshade::api::device_api::d3d12) return;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (subobjects[i].type != reshade::api::pipeline_subobject_type::compute_shader ||
-            !subobjects[i].data || subobjects[i].count == 0)
-            continue;
-        const auto& shader = *static_cast<const reshade::api::shader_desc*>(subobjects[i].data);
-        if (!shader.code) continue;
-        for (int k = 0; k < 2; ++k) {
-            if (g_hud_shaders[k].ready.load(std::memory_order_acquire) &&
-                shader.code_size == g_hud_shaders[k].patched.size() &&
-                std::memcmp(static_cast<const unsigned char*>(shader.code) + 4,
-                            g_hud_shaders[k].patched.data() + 4, 16) == 0) {
-                g_hud_pipes[k][g_hud_pipes_made[k].fetch_add(1, std::memory_order_relaxed) & 3]
-                    .store(pipeline.handle, std::memory_order_relaxed);
-            }
-        }
-    }
-}
-
-void on_bind_pipeline(reshade::api::command_list*, reshade::api::pipeline_stage, reshade::api::pipeline pipeline) {
-    if (g_hud_rebuilt.load(std::memory_order_relaxed) != 1) return;
-    t_ui.pipeline = pipeline.handle;
-}
-
-bool on_draw_or_dispatch_indirect(reshade::api::command_list*, reshade::api::indirect_command,
-                                  reshade::api::resource, uint64_t, uint32_t, uint32_t) {
-    if (g_hud_rebuilt.load(std::memory_order_relaxed) != 1) return false;
-    UiSeen& s = t_ui;
-    if (s.pipeline != s.checked) {
-        s.checked = s.pipeline;
-        s.which = 0;
-        for (int k = 0; k < 2; ++k)
-            for (int j = 0; j < 4; ++j)
-                if (s.pipeline != 0 && g_hud_pipes[k][j].load(std::memory_order_relaxed) == s.pipeline)
-                    s.which = 1u << k;
-    }
-    s.ran |= s.which;
-    return false;
-}
-
-void on_barrier(reshade::api::command_list*, uint32_t count, const reshade::api::resource* resources,
-                const reshade::api::resource_usage* before, const reshade::api::resource_usage* after) {
-    if (g_hud_rebuilt.load(std::memory_order_relaxed) != 1 || !g_settings.cp_hud || !g_settings.cp_exact_hud) return;
-    const uint32_t w = g_bb_width.load(std::memory_order_relaxed);
-    const uint32_t h = g_bb_height.load(std::memory_order_relaxed);
-    const DXGI_FORMAT out_fmt = g_bb_format.load(std::memory_order_relaxed);
-    if (!w || !h) return;
-    UiSeen& s = t_ui;
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint64_t handle = resources[i].handle;
-        if (!handle) continue;
-        if (after[i] != reshade::api::resource_usage::unordered_access) {
-            if (s.ran == 0 && before && before[i] == reshade::api::resource_usage::unordered_access) {
-                for (auto& c : s.written)
-                    if (c.handle == handle) c = {};
-            }
-            continue;
-        }
-        auto& slot = s.cache[(handle >> 6) & 15u];
-        DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
-        if (slot.handle == handle && slot.match != 0) {
-            if (slot.match == 1) continue;
-            fmt = slot.format;
-        } else {
-            const D3D12_RESOURCE_DESC desc = reinterpret_cast<ID3D12Resource*>(handle)->GetDesc();
-            const bool ok = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
-                            desc.DepthOrArraySize == 1 && desc.MipLevels == 1 && desc.Width == w && desc.Height == h &&
-                            is_hud_surface(out_fmt, desc.Format);
-            slot = {handle, desc.Format, uint8_t(ok ? 2 : 1)};
-            if (!ok) continue;
-            fmt = desc.Format;
-        }
-        s.written[s.next++ & 3] = {handle, fmt};
-        s.ran = 0;
-    }
-}
-
-void on_reset_command_list(reshade::api::command_list*) { t_ui = UiSeen{}; }
-
-bool g_events_registered = false;
 std::atomic<bool> g_hooks_tried{false};
 std::mutex g_poll_lock;
 
@@ -765,28 +545,6 @@ bool is_cyberpunk() {
     return yes;
 }
 
-void register_events() {
-    if (!is_cyberpunk() || g_events_registered) return;
-    g_events_registered = true;
-    reshade::register_event<reshade::addon_event::create_pipeline>(on_create_pipeline);
-    reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_or_dispatch_indirect);
-    reshade::register_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::register_event<reshade::addon_event::reset_command_list>(on_reset_command_list);
-}
-
-void unregister_events() {
-    if (!g_events_registered) return;
-    g_events_registered = false;
-    reshade::unregister_event<reshade::addon_event::reset_command_list>(on_reset_command_list);
-    reshade::unregister_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_or_dispatch_indirect);
-    reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-    reshade::unregister_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::unregister_event<reshade::addon_event::create_pipeline>(on_create_pipeline);
-}
-
 void poll() {
     if (!is_cyberpunk() || !g_settings.cp_hud) return;
     if (g_hooks_tried.load(std::memory_order_acquire)) return;
@@ -797,42 +555,6 @@ void poll() {
 }
 
 void shutdown() { restore_vtable_slots(); }
-
-void set_backbuffer_info(uint32_t width, uint32_t height, DXGI_FORMAT format) {
-    g_bb_width.store(width, std::memory_order_relaxed);
-    g_bb_height.store(height, std::memory_order_relaxed);
-    g_bb_format.store(format, std::memory_order_relaxed);
-}
-
-ID3D12Resource* take_exact_hud_surface(ID3D12GraphicsCommandList* list, ID3D12Resource* scene) {
-    UiSeen& s = t_ui;
-    const uint32_t ran = s.ran;
-    UiSeen::Target written[4];
-    std::memcpy(written, s.written, sizeof(written));
-    s.ran = 0;
-    std::memset(s.written, 0, sizeof(s.written));
-    if (!list || !scene || !g_settings.cp_hud || !g_settings.cp_exact_hud ||
-        g_hud_rebuilt.load(std::memory_order_relaxed) != 1 || ran != 3)
-        return nullptr;
-
-    const DXGI_FORMAT format = scene->GetDesc().Format;
-    const DXGI_FORMAT output = g_bb_format.load(std::memory_order_relaxed);
-    bool with_scene = false;
-    uint64_t shown = 0;
-    int others = 0;
-    for (const auto& c : written) {
-        if (c.format != format) continue;
-        if (c.handle == reinterpret_cast<uint64_t>(scene)) {
-            with_scene = true;
-        } else if (c.handle != 0 && c.handle != shown) {
-            shown = c.handle;
-            ++others;
-        }
-    }
-    if (!with_scene || others != 1 || !is_hud_surface(output, format)) return nullptr;
-    g_exact_hud_frames.fetch_add(1, std::memory_order_relaxed);
-    return reinterpret_cast<ID3D12Resource*>(shown);
-}
 
 bool match_streamline_camera(const float fwd[3], const float right[3], const float pos[3], bool pos_ok,
                              float& lead_yaw_right, float& lead_pitch_up, int64_t& handed_qpc, int& mode) {
@@ -870,26 +592,14 @@ Status status() {
     st.planes_hooked = g_planes_hooked.load(std::memory_order_relaxed);
     st.gun_update_found = g_camera_update != nullptr;
     st.native_cam_ready = g_native_ready.load(std::memory_order_relaxed);
-    st.hud_rebuilt = g_hud_rebuilt.load(std::memory_order_relaxed);
     st.cam_mode = kCamModeNames[unsigned(g_active_mode.load(std::memory_order_relaxed)) & 3u];
     st.reach_ms = float(g_reach_us.load(std::memory_order_relaxed) * 1e-3);
     st.ahead_turned = g_ahead_turned.load(std::memory_order_relaxed);
     st.gun_held = g_gun_held.load(std::memory_order_relaxed);
-    st.exact_hud_frames = g_exact_hud_frames.load(std::memory_order_relaxed);
     if (st.look_hooked) {
         std::lock_guard<std::mutex> lock(g_look_lock);
         st.live_zoom = float(g_look.zoom);
         st.live_sens_ok = g_look.current_sensitivity(st.live_yaw_deg, st.live_pitch_deg);
-    }
-    if (st.hud_rebuilt == 1) {
-        std::snprintf(st.hud_reason, sizeof(st.hud_reason), "active (shaders A+B patched)");
-    } else if (st.hud_rebuilt == 2) {
-        std::lock_guard<std::mutex> lock(g_hud_reason_lock);
-        std::snprintf(st.hud_reason, sizeof(st.hud_reason), "fallback (%s)", g_hud_reason.c_str());
-    } else if (g_hud_seen_disabled.load(std::memory_order_relaxed)) {
-        std::snprintf(st.hud_reason, sizeof(st.hud_reason), "restart game to patch HUD shaders (using fallback)");
-    } else {
-        std::snprintf(st.hud_reason, sizeof(st.hud_reason), "waiting for HUD shaders (fallback ready)");
     }
     return st;
 }

@@ -435,11 +435,17 @@ int main() {
         assert(std::fabs(eye_xyz[0] / 131072.0 - (-4.0 * std::sin(0.25))) < 1e-4);
         assert(std::fabs(eye_xyz[1] / 131072.0 - (-4.0 * std::cos(0.25))) < 1e-4);
 
-        // Draw Ahead lead calculation & clamping.
+        // Draw Ahead lead calculation & clamping (supports 0..150%).
         double dy_lead = 0.0, dp_lead = 0.0;
         compute_draw_ahead_lead(0.70, 0.020, 5.0, 0.0, 2000.0, 0.0, 0.002, -0.002, 0.0, 0.0, 0.0, dy_lead, dp_lead);
         // counts = 5 + 2000 * (0.70 * 0.020) = 33 -> 33 * 0.002 = 0.066 rad right.
         assert(std::fabs(dy_lead - 0.066) < 1e-9 && std::fabs(dp_lead) < 1e-9);
+        // Share above 100% (e.g. 125%): counts = 0 + 2000 * (1.25 * 0.020) = 50 -> 0.100 rad.
+        compute_draw_ahead_lead(1.25, 0.020, 0.0, 0.0, 2000.0, 0.0, 0.002, -0.002, 0.0, 0.0, 0.0, dy_lead, dp_lead);
+        assert(std::fabs(dy_lead - 0.100) < 1e-9);
+        // Share above 150% clamps to 150%: counts = 2000 * (1.50 * 0.020) = 60 -> 0.120 rad.
+        compute_draw_ahead_lead(2.00, 0.020, 0.0, 0.0, 2000.0, 0.0, 0.002, -0.002, 0.0, 0.0, 0.0, dy_lead, dp_lead);
+        assert(std::fabs(dy_lead - 0.120) < 1e-9);
         // Clamp at 0.35 rad and pitch clamp at 1.40 rad.
         compute_draw_ahead_lead(1.0, 0.050, 0.0, 0.0, 10000.0, -10000.0, 0.005, -0.005, 0.0, 0.0, 1.35, dy_lead, dp_lead);
         assert(std::fabs(dy_lead - 0.35) < 1e-9);

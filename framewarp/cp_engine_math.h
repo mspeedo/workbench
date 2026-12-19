@@ -349,7 +349,7 @@ inline void compute_draw_ahead_lead(double share, double reach_sec,
     constexpr double kMaxMouseLead = 0.35;
     constexpr double kMaxStickLead = 0.50;
     constexpr double kSteepest = 1.40;
-    const double ahead_sec = std::clamp(share, 0.0, 1.0) * reach_sec;
+    const double ahead_sec = std::clamp(share, 0.0, 1.5) * reach_sec;
     double ly = 0.0, lp = 0.0;
     if (std::isfinite(yaw_rad_per_count) && std::fabs(yaw_rad_per_count) > 1e-8) {
         const double cx = unread_x + vel_x * ahead_sec;

@@ -3,37 +3,21 @@
 //  2. Weapon plane camera restore: keeps the first-person weapon/arms at the un-predicted game rotation.
 //  3. Live look & ADS zoom sensitivity: reads exact per-count sensitivity and zoom directly from the look code.
 //  4. Native 2.51 camera mode tracker: pauses Draw Ahead in cutscenes/transitions and orbits 3rd-person/driving.
-//  5. Live DXIL HUD shader patching: writes exact fractional HUD coverage into the companion shown surface.
 //
-// Engine signatures, native camera offsets, and DXIL patch adapted from chasmlol/reflex2-framewarp-reshade (MIT).
+// Engine signatures and native camera offsets adapted from chasmlol/reflex2-framewarp-reshade (MIT).
 #pragma once
 #include <cstdint>
-#include <dxgiformat.h>
-
-struct ID3D12GraphicsCommandList;
-struct ID3D12Resource;
 
 namespace r2w::cp_engine {
 
 // True only inside Cyberpunk2077.exe (cached on first call; zero hooks/overhead in other games).
 bool is_cyberpunk();
 
-// ReShade pipeline/barrier/bind events for live DXIL HUD shader patching (registered only in Cyberpunk2077.exe).
-void register_events();
-void unregister_events();
-
 // Lazily install Cyberpunk engine hooks once MinHook is ready and g_settings.cp_hud is enabled.
 void poll();
 
 // Restore any patched vtable slots cleanly on unload (before MinHook uninitializes).
 void shutdown();
-
-// Track swapchain resolution and format for matching Cyberpunk's HUD compute pass targets.
-void set_backbuffer_info(uint32_t width, uint32_t height, DXGI_FORMAT format);
-
-// Called when Streamline tags the HUD-less scene (type 2): returns the companion shown texture
-// whose alpha holds exact fractional HUD coverage from the patched DXIL shaders, or nullptr.
-ID3D12Resource* take_exact_hud_surface(ID3D12GraphicsCommandList* list, ID3D12Resource* scene);
 
 // Called from hooks::handle_constants when Streamline receives a frame's camera: matches it
 // against recent Draw Ahead handoffs and returns the applied lead angles (radians, +right/+up).
@@ -54,8 +38,6 @@ struct Status {
     bool planes_hooked = false;
     bool gun_update_found = false;
     bool native_cam_ready = false;
-    int hud_rebuilt = 0;  // 0 = idle/not yet seen, 1 = active (A+B patched), 2 = fallback
-    char hud_reason[160] = {};
     const char* cam_mode = "First person";
     float reach_ms = 0.0f;
     float live_zoom = 1.0f;
@@ -64,7 +46,6 @@ struct Status {
     bool live_sens_ok = false;
     uint64_t ahead_turned = 0;
     uint64_t gun_held = 0;
-    uint64_t exact_hud_frames = 0;
 };
 
 Status status();
