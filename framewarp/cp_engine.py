@@ -270,16 +270,25 @@ edit("warp.cpp",
 """    v.yaw = float(x - c.ref_x) * c.yaw_per_count - (c.base.ok ? c.base.cp_lead_yaw : 0.0f);
     v.pitch = float(y - c.ref_y) * c.pitch_per_count - (c.base.ok ? c.base.cp_lead_pitch : 0.0f);""")
 
-# Slot held[7] -> held[8] for exact HUD companion snapshot; add f.cp_hud for extracted premultiplied HUD + fractional alpha.
+# Slot held[7] -> held[8] for exact HUD companion snapshot; add f.cp_hud & f.cp_exact_scene for 1-pass direct HUD path.
 warp("    ComPtr<ID3D12Resource> held[7];", "    ComPtr<ID3D12Resource> held[8];")
-warp("    ComPtr<ID3D12Resource> cp_color,cp_mode;", "    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;")
-cp_after("warp.cpp", "    ComPtr<ID3D12Resource> cp_src;", "    ComPtr<ID3D12Resource> cp_exact_ui;")
-warp("TagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless,", "TagRing g_tags_cp, g_tags_cp_ui, g_tags_cp_depth, g_tags_hudless,")
+warp("    ComPtr<ID3D12Resource> cp_color,cp_mode;", "    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode,cp_exact_scene;\n    bool cp_direct_ok=false;")
+cp_after("warp.cpp", "    ComPtr<ID3D12Resource> cp_src;", "    ComPtr<ID3D12Resource> cp_exact_ui;\n    bool cp_direct=false;")
+warp("TagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless, g_tags_draw, g_tags_depth, g_tags_motion, g_tags_ui, g_tags_alpha;",
+     "TagRing g_tags_cp, g_tags_cp_ui, g_tags_cp_depth, g_tags_hudless, g_tags_draw, g_tags_depth, g_tags_motion, g_tags_ui, g_tags_alpha;\nstd::atomic<ID3D12Resource*> g_cp_pinned_scene{nullptr};")
 warp("{&g_tags_cp, &g_tags_cp_depth, &g_tags_hudless,", "{&g_tags_cp, &g_tags_cp_ui, &g_tags_cp_depth, &g_tags_hudless,")
-warp("        g_tags_cp = TagRing{};", "        g_tags_cp = TagRing{};\n        g_tags_cp_ui = TagRing{};")
+warp("        g_tags_cp = TagRing{};", "        g_cp_pinned_scene.store(nullptr, std::memory_order_relaxed);\n        g_tags_cp = TagRing{};\n        g_tags_cp_ui = TagRing{};")
 warp("        if (&ring==&g_tags_cp) {", "        if (&ring==&g_tags_cp || &ring==&g_tags_cp_ui) {")
 warp("        if (&ring!=&g_tags_cp) format = typed_format(g_frame.format);",
      "        if (&ring!=&g_tags_cp && &ring!=&g_tags_cp_ui) format = typed_format(g_frame.format);")
+
+# Cap g_tags_cp and g_tags_cp_ui rings to 4 slots (saves ~317 MB VRAM at 3440x1440 FP16) and never overwrite the active MFG group's pinned scene.
+warp("    for (int k = kTagRing; k < kTagRing + kSlots; ++k) {",
+"""    const int cp_cap = (&ring == &g_tags_cp || &ring == &g_tags_cp_ui) ? 4 : kSlots;
+    ID3D12Resource* const cp_pinned = (&ring == &g_tags_cp) ? g_cp_pinned_scene.load(std::memory_order_relaxed) : nullptr;
+    for (int k = kTagRing; k < kTagRing + cp_cap; ++k) {""")
+cp_after("warp.cpp", "        if (e.read_until > done) continue;",
+         "        if (cp_pinned && e.res.Get() == cp_pinned) continue;")
 
 # Pass Latewarp.Backbuffer when supplied (Cyberpunk fractional HUD path, matching chasmlol).
 edit("warp.cpp", "    ID3D12Resource* ui = nullptr;\n    ID3D12Resource* depth = nullptr;",
@@ -293,35 +302,61 @@ warp('    set_subrect(p, "Latewarp.Backbuffer", 0u, 0u);',
 cp_after("warp.cpp", "bool ensure_frame(uint32_t w, uint32_t h, DXGI_FORMAT format) {",
          "    cp_engine::set_backbuffer_info(w, h, format);")
 
-# Allocate f.cp_hud alongside f.cp_color inside ensure_cp_scene.
+# Allocate f.cp_hud alongside f.cp_color (usable as both UAV in fallback kCPScene and RTV1 in 1-pass direct ps_compose, resting in kAllSrv).
 warp("""    if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                         D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
     return f.cp_color && f.cp_mode;""",
-"""    if (!f.cp_hud) f.cp_hud=make_texture(f.w,f.h,kWarpFormat,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                         kNpsr,L"CP2077 extracted HUD layer");
+"""    if (!f.cp_hud) f.cp_hud=make_texture(f.w,f.h,kWarpFormat,
+                                         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                         kAllSrv,L"CP2077 extracted HUD layer");
     if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                         D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
     return f.cp_color && f.cp_hud && f.cp_mode;""")
 
-# Capture companion exact-alpha shown surface right when Streamline tags the HUD-less scene.
+# Capture companion exact-alpha shown surface BEFORE copying g_tags_cp (matching chasmlol order so copy barriers never touch t_ui).
 warp("            const bool copied=paired && snapshot_fg_tag(g_tags_cp,cp);",
-"""            const bool copied=paired && snapshot_fg_tag(g_tags_cp,cp);
-            if (copied && g_settings.cp_exact_hud) {
-                if (ID3D12Resource* shown = cp_engine::take_exact_hud_surface(t.list, t.resource)) {
-                    SlTag ui_tag = cp;
-                    ui_tag.resource = shown;
-                    ui_tag.state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-                    snapshot_fg_tag(g_tags_cp_ui, ui_tag);
-                }
+"""            ID3D12Resource* shown = (paired && g_settings.cp_exact_hud)
+                ? cp_engine::take_exact_hud_surface(t.list, t.resource) : nullptr;
+            const bool copied=paired && snapshot_fg_tag(g_tags_cp,cp);
+            if (copied && shown) {
+                SlTag ui_tag = cp;
+                ui_tag.resource = shown;
+                ui_tag.state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                snapshot_fg_tag(g_tags_cp_ui, ui_tag);
             }""")
 
-# Select companion exact-alpha snapshot alongside cp_src on original frames.
-warp("""            p.cp_src=tag.res;
+# Reset direct-mode pinned scene whenever Cyberpunk HUD state resets or times out.
+cp_after("warp.cpp", "\n        f.last_ui_ok=f.previous_ok=f.color_ok=false;",
+         "        f.cp_direct_ok=false; f.cp_exact_scene.Reset(); g_cp_pinned_scene.store(nullptr,std::memory_order_relaxed);")
+cp_after("warp.cpp", "\n            f.last_ui_ok=f.previous_ok=f.color_ok=false;",
+         "            f.cp_direct_ok=false; f.cp_exact_scene.Reset(); g_cp_pinned_scene.store(nullptr,std::memory_order_relaxed);")
+
+# Select companion exact-alpha snapshot; when encoding is confirmed mode 0 (already PQ) and exact_ui is present,
+# use the 1-pass direct path (bypassing kCPScene and kCoverage, matching chasmlol's GPU cost).
+warp("""    if (g_fg.cadence.original()) {
+        TagEntry tag;
+        auto got=pick_fg_tag(g_tags_cp,p.present_index,g_fg.cadence.place,tag);
+        if ((got==FgTag::found || got==FgTag::late) && tag.snapshot &&
+            tag.res->GetDesc().Width==p.w && tag.res->GetDesc().Height==p.h &&
+            ms_since(tag.qpc)<100.0 && ensure_cp_scene(f)) {
+            p.cp_src=tag.res;
             p.hudless=f.cp_color.Get();
             p.hud_match=2;
-            ++g_fg.tag_copied;""",
-"""            p.cp_src=tag.res;
-            p.hudless=f.cp_color.Get();
+            ++g_fg.tag_copied;
+        }
+    } else if (p.generated && f.color_ok && f.last_ui_ok && f.cp_color &&
+               f.color_index+1==p.present_index && f.mask_index==f.color_index &&
+               ms_since(f.color_time)<100.0) {
+        p.hudless=f.cp_color.Get();
+        p.hud_match=1;
+    }""",
+"""    if (g_fg.cadence.original()) {
+        TagEntry tag;
+        auto got=pick_fg_tag(g_tags_cp,p.present_index,g_fg.cadence.place,tag);
+        if ((got==FgTag::found || got==FgTag::late) && tag.snapshot &&
+            tag.res->GetDesc().Width==p.w && tag.res->GetDesc().Height==p.h &&
+            ms_since(tag.qpc)<100.0 && ensure_cp_scene(f)) {
+            p.cp_src=tag.res;
             p.hud_match=2;
             ++g_fg.tag_copied;
             if (g_settings.cp_exact_hud) {
@@ -332,9 +367,50 @@ warp("""            p.cp_src=tag.res;
                     ms_since(ui_tag.qpc)<100.0) {
                     p.cp_exact_ui=ui_tag.res;
                 }
-            }""")
+            }
+            const bool can_direct = p.cp_exact_ui && f.cp_encoding.mode==0 && f.cp_encoding.uses<60 &&
+                f.color_ok && f.color_index+1==p.present_index;
+            if (can_direct) {
+                ++f.cp_encoding.uses;
+                p.cp_direct=true;
+                p.hudless=p.cp_src.Get();
+                f.cp_exact_scene=p.cp_src;
+                g_cp_pinned_scene.store(p.cp_src.Get(),std::memory_order_relaxed);
+                f.cp_direct_ok=true;
+                f.color_ok=true;
+                f.color_index=p.present_index;
+                f.last_ui_ok=true;
+                f.native_ui=false;
+                f.mask_index=p.present_index;
+                ++g_captures[int(HudSource::streamline)];
+            } else {
+                f.cp_direct_ok=false;
+                f.cp_exact_scene.Reset();
+                g_cp_pinned_scene.store(nullptr,std::memory_order_relaxed);
+                p.hudless=f.cp_color.Get();
+            }
+        }
+    } else if (p.generated && f.color_ok && f.last_ui_ok &&
+               f.color_index+1==p.present_index && f.mask_index==f.color_index &&
+               ms_since(f.color_time)<100.0) {
+        if (f.cp_direct_ok && f.cp_exact_scene && f.cp_hud) {
+            p.cp_direct=true;
+            p.hudless=f.cp_exact_scene.Get();
+            p.hud_match=1;
+        } else if (f.cp_color) {
+            p.hudless=f.cp_color.Get();
+            p.hud_match=1;
+        }
+    }""")
 
-# Bind exact_ui at t2 (kCpSrv + 2) and f.cp_hud at u2 (kCpUav + 2); pass pin_threshold (-1 for exact DXIL alpha).
+# Skip cp_convert (kCPScene) on 1-pass direct frames, while keeping snapshot references held on the slot.
+warp("    if (p.cp_src) cp_convert(p,f,s);",
+"""    if (p.cp_direct) {
+        s.held[0] = p.cp_src ? p.cp_src : f.cp_exact_scene;
+        s.held[7] = p.cp_exact_ui;
+    } else if (p.cp_src) cp_convert(p,f,s);""")
+
+# Bind exact_ui at t2 (kCpSrv + 2) and f.cp_hud at u2 (kCpUav + 2) for fallback / 1-in-60 probe frames.
 warp("""    s.held[0]=p.cp_src;
     write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
     write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));
@@ -350,16 +426,18 @@ warp("""    s.held[0]=p.cp_src;
     write_uav_raw(p.base+kCpUav+1,probe ? f.cp_mode.Get() : nullptr,4);
     write_uav(p.base+kCpUav+2,f.cp_hud.Get(),kWarpFormat);
     barrier(L,f.cp_color.Get(),kNpsr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    barrier(L,f.cp_hud.Get(),kNpsr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);""")
+    barrier(L,f.cp_hud.Get(),kAllSrv,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);""")
 
 cp_after("warp.cpp", "    UINT args[4]={p.w,p.h,1,0};",
 """    const float threshold=p.cp_exact_ui ? -1.f : std::max(0.004f,g_settings.hud_threshold);
     std::memcpy(&args[3],&threshold,4);""")
 
 cp_after("warp.cpp", "    barrier(L,f.cp_color.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kNpsr);",
-         "    barrier(L,f.cp_hud.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kNpsr);")
+         "    barrier(L,f.cp_hud.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kAllSrv);")
 
-# Coverage pass: mode 4 uses cooperative 16x16 tile loader testing fractional alpha > 0.005.
+# Skip kCoverage + GPU stats readback on 1-pass direct frames; keep cooperative mode 4 for fallback/probe frames.
+warp("    p.hud_measured = p.hudless && (!g_fg.on || native || (p.hud_match == 2 && (p.hud_draw || (!recent_native && estimate))));",
+     "    p.hud_measured = !p.cp_direct && p.hudless && (!g_fg.on || native || (p.hud_match == 2 && (p.hud_draw || (!recent_native && estimate))));")
 warp("const uint32_t mode = native ?", "const uint32_t mode = p.cp_src ? 4u : native ?")
 
 # Update kCPScene, kCoverage, and ps_compose in shaders.h.
@@ -402,7 +480,7 @@ edit("shaders.h",
     converted[id.xy]=float4(rgb,alpha);
     hud_out[id.xy]=float4(hud_rgb,alpha);""")
 
-# Cooperative shared-memory tile loader in kCoverage for mode 4 (Cyberpunk fractional alpha).
+# Cooperative shared-memory tile loader in kCoverage for mode 4 (Cyberpunk fractional alpha fallback/probe).
 cp_after("shaders.h", "groupshared uint g_count;", "groupshared uint cp_tile[576];")
 edit("shaders.h", "    if (gi == 0) g_count = 0;\n    GroupMemoryBarrierWithGroupSync();",
 """    if (gi == 0) g_count = 0;
@@ -420,11 +498,43 @@ edit("shaders.h", "                [branch] if (mode >= 2) {",
                     if (cp_tile[uint(int(gi / 16) + y + r) * span + uint(int(gi % 16) + x + r)] != 0) a = 1;
                 } else if (mode >= 2) {""")
 
-# Fractional HUD compositing + generated-frame translucent background recovery in ps_compose.
+# Direct 1-pass Exact HUD compositing (bits 16u/32u) and fractional fallback compositing (bits 4u/8u) in ps_compose.
 edit("shaders.h",
 """    const float4 m = warped.Load(p);
     float a = 0;""",
 """    const float4 m = warped.Load(p);
+    [branch] if ((mask_flags & 16u) != 0u) {
+        // 1-pass direct Exact HUD on real frame (t1 = PQ scene, t4 = exact_ui alpha; writes f.gen + f.cp_hud).
+        const float alpha = saturate(prior_or_scene.Load(p).a);
+        const float3 clean = saturate(ui.Load(p).rgb);
+        float3 hud_rgb;
+        if (alpha > 0.001) {
+            hud_rgb = saturate(m.rgb - (1.0 - alpha) * clean);
+        } else {
+            float3 add_d = max(0.0, m.rgb - clean);
+            float add_g = max(add_d.r, max(add_d.g, add_d.b));
+            hud_rgb = add_d * smoothstep(2.0 / 255.0, 6.0 / 255.0, add_g);
+        }
+        Composed o;
+        o.color = float4(clean, 1.0);
+        o.ui = float4(hud_rgb, alpha);
+        return o;
+    }
+    [branch] if ((mask_flags & 32u) != 0u) {
+        // 1-pass direct Exact HUD on generated MFG frame (t1 = real PQ scene, t4 = f.cp_hud).
+        const float4 hud_layer = prior_or_scene.Load(p);
+        const float alpha = saturate(hud_layer.a);
+        const float3 clean = saturate(ui.Load(p).rgb);
+        float3 scene = m.rgb;
+        if (alpha > 0.001 || any(hud_layer.rgb > 0.001)) {
+            const float3 rec = saturate((m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));
+            scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));
+        }
+        Composed o;
+        o.color = float4(scene, 1.0);
+        o.ui = float4(hud_layer.rgb, alpha);
+        return o;
+    }
     [branch] if ((mask_flags & 4u) != 0u) {
         const bool valid = mask_count[mask_slot] <= max_hud_pixels;
         const float4 hud_layer = valid ? prior_or_scene.Load(p) : float4(0, 0, 0, 0);
@@ -446,7 +556,7 @@ edit("shaders.h",
     }
     float a = 0;""")
 
-# Pass extra mask_flags bits (4u = cp_fractional, 8u = cp_real) via set_blit_params and bind f.cp_hud in record_compose.
+# Pass extra mask_flags bits (4u=cp_frac, 8u=cp_real, 16u=cp_direct_real, 32u=cp_direct_gen) via set_blit_params.
 warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32_t convert, uint32_t w, uint32_t h, ID3D12Resource* matrix,
                      D3D12_GPU_DESCRIPTOR_HANDLE table, bool hud_limit = true, uint32_t mask_slot = 0, bool previous = false,
                      bool protect_repeats = false) {
@@ -469,16 +579,28 @@ warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32
         uint32_t(previous) | (protect_repeats ? 2u : 0u) | extra_flags};""")
 
 warp("    write_srv(table + 4, previous ? f.previous_ui.Get() : nullptr, kMaskFormat);",
-"""    const bool cp_frac = f.cp_active && f.cp_hud != nullptr;
-    write_srv(table + 4, cp_frac ? f.cp_hud.Get() : previous ? f.previous_ui.Get() : nullptr,
-              cp_frac ? kWarpFormat : kMaskFormat);""")
+"""    const bool cp_direct_real = p.cp_direct && p.cp_src != nullptr && p.cp_exact_ui != nullptr;
+    const bool cp_direct_gen = p.cp_direct && !cp_direct_real && f.cp_hud != nullptr;
+    const bool cp_frac = !p.cp_direct && f.cp_active && f.cp_hud != nullptr;
+    write_srv(table + 4, cp_direct_real ? p.cp_exact_ui.Get() : (cp_direct_gen || cp_frac) ? f.cp_hud.Get() :
+              previous ? f.previous_ui.Get() : nullptr,
+              (cp_direct_real || cp_direct_gen || cp_frac) ? kWarpFormat : kMaskFormat);""")
 
 cp_after("warp.cpp", "        L->ResourceBarrier(4, b);",
-         "        if (cp_frac) barrier(L, f.cp_hud.Get(), kNpsr, kAllSrv);")
+         "        if (cp_direct_real) barrier(L, p.cp_exact_ui.Get(), kNpsr, kAllSrv);")
 warp("    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode);",
-     "    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode, cp_frac ? (4u | (p.cp_src ? 8u : 0u)) : 0u);")
+     "    const uint32_t cp_flags = cp_direct_real ? 16u : cp_direct_gen ? 32u : cp_frac ? (4u | (p.cp_src ? 8u : 0u)) : 0u;\n    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode, cp_flags);")
 cp_after("warp.cpp", "        L->ResourceBarrier(4, a);",
-         "        if (cp_frac) barrier(L, f.cp_hud.Get(), kAllSrv, kNpsr);")
+         "        if (cp_direct_real) barrier(L, p.cp_exact_ui.Get(), kAllSrv, kNpsr);")
+
+# Route direct real frames' UI output directly into f.cp_hud (reused read-only on generated frames; already kAllSrv).
+warp("    const bool composed = g_fg.on && record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr);",
+"""    ID3D12Resource* const cp_ui_out = (p.cp_direct && p.cp_src && f.cp_hud) ? f.cp_hud.Get() : f.ui.Get();
+    const bool composed = g_fg.on && record_compose(p, f.gen.Get(), cp_ui_out, kNpsr);""")
+warp("    write_srv(p.base + kBlitSrv + 1, p.hud_used ? f.ui.Get() : nullptr, p.hud_used ? kWarpFormat : DXGI_FORMAT_R8G8B8A8_UNORM);",
+     "    write_srv(p.base + kBlitSrv + 1, p.hud_used ? cp_ui_out : nullptr, p.hud_used ? kWarpFormat : DXGI_FORMAT_R8G8B8A8_UNORM);")
+warp("    in.ui = p.hud_used ? f.ui.Get() : nullptr;",
+     "    in.ui = p.hud_used ? cp_ui_out : nullptr;")
 
 # Pass Backbuffer to Latewarp on Cyberpunk HDR10 composed frames so Latewarp blends fractional UIColorAlpha identically to chasmlol.
 cp_after("warp.cpp", "    in.hudless = composed ? f.gen.Get() : p.hud_used ? p.hudless : f.bb_copy.Get();",

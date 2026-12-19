@@ -372,8 +372,8 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     const double reach_sec = g_reach_us.load(std::memory_order_relaxed) * 1e-6;
 
     double lead_yaw = 0.0, lead_pitch = 0.0;
-    if (share > 0.001 && level && last_level && look_active && sens_ok && warp_active &&
-        reach_sec >= 0.001 && reach_sec <= 0.100) {
+    if (share > 0.001 && level && last_level && look_active && camera::follows_mouse() != 0 &&
+        sens_ok && warp_active && reach_sec >= 0.001 && reach_sec <= 0.100) {
         // Estimate short-window mouse velocity (5 ms window, zeroed once mouse stops).
         int64_t cur_ix = 0, cur_iy = 0;
         g_input.read(cur_ix, cur_iy);
@@ -600,6 +600,13 @@ struct UiSeen {
     };
     Target written[4]{};
     uint32_t next = 0, ran = 0;
+    // Per-command-list cache of UAV barrier resource checks (cleared on reset_command_list).
+    struct DescCache {
+        uint64_t handle = 0;
+        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+        uint8_t match = 0;  // 0 = empty, 1 = non-HUD, 2 = HUD surface
+    };
+    DescCache cache[16]{};
 };
 thread_local UiSeen t_ui;
 
@@ -649,7 +656,7 @@ bool on_create_pipeline(reshade::api::device* dev, reshade::api::pipeline_layout
                         std::lock_guard<std::mutex> rlock(g_hud_reason_lock);
                         g_hud_reason = why;
                     }
-                    logf(Log::info, "CP2077 HUD shader %c not rebuilt (%s); using FP16-vs-PQ fallback",
+                    logf(Log::info, "CP2077 HUD shader %c not rebuilt (%s); using fractional fallback",
                          cp_hud_rebuild::KNOWN[k].kind, why.c_str());
                 }
             }
@@ -713,20 +720,30 @@ void on_barrier(reshade::api::command_list*, uint32_t count, const reshade::api:
     if (!w || !h) return;
     UiSeen& s = t_ui;
     for (uint32_t i = 0; i < count; ++i) {
-        if (!resources[i].handle) continue;
+        const uint64_t handle = resources[i].handle;
+        if (!handle) continue;
         if (after[i] != reshade::api::resource_usage::unordered_access) {
             if (s.ran == 0 && before && before[i] == reshade::api::resource_usage::unordered_access) {
                 for (auto& c : s.written)
-                    if (c.handle == resources[i].handle) c = {};
+                    if (c.handle == handle) c = {};
             }
             continue;
         }
-        const D3D12_RESOURCE_DESC desc = reinterpret_cast<ID3D12Resource*>(resources[i].handle)->GetDesc();
-        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
-            desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.Width != w || desc.Height != h)
-            continue;
-        if (!is_hud_surface(out_fmt, desc.Format)) continue;
-        s.written[s.next++ & 3] = {resources[i].handle, desc.Format};
+        auto& slot = s.cache[(handle >> 6) & 15u];
+        DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+        if (slot.handle == handle && slot.match != 0) {
+            if (slot.match == 1) continue;
+            fmt = slot.format;
+        } else {
+            const D3D12_RESOURCE_DESC desc = reinterpret_cast<ID3D12Resource*>(handle)->GetDesc();
+            const bool ok = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
+                            desc.DepthOrArraySize == 1 && desc.MipLevels == 1 && desc.Width == w && desc.Height == h &&
+                            is_hud_surface(out_fmt, desc.Format);
+            slot = {handle, desc.Format, uint8_t(ok ? 2 : 1)};
+            if (!ok) continue;
+            fmt = desc.Format;
+        }
+        s.written[s.next++ & 3] = {handle, fmt};
         s.ran = 0;
     }
 }
