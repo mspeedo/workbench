@@ -15,6 +15,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <unknwn.h>
+#include <objidl.h>
+#include <oleauto.h>
 #include <dxcapi.h>
 #include <wrl/client.h>
 #include <cstring>
