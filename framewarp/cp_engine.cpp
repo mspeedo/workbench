@@ -443,7 +443,6 @@ void* hk_plane_cameras(void* a, void* b, void* frame) {
 
     auto* const at = static_cast<uint8_t*>(frame);
     const uint8_t* const scene = at + 224;
-    uint8_t* const weapon = at + 224 + 992 * 2;
 
     const bool probing = g_probe_state.load(std::memory_order_relaxed) == 2;
     if (!probing && (!g_settings.cp_gun_still || !g_camera_update)) return res;
@@ -493,15 +492,19 @@ void* hk_plane_cameras(void* a, void* b, void* frame) {
     }
 
     if (!g_settings.cp_gun_still || !g_camera_update) return res;
-    if (std::memcmp(scene + 0x10, weapon + 0x10, 16) != 0) return res;
-    if ((weapon[921] & 1) != 0) return res;
+    if (match != 2) return res;
 
-    if (match == 2) {
-        const float back[4] = {float(own_q[0]), float(own_q[1]), float(own_q[2]), float(own_q[3])};
-        std::memcpy(weapon + 0x10, back, sizeof(back));
-        g_camera_update(weapon);
-        g_gun_held.fetch_add(1, std::memory_order_relaxed);
+    const float back[4] = {float(own_q[0]), float(own_q[1]), float(own_q[2]), float(own_q[3])};
+    bool held = false;
+    for (int p = 2; p <= 3; ++p) {
+        uint8_t* const plane = at + 224 + 992 * p;
+        if (std::memcmp(scene + 0x10, plane + 0x10, 16) != 0) continue;
+        if ((plane[921] & 1) != 0) continue;
+        std::memcpy(plane + 0x10, back, sizeof(back));
+        g_camera_update(plane);
+        held = true;
     }
+    if (held) g_gun_held.fetch_add(1, std::memory_order_relaxed);
     return res;
 }
 
