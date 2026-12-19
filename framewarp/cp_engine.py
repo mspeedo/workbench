@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_engine_math.h", "cp_engine.h", "cp_engine.cpp"]:
+for name in ["cp_engine_math.h", "cp_engine_probe.h", "cp_engine.h", "cp_engine.cpp"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -35,6 +35,23 @@ cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
 # 3. Lifecycle and Game-specific -> Cyberpunk 2077 UI in main.cpp.
 cp_after("main.cpp", '#include "camera.h"', '#include "cp_engine.h"')
 edit("main.cpp", "            hooks::shutdown();", "            cp_engine::shutdown();\n            hooks::shutdown();")
+edit("main.cpp", "    hud::on_present(g_warp.present_count());",
+     "    if (cp_engine::tick_probe()) hud::request_trace();\n    hud::on_present(g_warp.present_count());")
+
+# During the 2-frame D3D12 trace only (zero overhead when not tracing), split draw runs on pipeline switches
+# so ReShade.log shows every distinct PSO pass on screen-sized targets.
+edit("hud_capture.cpp",
+"""    ListState& s = list_state(cmd);
+    s.pipeline = pipe.handle;""",
+"""    ListState& s = list_state(cmd);
+    if (s.run_draws && s.pipeline != pipe.handle) {
+        const uint64_t keep_res = s.run_res;
+        const uint64_t keep_frame = s.run_frame;
+        flush_run(s);
+        s.run_res = keep_res;
+        s.run_frame = keep_frame;
+    }
+    s.pipeline = pipe.handle;""")
 
 # Replace the Game-specific -> Cyberpunk 2077 UI block with unified master toggle, preset button, and engine controls.
 edit("main.cpp",
@@ -126,6 +143,17 @@ edit("main.cpp",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
                         static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
                 }
+                if (ImGui::Button("Dump CP2077 hooks & passes (in 4s)")) cp_engine::request_probe();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("After 4 seconds, captures 3 live rendering-plane frames, engine code/RTTI vtables to CP2077_Probe.txt (next to Cyberpunk2077.exe), and a 2-frame per-PSO D3D12 HUD trace to ReShade.log. Close ReShade, ADS with a holo sight at a world marker, and pan the camera slightly.");
+                if (cs.probe_state == 1)
+                    ImGui::TextColored(kWarn, "Probe armed (%.1fs): close ReShade, ADS holo sight, look at marker & move mouse.", cs.probe_countdown);
+                else if (cs.probe_state == 2)
+                    ImGui::TextColored(kWarn, "Probe capturing...");
+                else if (cs.probe_state == 3)
+                    ImGui::TextColored(kGood, "Probe done: upload CP2077_Probe.txt + ReShade.log.");
+                else if (cs.probe_state == 4)
+                    ImGui::TextColored(kWarn, "Probe failed to write CP2077_Probe.txt.");
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }

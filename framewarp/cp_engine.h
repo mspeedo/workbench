@@ -31,6 +31,12 @@ void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc);
 // Live zoom-adjusted sensitivity from Cyberpunk's look function (deg/count, reflex2warp sign convention).
 bool live_sensitivity(float& yaw_deg, float& pitch_deg);
 
+// Arm a 4-second delayed diagnostic capture (writes CP2077_Probe.txt + triggers 2-frame D3D12 HUD trace).
+void request_probe();
+
+// Called once per present; returns true on the frame the 4s countdown fires so caller can trigger hud::request_trace().
+bool tick_probe();
+
 struct Status {
     bool is_cyberpunk = false;
     bool frame_cam_hooked = false;
@@ -46,6 +52,8 @@ struct Status {
     bool live_sens_ok = false;
     uint64_t ahead_turned = 0;
     uint64_t gun_held = 0;
+    int probe_state = 0;       // 0=idle, 1=countdown, 2=capturing, 3=done, 4=failed
+    float probe_countdown = 0.0f;
 };
 
 Status status();
