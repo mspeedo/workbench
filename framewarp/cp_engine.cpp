@@ -436,6 +436,7 @@ std::atomic<int> g_probe_state{0};  // 0=idle, 1=countdown, 2=capturing, 3=done,
 std::atomic<int> g_probe_snap_count{0};
 std::atomic<int64_t> g_probe_fire_qpc{0};
 std::atomic<int64_t> g_probe_cap_start_qpc{0};
+std::atomic<bool> g_ads_active{false};
 
 void* hk_plane_cameras(void* a, void* b, void* frame) {
     void* const res = g_orig_plane_cameras(a, b, frame);
@@ -443,6 +444,11 @@ void* hk_plane_cameras(void* a, void* b, void* frame) {
 
     auto* const at = static_cast<uint8_t*>(frame);
     const uint8_t* const scene = at + 224;
+    const uint8_t* const wplane = at + 224 + 992 * 2;
+    float scene_zoom = 1.0f, weapon_zoom = 1.0f;
+    std::memcpy(&scene_zoom, scene + 44, 4);
+    std::memcpy(&weapon_zoom, wplane + 44, 4);
+    g_ads_active.store(weapon_zoom > 1.05f || scene_zoom > 1.05f, std::memory_order_relaxed);
 
     const bool probing = g_probe_state.load(std::memory_order_relaxed) == 2;
     if (!probing && (!g_settings.cp_gun_still || !g_camera_update)) return res;
@@ -637,6 +643,17 @@ bool live_sensitivity(float& yaw_deg, float& pitch_deg) {
         return false;
     std::lock_guard<std::mutex> lock(g_look_lock);
     return g_look.current_sensitivity(yaw_deg, pitch_deg);
+}
+
+bool is_ads() {
+    if (!is_cyberpunk() || !g_settings.cp_hud) return false;
+    if (g_planes_hooked.load(std::memory_order_relaxed))
+        return g_ads_active.load(std::memory_order_relaxed);
+    if (g_look_hooked.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(g_look_lock);
+        return g_look.zoom > 1.05;
+    }
+    return false;
 }
 
 void request_probe() {

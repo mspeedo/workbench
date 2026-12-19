@@ -31,6 +31,9 @@ void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc);
 // Live zoom-adjusted sensitivity from Cyberpunk's look function (deg/count, reflex2warp sign convention).
 bool live_sensitivity(float& yaw_deg, float& pitch_deg);
 
+// True while aiming down sights in Cyberpunk (updated every frame from plane_cameras / look_turn zoom).
+bool is_ads();
+
 // Arm a 4-second delayed diagnostic capture (writes CP2077_Probe.txt + triggers 2-frame D3D12 HUD trace).
 void request_probe();
 
