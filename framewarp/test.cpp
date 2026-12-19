@@ -4,6 +4,7 @@
 #include "src/fresh_mouse.h"
 #include "src/input_fusion.h"
 #include "src/cp_encoding.h"
+#include "src/cp_engine_math.h"
 int main() {
     {
         r2w::CpEncoding c;
@@ -283,6 +284,166 @@ int main() {
             rate.record(t, qhz);
         }
         assert(rate.hz(qhz) > 120.0 && rate.hz(qhz) < 130.0);
+    }
+    // Cyberpunk 2077 engine math: Draw Ahead quaternion sign convention, ring matching,
+    // FreshMouse lead cancellation, live look/ADS zoom sensitivity, and 3rd-person orbit.
+    {
+        using namespace r2w::cp_math;
+        // Identity REDengine Z-up quaternion: right=(1,0,0), fwd=(0,1,0), up=(0,0,1).
+        const double id[4] = {0.0, 0.0, 0.0, 1.0};
+        const Axes a0 = axes_from_quat(id);
+        assert(apart(a0.right, {1, 0, 0}) < 1e-12);
+        assert(apart(a0.fwd, {0, 1, 0}) < 1e-12);
+        assert(apart(a0.up, {0, 0, 1}) < 1e-12);
+
+        // +yaw_right turns toward +X (right); +pitch_up tilts toward +Z (up).
+        double q_yaw[4], q_pitch[4], q_both[4];
+        apply_draw_ahead_quat(id, 0.20, 0.0, q_yaw);
+        const Axes ay = axes_from_quat(q_yaw);
+        assert(std::fabs(ay.fwd.x - std::sin(0.20)) < 1e-12);
+        assert(std::fabs(ay.fwd.y - std::cos(0.20)) < 1e-12);
+        assert(std::fabs(ay.fwd.z) < 1e-12);
+
+        apply_draw_ahead_quat(id, 0.0, 0.15, q_pitch);
+        const Axes ap = axes_from_quat(q_pitch);
+        assert(std::fabs(ap.fwd.z - std::sin(0.15)) < 1e-12);
+        assert(std::fabs(ap.fwd.y - std::cos(0.15)) < 1e-12);
+
+        // Verify turned_axes matches apply_draw_ahead_quat for an arbitrary initial pose.
+        double q_init[4];
+        apply_draw_ahead_quat(id, -0.73, 0.21, q_init);
+        const Axes own = axes_from_quat(q_init);
+        apply_draw_ahead_quat(q_init, 0.14, -0.09, q_both);
+        const Axes drawn_q = axes_from_quat(q_both);
+        const Axes drawn_b = turned_axes(own, 0.14, -0.09);
+        assert(apart(drawn_q.fwd, drawn_b.fwd) < 1e-12);
+        assert(apart(drawn_q.right, drawn_b.right) < 1e-12);
+        assert(apart(drawn_q.up, drawn_b.up) < 1e-12);
+
+        // DrawAheadRing matching for Streamline constants and weapon plane restore.
+        DrawAheadRing ring;
+        HandedEntry e1;
+        e1.drawn = drawn_q;
+        std::memcpy(e1.own_q, q_init, sizeof(q_init));
+        e1.pos[0] = 10.0; e1.pos[1] = 20.0; e1.pos[2] = 1.5;
+        e1.lead_yaw_right = 0.14;
+        e1.lead_pitch_up = -0.09;
+        e1.handed_qpc = 123456789;
+        e1.profile = {CamFirst, 0, {}, false};
+        ring.push(e1);
+
+        // Second entry with same orientation but 5 cm away: pos disambiguates.
+        HandedEntry e2 = e1;
+        e2.pos[0] = 10.05;
+        e2.lead_yaw_right = 0.08;
+        e2.handed_qpc = 123556789;
+        ring.push(e2);
+
+        const float sl_fwd[3] = {float(drawn_q.fwd.x), float(drawn_q.fwd.y), float(drawn_q.fwd.z)};
+        const float sl_right[3] = {float(drawn_q.right.x), float(drawn_q.right.y), float(drawn_q.right.z)};
+        const float sl_pos[3] = {10.0005f, 20.0f, 1.5f};
+        float ly = 0.f, lp = 0.f;
+        int64_t hq = 0;
+        int mode = -1;
+        assert(ring.match_streamline(sl_fwd, sl_right, sl_pos, true, ly, lp, hq, mode));
+        assert(std::fabs(ly - 0.14f) < 1e-6f && std::fabs(lp - (-0.09f)) < 1e-6f);
+        assert(hq == 123456789 && mode == int(CamFirst));
+
+        double restored_q[4] = {};
+        assert(ring.match_plane_camera(drawn_q, restored_q) == 2);
+        for (int i = 0; i < 4; ++i) assert(std::fabs(restored_q[i] - q_init[i]) < 1e-12);
+        assert(ring.match_plane_camera(own, restored_q) == 3);
+
+        // Non-FP entry should return 1 (do not override weapon plane in TPP/driving).
+        DrawAheadRing ring_tpp;
+        HandedEntry et = e1;
+        et.profile = {CamDrive, 42, {0, -4.0, 1.0}, true};
+        ring_tpp.push(et);
+        assert(ring_tpp.match_plane_camera(drawn_q, restored_q) == 1);
+
+        // Exact FreshMouse lead cancellation on real frames, generated MFG frames, and sudden stop.
+        const float own_prev = 1.00f, own_curr = 1.20f;
+        const float lead_prev = 0.07f, lead_curr = 0.09f;
+        const float drawn_prev = own_prev + lead_prev;
+        const float drawn_curr = own_curr + lead_curr;
+        const float sens = 0.001f;
+        const int64_t marker_x = 1000, live_x = 1130;  // +0.13 rad since marker
+        const float delta = float(live_x - marker_x) * sens;
+        // Real frame (t = 1): final = drawn_curr + warp == own_curr + delta.
+        {
+            r2w::FreshMouse ref;
+            ref.marker = 10000; ref.x = marker_x; ref.y = 0;
+            ref.to_marker_yaw = 0.0f - lead_curr;
+            float wy = 0.f, wp = 0.f;
+            assert(r2w::fresh_rotation(ref, 15000, 10000000, live_x, 0, sens, -sens, wy, wp));
+            assert(std::fabs((drawn_curr + wy) - (own_curr + delta)) < 1e-6f);
+            // Sudden stop (live_x == marker_x): warp reverses lead_curr cleanly, zero overshoot.
+            assert(r2w::fresh_rotation(ref, 15000, 10000000, marker_x, 0, sens, -sens, wy, wp));
+            assert(std::fabs((drawn_curr + wy) - own_curr) < 1e-6f);
+        }
+        // Generated MFG frames at t = 0.25, 0.50, 0.75: final == own_curr + delta identically.
+        for (float t : {0.25f, 0.50f, 0.75f}) {
+            const float cam_t = drawn_prev + (drawn_curr - drawn_prev) * t;
+            const float motion_to_end = drawn_curr - cam_t;
+            r2w::FreshMouse ref;
+            ref.marker = 10000; ref.x = marker_x; ref.y = 0;
+            ref.to_marker_yaw = motion_to_end - lead_curr;
+            float wy = 0.f, wp = 0.f;
+            assert(r2w::fresh_rotation(ref, 15000, 10000000, live_x, 0, sens, -sens, wy, wp));
+            assert(std::fabs((cam_t + wy) - (own_curr + delta)) < 1e-6f);
+        }
+        // Group delta for reconcile_marker_bias recovers exact un-predicted own_curr - own_prev.
+        const float group_drawn = drawn_curr - drawn_prev;
+        const float group_own = group_drawn - (lead_curr - lead_prev);
+        assert(std::fabs(group_own - (own_curr - own_prev)) < 1e-6f);
+
+        // Live look sensitivity + ADS zoom scaling & menu-pause detection.
+        LookSensTracker look;
+        // Mouse right (+100) -> out_heading = -12 deg => +0.12 deg/count.
+        // Mouse down (+50 => CameraMouseY = -50) -> out_pitch = -6 deg => -0.12 deg/count.
+        look.on_look(-12.0, -6.0, 100.0, -50.0, false, 0.016, 2.0, 1000, 500, 200);
+        float sy = 0.f, sp = 0.f;
+        assert(look.current_sensitivity(sy, sp));
+        assert(std::fabs(sy - 0.12f) < 1e-5f && std::fabs(sp - (-0.12f)) < 1e-5f);
+        // Zoom doubles from 2x to 4x without mouse movement -> sensitivity halves immediately.
+        look.on_look(0.0, 0.0, 0.0, 0.0, false, 0.016, 4.0, 2000, 500, 200);
+        assert(look.current_sensitivity(sy, sp));
+        assert(std::fabs(sy - 0.06f) < 1e-5f && std::fabs(sp - (-0.06f)) < 1e-5f);
+        // Single-call check & menu pause (0 calls).
+        double sty = 0.0, stp = 0.0;
+        int64_t lx = 0, ly_m = 0;
+        bool has_lm = false;
+        assert(!look.consume_frame(sty, stp, lx, ly_m, has_lm));  // 2 calls above -> not single
+        assert(!look.consume_frame(sty, stp, lx, ly_m, has_lm));  // 0 calls -> menu paused
+        look.on_look(-3.0, 1.5, 50.0, -25.0, false, 0.016, 1.0, 3000, 550, 225);
+        assert(look.consume_frame(sty, stp, lx, ly_m, has_lm) && has_lm && lx == 550 && ly_m == 225);
+        // Inverted Y test: CameraMouseY = -25, out_pitch = +1.5 => +0.06 deg/count (positive!).
+        assert(look.current_sensitivity(sy, sp) && std::fabs(sp - 0.06f) < 1e-5f);
+
+        // Third-person CamMatcher & translate_eye orbit test.
+        CamMatcher matcher;
+        CamPose drive{CamDrive, 99, {0.0, -4.0, 0.0}, true};
+        matcher.record({drive, {0.0, -4.0, 0.0}, a0, 10000});
+        CamPose first_sel = matcher.select(a0, {0.0, -4.0, 0.0}, 11000);
+        assert(first_sel.mode == CamDrive && !first_sel.valid);  // first frame in new mode pauses
+        matcher.record({drive, {0.0, -4.0, 0.0}, a0, 20000});
+        CamPose second_sel = matcher.select(a0, {0.0, -4.0, 0.0}, 21000);
+        assert(second_sel.mode == CamDrive && second_sel.valid);
+        int32_t eye_xyz[3] = {0, int32_t(-4 * 131072), 0};
+        assert(translate_eye(second_sel, a0, turned_axes(a0, 0.25, 0.0), eye_xyz));
+        // Turning right by 0.25 rad orbits eye behind anchor (-4*fwd) to (-4*sin(0.25), -4*cos(0.25), 0).
+        assert(std::fabs(eye_xyz[0] / 131072.0 - (-4.0 * std::sin(0.25))) < 1e-4);
+        assert(std::fabs(eye_xyz[1] / 131072.0 - (-4.0 * std::cos(0.25))) < 1e-4);
+
+        // Draw Ahead lead calculation & clamping.
+        double dy_lead = 0.0, dp_lead = 0.0;
+        compute_draw_ahead_lead(0.70, 0.020, 5.0, 0.0, 2000.0, 0.0, 0.002, -0.002, 0.0, 0.0, 0.0, dy_lead, dp_lead);
+        // counts = 5 + 2000 * (0.70 * 0.020) = 33 -> 33 * 0.002 = 0.066 rad right.
+        assert(std::fabs(dy_lead - 0.066) < 1e-9 && std::fabs(dp_lead) < 1e-9);
+        // Clamp at 0.35 rad and pitch clamp at 1.40 rad.
+        compute_draw_ahead_lead(1.0, 0.050, 0.0, 0.0, 10000.0, -10000.0, 0.005, -0.005, 0.0, 0.0, 1.35, dy_lead, dp_lead);
+        assert(std::fabs(dy_lead - 0.35) < 1e-9);
+        assert(std::fabs(dp_lead - 0.05) < 1e-9);
     }
 }
 

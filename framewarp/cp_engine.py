@@ -1,0 +1,326 @@
+# Applied after cp_fast.py.
+# Integrates Cyberpunk 2077 engine enhancements adapted from chasmlol/reflex2-framewarp-reshade (MIT)
+# under Game-specific -> Cyberpunk 2077 (gated to Cyberpunk2077.exe, zero overhead elsewhere):
+#   1. Draw Ahead camera prediction (with exact FreshMouse & mouse_view lead cancellation)
+#   2. Weapon plane camera restore (keeps first-person gun steady while world renders ahead)
+#   3. Live look & ADS zoom sensitivity hook
+#   4. Native 2.51 camera mode tracker (FP / TPP / Driving / Transition)
+#   5. Live DXIL HUD compute shader patching for exact fractional HUD coverage (with automatic fallback)
+
+def cp_after(file, key, extra):
+    edit(file, key, key + "\n" + extra)
+
+# 1. Copy new Cyberpunk engine module files into src/ and add to CMakeLists.txt.
+for name in ["cp_hud_rebuild.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp"]:
+    Path("src/" + name).write_text(insert(name), encoding="utf-8")
+
+cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
+edit("../CMakeLists.txt", "target_link_libraries(reflex2warp PRIVATE minhook)",
+     "target_link_libraries(reflex2warp PRIVATE minhook advapi32)")
+edit("../CMakeLists.txt",
+     "    src/camera.cpp src/hooks.cpp src/input_client.cpp src/overlay.cpp src/settings.cpp)",
+     "    src/camera.cpp src/cp_engine.cpp src/hooks.cpp src/input_client.cpp src/overlay.cpp src/settings.cpp)")
+edit("../CMakeLists.txt", "target_link_libraries(check_composite PRIVATE minhook d3d12)",
+     "target_link_libraries(check_composite PRIVATE minhook d3d12 advapi32)")
+
+# 2. Settings & INI persistence (nested under Game-specific -> Cyberpunk 2077).
+cp_after("settings.h", "    bool cp_fast = true;",
+"""    float cp_draw_ahead = 0.70f;
+    bool cp_gun_still = true;
+    bool cp_native_look = true;
+    bool cp_exact_hud = true;""")
+cp_after("settings.cpp", '    f("CyberpunkFastHUD", s.cp_fast);',
+"""    f("CyberpunkDrawAhead", s.cp_draw_ahead);
+    f("CyberpunkGunStill", s.cp_gun_still);
+    f("CyberpunkNativeLook", s.cp_native_look);
+    f("CyberpunkExactHUD", s.cp_exact_hud);""")
+cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
+         "    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.0f);")
+
+# 3. Lifecycle, ReShade events, and Game-specific -> Cyberpunk 2077 UI in main.cpp.
+cp_after("main.cpp", '#include "camera.h"', '#include "cp_engine.h"')
+cp_after("main.cpp", "            hud::register_events();", "            cp_engine::register_events();")
+cp_after("main.cpp", "            hud::unregister_events();", "            cp_engine::unregister_events();")
+edit("main.cpp", "            hooks::shutdown();", "            cp_engine::shutdown();\n            hooks::shutdown();")
+
+# Replace the Game-specific -> Cyberpunk 2077 UI block with unified master toggle + engine controls.
+edit("main.cpp",
+'''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
+        changed(ImGui::Checkbox("Cyberpunk 2077 HUD fix (experimental)", &s.cp_hud));
+        ImGui::SetItemTooltip("HDR10 with Frame Generation in the game's frames. Matches the temporary FP16 scene to the real picture and reuses the mask during interpolation. Overrides the generic HUD switches.");
+        if (s.cp_hud) {
+            ImGui::Indent();
+            changed(ImGui::Checkbox("Optimized HUD composition", &s.cp_fast));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Combine HUD and rotation filtering during fresh mouse turns. Disable to compare the original HUD fix.");
+            ImGui::Unindent();
+        }
+        if (s.cp_hud) ImGui::TextWrapped("Check Advanced > Debug > Tint the HUD. Look for CP2077 HUD in ReShade.log for matching and conversion results.");
+    }''',
+'''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
+        changed(ImGui::Checkbox("Cyberpunk 2077 enhancements", &s.cp_hud));
+        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): engine-level Draw Ahead, weapon plane stabilization, live ADS zoom sensitivity, exact DXIL HUD alpha (with FP16-vs-PQ fallback), and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
+        if (s.cp_hud) {
+            ImGui::Indent();
+            changed(ImGui::SliderFloat("Draw Ahead (reduces blur behind gun)", &s.cp_draw_ahead, 0.0f, 1.0f, s.cp_draw_ahead < 0.01f ? "off" : "%.0f%%", 0));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rotates Cyberpunk's world camera ahead before rendering so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges. 70% recommended.");
+            ImGui::BeginDisabled(s.cp_draw_ahead < 0.01f);
+            changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering plane to the un-predicted game rotation so the gun and arms stay rock-steady while the world renders ahead.");
+            ImGui::EndDisabled();
+            changed(ImGui::Checkbox("Live look & ADS zoom sensitivity", &s.cp_native_look));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
+            changed(ImGui::Checkbox("Exact HUD alpha (DXIL shader patch)", &s.cp_exact_hud));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Patches Cyberpunk's two HUD compute shaders at startup via dxcompiler.dll (+ dxil.dll) for exact fractional HUD alpha. Automatically falls back to the FP16-vs-PQ diff mask if unavailable. Requires game restart when toggled.");
+            changed(ImGui::Checkbox("Optimized HUD composition", &s.cp_fast));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Combine HUD and rotation filtering during fresh mouse turns. Disable to compare the original HUD fix.");
+            const cp_engine::Status cs = cp_engine::status();
+            if (cs.is_cyberpunk) {
+                ImGui::TextColored(cs.frame_cam_hooked ? kGood : kWarn,
+                    "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | 2.51 Cam %s",
+                    cs.frame_cam_hooked ? "OK" : "off",
+                    (cs.planes_hooked && cs.gun_update_found) ? "OK" : "off",
+                    cs.look_hooked ? "OK" : "off",
+                    cs.native_cam_ready ? cs.cam_mode : "FP fallback");
+                if (cs.frame_cam_hooked) {
+                    ImGui::TextDisabled("Reach %.1f ms | Ahead frames %llu | Gun stabilized %llu | Zoom %.2fx",
+                        cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
+                        static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
+                }
+                ImGui::TextColored(cs.hud_rebuilt == 1 ? kGood : kWarn,
+                    "Exact HUD alpha: %s (%llu frames)", cs.hud_reason,
+                    static_cast<unsigned long long>(cs.exact_hud_frames));
+            } else {
+                ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
+            }
+            ImGui::Unindent();
+        }
+    }''')
+
+# 4. Camera fields (cp_lead_yaw, cp_lead_pitch, cp_has_lead, cp_handed_qpc) & step/lerp updates.
+cp_after("camera.h", "    uint32_t batch_size = 0;  // generated pictures plus the original, if this camera was uniquely matched",
+"""    float cp_lead_yaw = 0.0f, cp_lead_pitch = 0.0f;  // Cyberpunk Draw Ahead applied before render (rad, +right/+up)
+    bool cp_has_lead = false;
+    int64_t cp_handed_qpc = 0;""")
+cp_after("camera.h", "    int64_t t = 0;       // the frame's input time (FrameCam::input_qpc)",
+"""    float cp_lead_yaw = 0.0f, cp_lead_pitch = 0.0f;
+    bool cp_has_lead = false;""")
+
+# Subtract Draw Ahead lead difference inside camera::step() so judge() & measure() see un-predicted game turns.
+edit("camera.cpp",
+"""    const double chord = std::sqrt(n2);
+    const double degrees = 2.0 * std::asin(std::min(1.0, chord * 0.5)) * kDegrees;
+    double along_right = 0.0, along_up = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        along_right += dF[i] * double(a.right[i]);
+        along_up += dF[i] * double(a.up[i]);
+    }
+    const double yaw = along_right / std::max(0.2, std::cos(double(a.pitch))) * kDegrees;
+    const double pitch = along_up * kDegrees;""",
+"""    const double chord = std::sqrt(n2);
+    double along_right = 0.0, along_up = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        along_right += dF[i] * double(a.right[i]);
+        along_up += dF[i] * double(a.up[i]);
+    }
+    const double yaw = along_right / std::max(0.2, std::cos(double(a.pitch))) * kDegrees -
+                       double(b.cp_lead_yaw - a.cp_lead_yaw) * kDegrees;
+    const double pitch = along_up * kDegrees - double(b.cp_lead_pitch - a.cp_lead_pitch) * kDegrees;
+    const double degrees = (a.cp_has_lead || b.cp_has_lead)
+                               ? std::hypot(yaw, pitch)
+                               : 2.0 * std::asin(std::min(1.0, chord * 0.5)) * kDegrees;""")
+
+cp_after("camera.cpp", "    o.t = c.input_qpc;",
+"""    o.cp_lead_yaw = c.cp_lead_yaw;
+    o.cp_lead_pitch = c.cp_lead_pitch;
+    o.cp_has_lead = c.cp_has_lead;""")
+
+cp_after("camera.cpp", "    r.t = a.t + int64_t(double(b.t - a.t) * double(t));",
+"""    r.cp_has_lead = a.cp_has_lead || b.cp_has_lead;
+    r.cp_lead_yaw = a.cp_lead_yaw + (b.cp_lead_yaw - a.cp_lead_yaw) * t;
+    r.cp_lead_pitch = a.cp_lead_pitch + (b.cp_lead_pitch - a.cp_lead_pitch) * t;""")
+
+# 5. Wire cp_engine::poll() and match_streamline_camera() into hooks.cpp.
+cp_after("hooks.cpp", '#include "camera.h"', '#include "cp_engine.h"')
+edit("hooks.cpp", "    camera::on_constants(c);\n\n    static std::atomic<int> logged{0};",
+"""    if (c.orientation_ok) {
+        int cp_mode = 0;
+        if (cp_engine::match_streamline_camera(c.fwd, c.right, c.pos, c.position_ok,
+                                               c.cp_lead_yaw, c.cp_lead_pitch, c.cp_handed_qpc, cp_mode)) {
+            c.cp_has_lead = (c.cp_lead_yaw != 0.0f || c.cp_lead_pitch != 0.0f);
+        }
+    }
+    camera::on_constants(c);
+
+    static std::atomic<int> logged{0};""")
+cp_after("hooks.cpp", "    update_dlss_folder();", "    cp_engine::poll();")
+
+# 6. Wire Draw Ahead lead cancellation, live ADS zoom sensitivity, reach timing, and exact DXIL HUD alpha into warp.cpp & shaders.h.
+cp_after("warp.cpp", '#include "cp_encoding.h"', '#include "cp_engine.h"')
+
+# Non-FG mouse_view cancels Draw Ahead lead cleanly too.
+edit("warp.cpp",
+"""    v.yaw = float(x - c.ref_x) * c.yaw_per_count;
+    v.pitch = float(y - c.ref_y) * c.pitch_per_count;""",
+"""    v.yaw = float(x - c.ref_x) * c.yaw_per_count - (c.base.ok ? c.base.cp_lead_yaw : 0.0f);
+    v.pitch = float(y - c.ref_y) * c.pitch_per_count - (c.base.ok ? c.base.cp_lead_pitch : 0.0f);""")
+
+# Slot held[7] -> held[8] for exact HUD companion snapshot.
+warp("    ComPtr<ID3D12Resource> held[7];", "    ComPtr<ID3D12Resource> held[8];")
+cp_after("warp.cpp", "    bool cp_fast_active=false;", "    bool cp_exact_ok=false;")
+cp_after("warp.cpp", "    ComPtr<ID3D12Resource> cp_src;", "    ComPtr<ID3D12Resource> cp_exact_ui;")
+warp("TagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless,", "TagRing g_tags_cp, g_tags_cp_ui, g_tags_cp_depth, g_tags_hudless,")
+warp("{&g_tags_cp, &g_tags_cp_depth, &g_tags_hudless,", "{&g_tags_cp, &g_tags_cp_ui, &g_tags_cp_depth, &g_tags_hudless,")
+warp("        g_tags_cp = TagRing{};", "        g_tags_cp = TagRing{};\n        g_tags_cp_ui = TagRing{};")
+warp("        if (&ring==&g_tags_cp) {", "        if (&ring==&g_tags_cp || &ring==&g_tags_cp_ui) {")
+warp("        if (&ring!=&g_tags_cp) format = typed_format(g_frame.format);",
+     "        if (&ring!=&g_tags_cp && &ring!=&g_tags_cp_ui) format = typed_format(g_frame.format);")
+
+# Inform cp_engine of swapchain backbuffer dimensions and format.
+cp_after("warp.cpp", "bool ensure_frame(uint32_t w, uint32_t h, DXGI_FORMAT format) {",
+         "    cp_engine::set_backbuffer_info(w, h, format);")
+
+# Capture companion exact-alpha shown surface right when Streamline tags the HUD-less scene.
+warp("            const bool copied=paired && snapshot_fg_tag(g_tags_cp,cp);",
+"""            const bool copied=paired && snapshot_fg_tag(g_tags_cp,cp);
+            if (copied && g_settings.cp_exact_hud) {
+                if (ID3D12Resource* shown = cp_engine::take_exact_hud_surface(t.list, t.resource)) {
+                    SlTag ui_tag = cp;
+                    ui_tag.resource = shown;
+                    ui_tag.state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    snapshot_fg_tag(g_tags_cp_ui, ui_tag);
+                }
+            }""")
+
+# Select companion exact-alpha snapshot alongside cp_src on original frames.
+warp("""            p.cp_src=tag.res;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;""",
+"""            p.cp_src=tag.res;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;
+            f.cp_exact_ok=false;
+            if (g_settings.cp_exact_hud) {
+                TagEntry ui_tag;
+                auto ui_got=pick_fg_tag(g_tags_cp_ui,p.present_index,g_fg.cadence.place,ui_tag);
+                if ((ui_got==FgTag::found || ui_got==FgTag::late) && ui_tag.snapshot &&
+                    ui_tag.res->GetDesc().Width==p.w && ui_tag.res->GetDesc().Height==p.h &&
+                    ms_since(ui_tag.qpc)<100.0) {
+                    p.cp_exact_ui=ui_tag.res;
+                    f.cp_exact_ok=true;
+                }
+            }""")
+
+# Bind exact_ui at t2 (kCpSrv + 2) and signal exact alpha mode with pin_threshold = -1.f.
+warp("""    s.held[0]=p.cp_src;
+    write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
+    write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));""",
+"""    s.held[0]=p.cp_src;
+    s.held[7]=p.cp_exact_ui;
+    write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
+    write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));
+    write_srv(p.base+kCpSrv+2,p.cp_exact_ui.Get(),kWarpFormat);""")
+
+warp("    const float threshold=g_settings.cp_fast ? std::max(.001f,g_settings.hud_threshold) : 0.f;",
+     "    const float threshold=p.cp_exact_ui ? -1.f : (g_settings.cp_fast ? std::max(.001f,g_settings.hud_threshold) : 0.f);")
+
+# Coverage pass: mode 5 tests exact fractional alpha > 0.01 (mode 4 remains diff threshold >= 1).
+warp("const uint32_t mode = p.cp_src && g_settings.cp_fast ? 4u : native ?",
+     "const uint32_t mode = p.cp_src && g_settings.cp_fast ? (p.cp_exact_ui ? 5u : 4u) : native ?")
+
+# Update kCPScene, kCoverage, and ps_cp in shaders.h.
+edit("shaders.h", "Texture2D<float4> finished : register(t1);",
+     "Texture2D<float4> finished : register(t1);\nTexture2D<float4> exact_ui : register(t2);")
+edit("shaders.h",
+"""    float pin=1;
+    if (pin_threshold>0) {
+        float3 err=abs(rgb-finished.Load(int3(id.xy,0)).rgb);
+        float d=max(err.r,max(err.g,err.b));
+        pin=d>pin_threshold ? 1 : min(.999,d/pin_threshold);
+    }""",
+"""    float pin=1;
+    if (pin_threshold<0) {
+        pin=saturate(exact_ui.Load(int3(id.xy,0)).a);
+    } else if (pin_threshold>0) {
+        float3 err=abs(rgb-finished.Load(int3(id.xy,0)).rgb);
+        float d=max(err.r,max(err.g,err.b));
+        pin=d>pin_threshold ? 1 : min(.999,d/pin_threshold);
+    }""")
+edit("shaders.h",
+"""    if (mode==4) {
+        int2 origin=int2(id.xy)-int2(gi%16,gi/16)-int(radius);
+        for (uint n=gi;n<span*span;n+=256) {
+            int2 at=clamp(origin+int2(n%span,n/span),int2(0,0),int2(size)-1);
+            cp_tile[n]=hudless.Load(int3(at,0)).a>=1 ? 1u : 0u;
+        }
+    }""",
+"""    if (mode==4 || mode==5) {
+        int2 origin=int2(id.xy)-int2(gi%16,gi/16)-int(radius);
+        const float cut = mode==5 ? 0.01 : 1.0;
+        for (uint n=gi;n<span*span;n+=256) {
+            int2 at=clamp(origin+int2(n%span,n/span),int2(0,0),int2(size)-1);
+            cp_tile[n]=hudless.Load(int3(at,0)).a>=cut ? 1u : 0u;
+        }
+    }""")
+edit("shaders.h", "[branch] if (mode==4) {", "[branch] if (mode==4 || mode==5) {")
+edit("shaders.h", "pin=smoothstep(.35,1.0,ui.Load(p).a);",
+     "pin=(mask_flags&4u)!=0u ? saturate(ui.Load(p).a) : smoothstep(.35,1.0,ui.Load(p).a);")
+
+# Pass exact_alpha flag (mask_flags bit 2) in set_blit_params.
+warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32_t convert, uint32_t w, uint32_t h, ID3D12Resource* matrix,
+                     D3D12_GPU_DESCRIPTOR_HANDLE table, bool hud_limit = true, uint32_t mask_slot = 0, bool previous = false,
+                     bool protect_repeats = false) {
+    struct {
+        uint32_t view, convert;
+        float w, h, strength;
+        uint32_t max_hud_pixels, slot, mask_flags;
+    } c{view, convert, float(w), float(h), std::clamp(g_settings.edge_blur, 0.0f, 2.0f),
+        hud_limit ? uint32_t(w * h * std::clamp(g_settings.hud_max_coverage, 0.0f, 1.0f)) : 0xFFFFFFFFu, mask_slot,
+        uint32_t(previous) | (protect_repeats ? 2u : 0u)};""",
+"""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32_t convert, uint32_t w, uint32_t h, ID3D12Resource* matrix,
+                     D3D12_GPU_DESCRIPTOR_HANDLE table, bool hud_limit = true, uint32_t mask_slot = 0, bool previous = false,
+                     bool protect_repeats = false, bool exact_alpha = false) {
+    struct {
+        uint32_t view, convert;
+        float w, h, strength;
+        uint32_t max_hud_pixels, slot, mask_flags;
+    } c{view, convert, float(w), float(h), std::clamp(g_settings.edge_blur, 0.0f, 2.0f),
+        hud_limit ? uint32_t(w * h * std::clamp(g_settings.hud_max_coverage, 0.0f, 1.0f)) : 0xFFFFFFFFu, mask_slot,
+        uint32_t(previous) | (protect_repeats ? 2u : 0u) | (exact_alpha ? 4u : 0u)};""")
+
+warp("set_blit_params(L, view, filter_candidate?3u:0u, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv), true, f.mask_slot);",
+     "set_blit_params(L, view, filter_candidate?3u:0u, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv), true, f.mask_slot, false, false, fused && f.cp_exact_ok);")
+
+# Use live ADS-zoom-adjusted sensitivity in make_cam when Cyberpunk look hook is active.
+warp("""    float yaw = 0.0f, pitch = 0.0f;
+    const char* source = "";
+    camera::sensitivity(yaw, pitch, &source);""",
+"""    float yaw = 0.0f, pitch = 0.0f;
+    const char* source = "";
+    if (cp_engine::live_sensitivity(yaw, pitch)) {
+        source = "Cyberpunk live look";
+    } else {
+        camera::sensitivity(yaw, pitch, &source);
+    }""")
+
+# FreshMouse: allow live look sensitivity immediately and cancel Draw Ahead lead identically!
+warp("""            camera::follows_mouse() == 1 &&
+            (!g_settings.sens_auto || camera::measured().yaw_ok)) {""",
+"""            camera::follows_mouse() == 1 &&
+            (!g_settings.sens_auto || camera::measured().yaw_ok ||
+             std::strcmp(st.sens_source, "Cyberpunk live look") == 0)) {""")
+
+warp("""                ref.to_marker_yaw = motion.yaw;
+                ref.to_marker_pitch = motion.pitch;""",
+"""                ref.to_marker_yaw = motion.yaw - end.cp_lead_yaw;
+                ref.to_marker_pitch = motion.pitch - end.cp_lead_pitch;""")
+
+warp("""                    ref.group_yaw = group_motion.yaw;
+                    ref.group_pitch = group_motion.pitch;""",
+"""                    ref.group_yaw = group_motion.yaw - (end.cp_lead_yaw - g_fg.prev.base.cp_lead_yaw);
+                    ref.group_pitch = group_motion.pitch - (end.cp_lead_pitch - g_fg.prev.base.cp_lead_pitch);""")
+
+# Keep Draw Ahead armed while Frame Warp is actively warping and update reach latency on real frames.
+cp_after("warp.cpp", "    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
+         "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);")
