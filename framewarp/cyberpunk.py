@@ -31,7 +31,7 @@ warp("    ComPtr<ID3D12Resource> stats, readback;","""    ComPtr<ID3D12Resource>
     bool cp_pending=false;
     uint64_t cp_epoch=0;
     ComPtr<ID3D12Resource> stats, readback;""")
-warp("        s.readback.Reset();","        s.cp_readback.Reset(); s.cp_pending=false;\n        s.readback.Reset();")
+warp("        s.readback.Reset();","        s.cp_readback.Reset(); s.cp_pending=false; s.cp_epoch=0;\n        s.readback.Reset();")
 Path("src/cp_encoding.h").write_text(insert("cp_encoding.h"),encoding="utf-8")
 warp('#include "warp.h"', '#include "warp.h"\n#include "cp_encoding.h"')
 warp("struct Frame {","""struct Frame {
@@ -119,3 +119,5 @@ warp("    if (g_fg.on && g_settings.hud_enable && !p.hud_used) ++g_fg.bare;", " 
 # If a CP frame fails the coverage test, don't combine an old mask with
 # this potentially unrelated new scene.
 warp("    const bool previous = f.previous_ok && p.hud_match == 2", "    const bool previous = !f.cp_active && f.previous_ok && p.hud_match == 2")
+warp("    if (FAILED(L->Close())) {\n        s.stats_pending = false;\n        s.probe_qpc = 0;",
+     "    if (FAILED(L->Close())) {\n        s.stats_pending = false;\n        s.cp_pending = false;\n        s.cp_epoch = 0;\n        s.probe_qpc = 0;")

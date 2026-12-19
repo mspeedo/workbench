@@ -58,24 +58,25 @@ void cp_select(Prep& p,Frame& f) {
 
 void cp_convert(Prep& p,Frame& f,Slot& s) {
     auto* L=p.L;
+    static uint64_t serial=0;
+    const unsigned cached=f.cp_encoding.begin(++serial,f.color_ok && f.color_index+1==p.present_index);
+    s.cp_epoch=f.cp_encoding.epoch;
+    const bool probe=cached>=7;
     s.held[0]=p.cp_src;
     write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
     write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));
     write_uav(p.base+kCpUav,f.cp_color.Get(),kWarpFormat);
-    write_uav_raw(p.base+kCpUav+1,f.cp_mode.Get(),4);
+    write_uav_raw(p.base+kCpUav+1,probe ? f.cp_mode.Get() : nullptr,4);
     barrier(L,f.cp_color.Get(),kNpsr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (probe) barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     L->SetPipelineState(g_dev.cp_pso.Get());
     L->SetComputeRootDescriptorTable(1,gpu_at(p.base+kCpSrv));
     L->SetComputeRootDescriptorTable(2,gpu_at(p.base+kCpUav));
-    static uint64_t serial=0;
-    const unsigned cached=f.cp_encoding.begin(++serial,f.color_ok && f.color_index+1==p.present_index);
-    s.cp_epoch=f.cp_encoding.epoch;
     UINT args[4]={p.w,p.h,1,0};
     // 1 selects an encoding, 0 consumes the GPU result, 2..8 supply a cached mode.
-    if (cached<7) args[2]=cached+2;
+    if (!probe) args[2]=cached+2;
     L->SetComputeRoot32BitConstants(0,4,args,0);
-    if (cached>=7) {
+    if (probe) {
         L->Dispatch(1,1,1);
         D3D12_RESOURCE_BARRIER sync{};
         sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -85,9 +86,7 @@ void cp_convert(Prep& p,Frame& f,Slot& s) {
     }
     L->Dispatch((p.w+15)/16,(p.h+15)/16,1);
     barrier(L,f.cp_color.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kNpsr);
-    if (cached<7) {
-        barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
-    } else {
+    if (probe) {
         barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
         if (!s.cp_readback) s.cp_readback=make_buffer(4,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,
                                                       D3D12_RESOURCE_STATE_COPY_DEST,L"CP2077 mode readback");

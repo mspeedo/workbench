@@ -21,21 +21,24 @@ edit("main.cpp",'        ImGui::TextDisabled("Mirrors and softens the scenery at
             if (st.width && st.height) {
                 const auto px=side_bar_width(s.side_bars,s.side_pixels,st.width,st.height,
                     st.vfov_deg*.01745329252f,s.max_angle*.01745329252f,
-                    s.fg_fresh_mouse && s.fg_subpixel && s.edge_blur>.01f);
+                    s.fg_fresh_mouse && s.fg_subpixel && (s.edge_blur>.01f || s.side_bars!=0));
                 ImGui::TextDisabled("%u px per side | %u x %u visible",px,st.width-2*px,st.height);
             }
             ImGui::TextWrapped("Covers the outside of the picture including HUD elements. The center stays at its original scale.");
         }''')
 warp('#include "settings.h"', '#include "settings.h"\n#include "side_bars.h"')
+warp("    bool cp_active=false;", "    bool cp_active=false;\n    float last_matched_vfov=0.f;")
 warp("const float fraction = !c.direct ? 0.025f :", "const float fraction = !c.direct ? normal_turn_budget :")
-warp("? 0.045f : 0.025f;", "? wide_turn_budget : normal_turn_budget;")
+warp("const float budget = (target.rotation_only && g_settings.edge_blur > 0.01f) ? 0.045f : 0.025f;",
+     "const float budget = (target.rotation_only && (g_settings.edge_blur > 0.01f || g_settings.side_bars != 0)) ? wide_turn_budget : normal_turn_budget;")
 warp("void set_blit_params(", """// Only clear the outer strips in the output target. Scissoring the final
 // blit avoids sampling the hidden border without changing the viewport.
 D3D12_RECT visible_area(ID3D12GraphicsCommandList* list,D3D12_CPU_DESCRIPTOR_HANDLE rtv,
-                        uint32_t w,uint32_t h,const CamParams& cam) {
+                        uint32_t w,uint32_t h,const CamParams& cam,float vfov_override=0.f) {
     const auto& s=g_settings;
-    const LONG inset=LONG(side_bar_width(s.side_bars,s.side_pixels,w,h,cam.vfov,cam.max_angle,
-                      s.fg_fresh_mouse && s.fg_subpixel && s.edge_blur>.01f));
+    const float vfov=vfov_override>.05f && vfov_override<3.f ? vfov_override : cam.vfov;
+    const LONG inset=LONG(side_bar_width(s.side_bars,s.side_pixels,w,h,vfov,cam.max_angle,
+                      s.fg_fresh_mouse && s.fg_subpixel && (s.edge_blur>.01f || s.side_bars!=0)));
     if (inset) {
         const D3D12_RECT strips[2]={{0,0,inset,LONG(h)},{LONG(w)-inset,0,LONG(w),LONG(h)}};
         const float black[4]={0.f,0.f,0.f,1.f};
@@ -45,19 +48,22 @@ D3D12_RECT visible_area(ID3D12GraphicsCommandList* list,D3D12_CPU_DESCRIPTOR_HAN
 }
 
 void set_blit_params(""")
+warp("    fg_camera(p, cam);\n    if(observe && bench.mode>=6) {",
+     "    fg_camera(p, cam);\n    if (p.cam_match && cam.vfov>.05f && cam.vfov<3.f) f.last_matched_vfov=cam.vfov;\n    if(observe && bench.mode>=6) {")
 warp("        const D3D12_RECT sc{0, 0, LONG(w), LONG(h)};",
-     "        const D3D12_RECT sc=visible_area(L,rtv,w,h,cam);")
+     "        const float bar_vfov=(!p.cam_match && f.last_matched_vfov>.05f) ? f.last_matched_vfov : cam.vfov;\n        const D3D12_RECT sc=visible_area(L,rtv,w,h,cam,bar_vfov);")
 warp("        const D3D12_RECT sc{0, 0, LONG(td.Width), LONG(td.Height)};",
      "        const D3D12_RECT sc=visible_area(L,rtv,uint32_t(td.Width),td.Height,shown.cam);")
 warp("""    }
     const bool captured=trace && present_trace.visual""","""    } else if (g_settings.side_bars && !big_ui) {
-        // A missing camera match in one FG slot must not flash the edges.
+        // A missing camera match in one FG slot must not flash or twitch the edges.
         const auto bar_rtv=rtv_at(UINT(p.slot_index));
         D3D12_RENDER_TARGET_VIEW_DESC desc{};
-        desc.Format=f.format;
+        desc.Format=typed_format(f.format);
         desc.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
         g_dev.dev->CreateRenderTargetView(bb,&desc,bar_rtv);
-        visible_area(L,bar_rtv,w,h,cam);
+        const float bar_vfov=(!p.cam_match && f.last_matched_vfov>.05f) ? f.last_matched_vfov : cam.vfov;
+        visible_area(L,bar_rtv,w,h,cam,bar_vfov);
     }
     const bool captured=trace && present_trace.visual""")
 warp("            st.pivot = g_status.pivot;", """            st.vfov_deg = g_status.vfov_deg;

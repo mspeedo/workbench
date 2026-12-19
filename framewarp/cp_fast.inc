@@ -18,13 +18,20 @@ bool cp_fast_ready(Prep& p,Frame& f,const CamParams& cam) {
         View turn;
         turn.yaw=motion.yaw;
         turn.pitch=motion.pitch;
-        build_matrix(ref,g_fg.prev,turn);
+        CamParams prev_cam=g_fg.prev;
+        prev_cam.aspect=cam.aspect;
+        prev_cam.extra_yaw=0.f;
+        build_matrix(ref,prev_cam,turn);
         if (!finite_matrix(ref)) return false;
     } else {
         for (int i=0;i<4;i++) ref[5*i]=1.f;
     }
-    if (!g_dev.cp_fast_pso) {
-        if (g_dev.cp_fast_failed) return false;
+    const DXGI_FORMAT rt_fmt=typed_format(f.format);
+    if (!g_dev.cp_fast_pso || g_dev.cp_fast_format!=rt_fmt) {
+        if (g_dev.cp_fast_failed && g_dev.cp_fast_format==rt_fmt) return false;
+        if (g_dev.cp_fast_pso) wait_idle();
+        g_dev.cp_fast_pso.Reset();
+        g_dev.cp_fast_format=rt_fmt;
         g_dev.cp_fast_failed=true;
         HMODULE dll=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!dll) return false;
@@ -33,7 +40,7 @@ bool cp_fast_ready(Prep& p,Frame& f,const CamParams& cam) {
         const char* src=shaders::kBlit;
         HRESULT hr=compile ? compile(src,std::strlen(src),"cp_blit",nullptr,nullptr,"ps_cp","ps_5_1",
                        D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors) : E_FAIL;
-        if (SUCCEEDED(hr)) g_dev.cp_fast_pso=make_gfx_pso(code.Get(),&f.format,1);
+        if (SUCCEEDED(hr)) g_dev.cp_fast_pso=make_gfx_pso(code.Get(),&rt_fmt,1);
         if (!g_dev.cp_fast_pso) logf(Log::error,"CP2077 fast HUD pipeline: %s",
                              errors ? static_cast<const char*>(errors->GetBufferPointer()) : "unavailable");
         errors.Reset(); code.Reset(); FreeLibrary(dll);

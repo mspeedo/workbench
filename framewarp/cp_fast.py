@@ -11,8 +11,9 @@ edit("main.cpp",key,'''        if (s.cp_hud) {
             ImGui::Unindent();
         }
 '''+key)
-after("warp.cpp","    bool cp_failed=false;","    ComPtr<ID3D12PipelineState> cp_fast_pso;\n    bool cp_fast_failed=false;")
-after("warp.cpp","    g_dev.cp_pso.Reset(); g_dev.cp_failed=false;","    g_dev.cp_fast_pso.Reset(); g_dev.cp_fast_failed=false;")
+after("warp.cpp","    bool cp_failed=false;","    ComPtr<ID3D12PipelineState> cp_fast_pso;\n    DXGI_FORMAT cp_fast_format=DXGI_FORMAT_UNKNOWN;\n    bool cp_fast_failed=false;")
+after("warp.cpp","    g_dev.cp_pso.Reset(); g_dev.cp_failed=false;","    g_dev.cp_fast_pso.Reset(); g_dev.cp_fast_format=DXGI_FORMAT_UNKNOWN; g_dev.cp_fast_failed=false;")
+after("warp.cpp","                    g_fg.prev.vfov = c.vfov;","                    g_fg.prev.aspect = c.aspect;")
 after("warp.cpp","    bool cp_active=false;","    bool cp_fast_active=false;")
 warp("    if (f.cp_active!=cp_enabled) {",'''    if (f.cp_active!=cp_enabled || (cp_enabled && f.cp_fast_active!=g_settings.cp_fast)) {
         f.cp_fast_active=g_settings.cp_fast;''')
