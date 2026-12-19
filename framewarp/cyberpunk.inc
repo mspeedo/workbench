@@ -68,24 +68,35 @@ void cp_convert(Prep& p,Frame& f,Slot& s) {
     L->SetPipelineState(g_dev.cp_pso.Get());
     L->SetComputeRootDescriptorTable(1,gpu_at(p.base+kCpSrv));
     L->SetComputeRootDescriptorTable(2,gpu_at(p.base+kCpUav));
+    static uint64_t serial=0;
+    const unsigned cached=f.cp_encoding.begin(++serial,f.color_ok && f.color_index+1==p.present_index);
+    s.cp_epoch=f.cp_encoding.epoch;
     UINT args[4]={p.w,p.h,1,0};
+    // 1 selects an encoding, 0 consumes the GPU result, 2..8 supply a cached mode.
+    if (cached<7) args[2]=cached+2;
     L->SetComputeRoot32BitConstants(0,4,args,0);
-    L->Dispatch(1,1,1);
-    D3D12_RESOURCE_BARRIER sync{};
-    sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    sync.UAV.pResource=f.cp_mode.Get();
-    L->ResourceBarrier(1,&sync);
-    L->SetComputeRoot32BitConstant(0,0,2);
+    if (cached>=7) {
+        L->Dispatch(1,1,1);
+        D3D12_RESOURCE_BARRIER sync{};
+        sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        sync.UAV.pResource=f.cp_mode.Get();
+        L->ResourceBarrier(1,&sync);
+        L->SetComputeRoot32BitConstant(0,0,2);
+    }
     L->Dispatch((p.w+15)/16,(p.h+15)/16,1);
     barrier(L,f.cp_color.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kNpsr);
-    barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
-    if (!s.cp_readback) s.cp_readback=make_buffer(4,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,
-                                                  D3D12_RESOURCE_STATE_COPY_DEST,L"CP2077 mode readback");
-    if (s.cp_readback) {
-        L->CopyBufferRegion(s.cp_readback.Get(),0,f.cp_mode.Get(),0,4);
-        s.cp_pending=true;
+    if (cached<7) {
+        barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
+    } else {
+        barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        if (!s.cp_readback) s.cp_readback=make_buffer(4,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,
+                                                      D3D12_RESOURCE_STATE_COPY_DEST,L"CP2077 mode readback");
+        if (s.cp_readback) {
+            L->CopyBufferRegion(s.cp_readback.Get(),0,f.cp_mode.Get(),0,4);
+            s.cp_pending=true;
+        }
+        barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
     }
-    barrier(L,f.cp_mode.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
     f.color_ok=true;
     f.color_index=p.present_index;
     ++g_captures[int(HudSource::streamline)];

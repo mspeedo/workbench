@@ -29,10 +29,14 @@ warp("struct Dev {","""struct Dev {
 warp("    g_dev.pso_coverage.Reset();","    g_dev.cp_pso.Reset(); g_dev.cp_failed=false;\n    g_dev.pso_coverage.Reset();")
 warp("    ComPtr<ID3D12Resource> stats, readback;","""    ComPtr<ID3D12Resource> cp_readback;
     bool cp_pending=false;
+    uint64_t cp_epoch=0;
     ComPtr<ID3D12Resource> stats, readback;""")
 warp("        s.readback.Reset();","        s.cp_readback.Reset(); s.cp_pending=false;\n        s.readback.Reset();")
+Path("src/cp_encoding.h").write_text(insert("cp_encoding.h"),encoding="utf-8")
+warp('#include "warp.h"', '#include "warp.h"\n#include "cp_encoding.h"')
 warp("struct Frame {","""struct Frame {
     ComPtr<ID3D12Resource> cp_color,cp_mode;
+    CpEncoding cp_encoding;
     bool cp_active=false;""")
 warp("struct Prep {","""struct Prep {
     ComPtr<ID3D12Resource> cp_src;""")
@@ -77,19 +81,24 @@ warp("        if (!g_settings.hud_enable || !g_settings.hud_streamline) return;"
         if (!g_settings.hud_enable || !g_settings.hud_streamline) return;""")
 warp("bool begin_frame(Prep& p, WarpStatus& st) {",insert("cyberpunk.inc")+"\nbool begin_frame(Prep& p, WarpStatus& st) {")
 warp("    read_depth_probes(slot_index, done);","""    read_depth_probes(slot_index, done);
-    if (s.cp_pending && s.cp_readback) {
+    const uint64_t cp_epoch=s.cp_epoch;
+    s.cp_epoch=0;
+    unsigned cp_result=512;
+    if (s.cp_pending) {
         s.cp_pending=false;
-        static unsigned samples=0;
-        if (++samples<=5 || samples%300==0) {
-            void* data=nullptr;
-            D3D12_RANGE read{0,4},none{0,0};
-            if (SUCCEEDED(s.cp_readback->Map(0,&read,&data)) && data) {
-                unsigned encoding=*static_cast<const UINT*>(data);
-                s.cp_readback->Unmap(0,&none);
-                logf(Log::info,"CP2077 HUD real frame %u: conversion %u (255 = rejected)",s.stats_index,encoding);
-            }
+        cp_result=255;
+        void* data=nullptr;
+        D3D12_RANGE read{0,4},none{0,0};
+        if (s.stats_pending && s.cp_readback && SUCCEEDED(s.cp_readback->Map(0,&read,&data)) && data) {
+            cp_result=*static_cast<const UINT*>(data);
+            s.cp_readback->Unmap(0,&none);
+            static unsigned samples=0;
+            if (++samples<=5 || samples%300==0)
+                logf(Log::info,"CP2077 HUD real frame %u: conversion %u (255 = rejected)",s.stats_index,cp_result&255u);
         }
     }""")
+warp("            const bool within = g_last_coverage <= g_settings.hud_max_coverage;", """            const bool within = g_last_coverage <= g_settings.hud_max_coverage;
+            if (cp_epoch) g_frame.cp_encoding.observe(cp_epoch,cp_result,within);""")
 warp("""    if (g_fg.on) {
         if (!p.by_index || !g_settings.hud_enable || !g_settings.hud_streamline ||""","""    const bool cp_enabled=g_settings.cp_hud && g_fg.on && !g_overlay_mode &&
         typed_format(f.format)==DXGI_FORMAT_R10G10B10A2_UNORM;

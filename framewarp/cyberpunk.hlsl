@@ -1,4 +1,4 @@
-// One dispatch selects a single encoding for the entire real picture.
+// Probe only on startup, invalidation and periodic revalidation.
 // A second dispatch converts only the private snapshot, never the game's texture.
 cbuffer Params : register(b0) { uint2 dims; uint probe; uint reservedWord; };
 Texture2D<float4> scene : register(t0);
@@ -25,7 +25,7 @@ float3 encodeScene(float3 v, uint variant) {
 [RootSignature(RS)]
 [numthreads(16,16,1)]
 void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    [branch] if (probe != 0) {
+    [branch] if (probe == 1) {
         uint2 xy = ((2*id.xy+1)*dims)/32;
         float3 v = scene.Load(int3(xy,0)).rgb;
         float3 refRGB = finished.Load(int3(xy,0)).rgb;
@@ -46,12 +46,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             uint selected=255;
             [unroll] for (uint n=0;n<7;++n)
                 if (scores[256*n]<best) { best=scores[256*n]; selected=n; }
-            decision.Store(0,selected);
+            // Preserve the per-picture winner, but avoid caching near ties.
+            uint flags=0;
+            [unroll] for (uint j2=0;j2<7;++j2)
+                if (j2!=selected && scores[256*j2]<best+0.001*256.0) flags=256;
+            decision.Store(0,selected|flags);
         }
         return;
     }
     if (any(id.xy>=dims)) return;
-    uint mode=decision.Load(0);
+    uint mode=probe-2;
+    [branch] if (probe==0) mode=decision.Load(0)&255u;
     // Rejected pairs yield zero difference, so no UI is pinned.
     float3 rgb=mode==255 ? finished.Load(int3(id.xy,0)).rgb :
         encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);

@@ -3,7 +3,38 @@
 #include "src/side_bars.h"
 #include "src/fresh_mouse.h"
 #include "src/input_fusion.h"
+#include "src/cp_encoding.h"
 int main() {
+    {
+        r2w::CpEncoding c;
+        assert(c.begin(1,false)==255);
+        c.observe(1,2,true);
+        c.observe(1,3,true);
+        assert(c.begin(2,true)==255);
+        c.observe(1,3,true);
+        for (unsigned i=0;i<60;++i) {
+            assert(c.begin(3+i,true)==3);
+            c.observe(1,512,true);
+        }
+        assert(c.begin(63,true)==255);
+        c.observe(1,3,true);
+        c.observe(63,3,true);
+        assert(c.mode==255);
+        c.observe(63,3,true);
+        assert(c.mode==3);
+        c.observe(63,512,false);
+        assert(!c.epoch);
+        for (unsigned bad : {255u,256u,262u}) {
+            c.begin(64,false);
+            c.observe(64,2,true);
+            c.observe(64,bad,true);
+            assert(!c.epoch);
+        }
+        c.begin(65,false);
+        c.observe(65,0,true);
+        c.observe(65,0,true);
+        assert(c.begin(66,false)==255);
+    }
     using r2w::side_bar_width;
     assert(side_bar_width(0,160,3440,1440,1,.35f,true)==0);
     assert(side_bar_width(1,111,3440,1440,1,.35f,true)==111);
