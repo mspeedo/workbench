@@ -138,3 +138,8 @@ static void check_mfg_route() {
     g_fg_test.store(0); g_fg_mult.store(0); g_dlssg_set_options=nullptr;
 }
 '''), ('int main(int argc, char **argv)\n{','int main(int argc, char **argv)\n{\n    check_mfg_route();'))
+
+# Match FrameWarp and the dynamic-runtime NGX import library (/MD).
+patch('../mfg/tests/CMakeLists.txt',
+      ('set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")',
+       'set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")'))
