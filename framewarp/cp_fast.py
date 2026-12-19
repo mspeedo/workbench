@@ -38,7 +38,7 @@ sh=Path("src/shaders.h").read_text(encoding="utf-8")
 body=sh[sh.index('                    float3 c00=prior_or_scene.Load'):sh.index('                    c.rgb = hud.rgb + sampled')]
 body=body.replace("mask.Load(", "cp_outer(")
 key="[RootSignature(RS)]\nfloat4 ps_main(V i)"
-edit("shaders.h",key,insert("cp_fast.hlsl").replace("CP_FILTER_BODY",body)+"\n"+key)
+edit("shaders.h",key,')hlsl"\nR"hlsl(\n'+insert("cp_fast.hlsl").replace("CP_FILTER_BODY",body)+'\n)hlsl"\nR"hlsl(\n'+key)
 warp("bool record_compose(Prep& p,",insert("cp_fast.inc")+"\nbool record_compose(Prep& p,")
 warp("    const bool composed = g_fg.on && record_compose(",'''    const bool fused = g_fg.on && timed && target.fresh.marker && cp_fast_ready(p,f,cam);
     const bool composed = g_fg.on && !fused && record_compose(''')
