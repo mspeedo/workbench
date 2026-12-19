@@ -36,6 +36,12 @@ int main() {
         assert(c.begin(66,false)==255);
     }
     using r2w::side_bar_width;
+    using r2w::bars_cover_wide_yaw;
+    assert(!bars_cover_wide_yaw(0,200,3440,1440,1.03375268f,.35f));
+    for (int px : {-1,0,1,159,160,161,500})
+        assert(bars_cover_wide_yaw(1,px,3440,1440,1.03375268f,.35f)==(px>=160));
+    assert(bars_cover_wide_yaw(2,0,3440,1440,1.03375268f,.35f));
+    assert(!bars_cover_wide_yaw(2,0,0,1440,1,.35f));
     assert(side_bar_width(0,160,3440,1440,1,.35f,true)==0);
     assert(side_bar_width(1,111,3440,1440,1,.35f,true)==111);
     assert(side_bar_width(1,-1,3440,1440,1,.35f,true)==0);

@@ -37,12 +37,14 @@ warp('#include "warp.h"', '#include "warp.h"\n#include "cp_encoding.h"')
 warp("struct Frame {","""struct Frame {
     ComPtr<ID3D12Resource> cp_color,cp_mode;
     CpEncoding cp_encoding;
+    bool cp_inferred_depth=false;
     bool cp_active=false;""")
 warp("struct Prep {","""struct Prep {
+    bool cp_inferred_depth=false;
     ComPtr<ID3D12Resource> cp_src;""")
-warp("TagRing g_tags_hudless,", "TagRing g_tags_cp, g_tags_hudless,")
-warp("{&g_tags_hudless, &g_tags_draw", "{&g_tags_cp, &g_tags_hudless, &g_tags_draw")
-warp("        g_tags_hudless = TagRing{};", "        g_tags_cp = TagRing{};\n        g_tags_hudless = TagRing{};")
+warp("TagRing g_tags_hudless,", "TagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless,")
+warp("{&g_tags_hudless, &g_tags_draw", "{&g_tags_cp, &g_tags_cp_depth, &g_tags_hudless, &g_tags_draw")
+warp("        g_tags_hudless = TagRing{};", "        g_tags_cp = TagRing{};\n        g_tags_cp_depth = TagRing{};\n        g_tags_hudless = TagRing{};")
 warp("        copy = hud_copy(t.resource, t.extent);", """        if (&ring==&g_tags_cp) {
             if (format!=kWarpFormat || d.Width!=g_frame.w || d.Height!=g_frame.h ||
                 typed_format(g_frame.format)!=DXGI_FORMAT_R10G10B10A2_UNORM ||
@@ -53,13 +55,17 @@ warp("        copy = hud_copy(t.resource, t.extent);", """        if (&ring==&g_
 warp("        format = typed_format(g_frame.format);","        if (&ring!=&g_tags_cp) format = typed_format(g_frame.format);")
 # Only consider a recent indexed Streamline camera. A local DLSS evaluation
 # can arrive after it, so do not simply take the newest camera of either type.
-edit("camera.h","int find(bool by_index,", "bool cp_frame(uint32_t& index);\nint find(bool by_index,")
-edit("camera.cpp","int find(bool by_index,", """bool cp_frame(uint32_t& index) {
+edit("camera.h","int find(bool by_index,", "bool cp_frame(uint32_t& index, int64_t* depth_stamp=nullptr);\nint find(bool by_index,")
+edit("camera.cpp","int find(bool by_index,", """bool cp_frame(uint32_t& index, int64_t* depth_stamp) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const FrameCam* newest=nullptr;
     for (const auto& c:g_frames)
         if (c.valid && !c.ngx && c.has_index && (!newest || c.qpc>newest->qpc)) newest=&c;
     if (!newest || ms_since(newest->qpc)>50.0) return false;
+    if (depth_stamp) {
+        if (!newest->depth_ok || !newest->qpc || ms_since(newest->qpc)>10.0) return false;
+        *depth_stamp=newest->qpc;
+    }
     index=newest->index;
     return true;
 }
@@ -103,6 +109,7 @@ warp("""    if (g_fg.on) {
         if (!p.by_index || !g_settings.hud_enable || !g_settings.hud_streamline ||""","""    const bool cp_enabled=g_settings.cp_hud && g_fg.on && !g_overlay_mode &&
         typed_format(f.format)==DXGI_FORMAT_R10G10B10A2_UNORM;
     if (f.cp_active!=cp_enabled) {
+        if (f.cp_inferred_depth) f.depth_ok=f.character_ok=f.cp_inferred_depth=false;
         f.cp_active=cp_enabled;
         f.last_ui_ok=f.previous_ok=f.color_ok=false;
     }
@@ -134,17 +141,56 @@ warp("""    } else if (t.type == 0) {
         }
     }""", """    } else if (t.type == 0) {
         if (!g_settings.use_depth) return;
-        SlTag d = t;
-        if (!d.has_index && saving_fg_tags() && camera::cp_frame(d.index)) d.has_index = true;
-        if (d.until_present) {
-            store_tag(g_tags_depth, d);
+        // A guessed index must never replace a real tag or suppress DLSS capture.
+        if (!t.has_index && g_settings.cp_hud && !g_settings.present_mode && saving_fg_tags()) {
+            bool hdr10;
+            {
+                std::lock_guard<std::mutex> lock(g_hud_mutex);
+                hdr10=g_frame.bb_copy && typed_format(g_frame.format)==DXGI_FORMAT_R10G10B10A2_UNORM;
+            }
+            if (!hdr10) {
+                if (t.until_present) {
+                    store_tag(g_tags_depth,t);
+                    g_sl_depth_qpc=qpc_now();
+                }
+                return;
+            }
+            SlTag d=t;
+            int64_t stamp=0;
+            if (camera::cp_frame(d.index,&stamp)) {
+                d.has_index=true;
+                if (d.until_present) store_tag(g_tags_cp_depth,d,stamp);
+                else snapshot_fg_tag(g_tags_cp_depth,d,stamp);
+            }
+            return;
+        }
+        if (t.until_present) {
+            store_tag(g_tags_depth, t);
             g_sl_depth_qpc = qpc_now();
-        } else if (snapshot_fg_tag(g_tags_depth, d)) {
+        } else if (snapshot_fg_tag(g_tags_depth, t)) {
             g_snapshot_depth_qpc = qpc_now();
         }
     }""")
 warp("if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + 2 >= p.frame)) {",
-     "const uint64_t depth_span = g_fg.on && g_fg.cadence.size > 1 ? uint64_t(g_fg.cadence.size) + 1 : 2;\n        if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + depth_span >= p.frame)) {")
+     "const uint64_t depth_span = f.cp_active && p.cam_match==2 && g_fg.cadence.size > 1 ? uint64_t(g_fg.cadence.size) + 1 : 2;\n        if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + depth_span >= p.frame)) {")
 edit("hooks.cpp",
      "    static std::atomic<int> logged{0};\n    if (logged.fetch_add(1) == 0) {",
      "    static std::atomic<int> logged{0};\n    const int log_bit = (c.depth_ok && c.orientation_ok) ? 2 : 1;\n    if ((logged.fetch_or(log_bit) & log_bit) == 0) {")
+
+
+# Keep inferred depth in a separate ring. Match the precise camera sample and
+# never carry an inferred silhouette forward into the next MFG group.
+warp("void store_tag(TagRing& ring, const SlTag& t) {",
+     "void store_tag(TagRing& ring, const SlTag& t, int64_t stamp=0) {")
+warp("    e.has_index = t.has_index;", "    e.scene_tag=stamp;\n    e.has_index = t.has_index;")
+warp("            const FgTag got = pick_fg_tag(g_tags_depth, p.present_index, g_fg.cadence.place, p.sl_depth);",
+     """            FgTag got = pick_fg_tag(g_tags_depth, p.present_index, g_fg.cadence.place, p.sl_depth);
+            if (got!=FgTag::found && got!=FgTag::late && f.cp_active &&
+                p.cam_match==2 && p.cam.depth_ok && p.cam.qpc && p.cam.index==p.present_index) {
+                got=pick_fg_tag(g_tags_cp_depth,p.present_index,g_fg.cadence.place,p.sl_depth,p.cam.qpc);
+                p.cp_inferred_depth=(got==FgTag::found || got==FgTag::late);
+            }""")
+warp("if (f.depth_ok && uint32_t(p.present_index - f.depth_index) <= kFgReuse)",
+     "if (f.depth_ok && !f.cp_inferred_depth && uint32_t(p.present_index - f.depth_index) <= kFgReuse)")
+warp("                        f.depth_ok = true;", """                        f.cp_inferred_depth=p.cp_inferred_depth;
+                        f.depth_ok = true;""")

@@ -61,9 +61,11 @@ A temporary full-size FP16 Streamline scene is copied on the tagging list. Witho
 
 For a short check, use Advanced > Debug > Tint the HUD (magenta), then turn debug off. If the scene is tinted or the HUD still swims, disable the switch. ReShade.log lines containing CP2077 HUD show snapshot results and sampled conversion IDs. 0 means already encoded, 1–3 are linear 709 at 80, 100 or 1 nit/unit, 4–6 linear 2020 with the same scales, and 255 rejects the pair. A match is a heuristic and needs in-game validation.
 
+When enabled, Cyberpunk depth recovery can use a camera sample up to 10 ms old for unindexed depth tags. Explicit game tags take priority. Inferred tags require a matching camera timestamp and frame index and stay within their MFG group. The extended DLSS fallback window requires a matched camera and the active Cyberpunk fix. The first-person near mask uses the original depth boundary with no automatic expansion.
+
 ## Black side bars
 
-In Advanced > Frame generation and artefacts, choose Black side bars. Off is the default. Manual sets the same pixel width on both sides. Auto estimates the maximum horizontal exposure for FG rotation using the field of view, output aspect ratio and angle limits. It rounds up in eight-pixel steps and leaves two pixels for filtering. It does not follow individual mouse movements. Changes in FOV, resolution or warp settings may change Auto width. Manual stays fixed, subject to the 25% per-side safety cap.
+In Advanced > Frame generation and artefacts, choose Black side bars. Off is the default. Manual sets the same pixel width on both sides. Auto estimates the maximum horizontal exposure for FG rotation using the field of view, output aspect ratio and angle limits. It rounds up in eight-pixel steps and leaves two pixels for filtering. It does not follow individual mouse movements. Changes in FOV, resolution or warp settings may change Auto width. Manual stays fixed, subject to the 25% per-side safety cap. With edge blur off, manual bars enable the wider horizontal turn limit only when their width covers the automatic estimate. Bars alone never raise the vertical turn limit.
 
 The addon clears the strips to opaque black and restricts the final draw to the center without rescaling. HUD pixels under the bars are hidden. The bars apply while FrameWarp is presenting and can disappear when paused or in menus. They do not address top/bottom artifacts, translation, or all non-FG warps. Use Manual if necessary. INI keys are SideBars (0 off, 1 manual, 2 auto) and SideBarPixels (default 160 per side).
 

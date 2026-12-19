@@ -29,8 +29,18 @@ edit("main.cpp",'        ImGui::TextDisabled("Mirrors and softens the scenery at
 warp('#include "settings.h"', '#include "settings.h"\n#include "side_bars.h"')
 warp("    bool cp_active=false;", "    bool cp_active=false;\n    float last_matched_vfov=0.f;")
 warp("const float fraction = !c.direct ? 0.025f :", "const float fraction = !c.direct ? normal_turn_budget :")
-warp("const float budget = (target.rotation_only && g_settings.edge_blur > 0.01f) ? 0.045f : 0.025f;",
-     "const float budget = (target.rotation_only && (g_settings.edge_blur > 0.01f || g_settings.side_bars != 0)) ? wide_turn_budget : normal_turn_budget;")
+warp("struct CamParams {", "struct CamParams {\n    bool bars_cover_yaw=false;")
+warp("    c.pitch0 = p.cam_match && p.cam.orientation_ok ? p.cam.pitch : 0.0f;",
+     """    c.bars_cover_yaw=bars_cover_wide_yaw(g_settings.side_bars,g_settings.side_pixels,p.w,p.h,c.vfov,c.max_angle);
+    c.pitch0 = p.cam_match && p.cam.orientation_ok ? p.cam.pitch : 0.0f;""")
+warp("""            const float budget = (target.rotation_only && g_settings.edge_blur > 0.01f) ? 0.045f : 0.025f;
+            const auto edge_lim = [&](float tangent) {""",
+     """            const bool blur=target.rotation_only && g_settings.edge_blur > 0.01f;
+            const auto edge_lim = [&](float tangent,bool horizontal) {
+                const float budget=(blur || (horizontal && target.rotation_only && c.bars_cover_yaw))
+                    ? wide_turn_budget : normal_turn_budget;""")
+warp("const float yaw_lim = edge_lim(tan_x), pitch_lim = edge_lim(tan_y);",
+     "const float yaw_lim = edge_lim(tan_x,true), pitch_lim = edge_lim(tan_y,false);")
 warp("void set_blit_params(", """// Only clear the outer strips in the output target. Scissoring the final
 // blit avoids sampling the hidden border without changing the viewport.
 D3D12_RECT visible_area(ID3D12GraphicsCommandList* list,D3D12_CPU_DESCRIPTOR_HANDLE rtv,

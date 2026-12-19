@@ -34,4 +34,13 @@ inline uint32_t side_bar_width(int mode,int pixels,uint32_t w,uint32_t h,
     // Two pixels for the filter footprint, rounded up to eight-pixel steps.
     return uint32_t(std::min(double(cap),8*std::ceil((px+2)/8)));
 }
+
+// Compare with the automatic envelope once per picture, outside the
+// late mouse sample. A manual strip cannot protect the top or bottom.
+inline bool bars_cover_wide_yaw(int mode,int pixels,uint32_t w,uint32_t h,
+                                float vfov,float angle) {
+    if (mode!=2 && (mode!=1 || pixels<=0)) return false;
+    const auto needed=side_bar_width(2,0,w,h,vfov,angle,true);
+    return needed>0 && (mode==2 || side_bar_width(mode,pixels,w,h,vfov,angle,true)>=needed);
+}
 }
