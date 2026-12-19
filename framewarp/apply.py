@@ -1036,6 +1036,74 @@ bat.write_text(bat_text.replace(" and %OUT%\\reflex2warp_input.exe", ""), encodi
 
 
 
+# Dilate the first-person near exclusion mask (matching kCharacterMask) so DLSS-upscaled
+# weapon silhouettes do not bleed into Latewarp's background disocclusion inpainting.
+edit("shaders.h",
+"""constexpr const char* kNearMask = R2W_CS_RS R"hlsl(
+cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint3 unused; };
+Texture2D<float> depth : register(t0);
+RWTexture2D<float> mask : register(u0);
+[RootSignature(RS)]
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= size.x || id.y >= size.y) return;
+    const float d = depth.Load(int3(id.xy, 0));
+    const float k = 1.0 - d * (far_o - near_o) / far_o;
+    const float w = k > 1e-6 ? near_o / k : far_o;
+    mask[id.xy] = w < limit ? 1.0 : 0.0;
+}
+)hlsl";""",
+"""constexpr const char* kNearMask = R2W_CS_RS R"hlsl(
+cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; uint2 unused; };
+Texture2D<float> depth : register(t0);
+RWTexture2D<float> mask : register(u0);
+groupshared uint near_tile[22][22];
+[RootSignature(RS)]
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_GroupIndex)
+{
+    const uint r = min(radius, 3u);
+    const uint span = 16u + 2u * r;
+    const int2 origin = int2(group.xy * 16u) - int(r);
+    const int2 hi = int2(size) - 1;
+    const float span_z = (far_o - near_o) / far_o;
+    for (uint i = gi; i < span * span; i += 256u) {
+        const uint tx = i % span;
+        const uint ty = i / span;
+        const int2 p = clamp(origin + int2(tx, ty), int2(0, 0), hi);
+        const float d = depth.Load(int3(p, 0));
+        const float k = 1.0 - d * span_z;
+        const float w = k > 1e-6 ? near_o / k : far_o;
+        near_tile[ty][tx] = w < limit ? 1u : 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(id.xy >= size)) return;
+    uint keep = 0u;
+    const int ir = int(r);
+    const int r2 = ir * ir + 1;
+    for (int y = -ir; y <= ir && !keep; ++y) {
+        for (int x = -ir; x <= ir; ++x) {
+            if (x * x + y * y <= r2 && near_tile[int(tid.y) + y + ir][int(tid.x) + x + ir] != 0u) {
+                keep = 1u;
+                break;
+            }
+        }
+    }
+    mask[id.xy] = keep ? 1.0 : 0.0;
+}
+)hlsl";""")
+warp("""        struct {
+            uint32_t w, h;
+            float near_o, far_o, limit;
+            uint32_t pad[3];
+        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {0, 0, 0}};""",
+"""        struct {
+            uint32_t w, h;
+            float near_o, far_o, limit;
+            uint32_t radius, pad[2];
+        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, p.h >= 1800 ? 3u : p.h >= 1080 ? 2u : 1u, {0, 0}};""")
+
 exec(compile(insert("cyberpunk.py"), "cyberpunk.py", "exec"))
 exec(compile(insert("side_bars.py"), "side_bars.py", "exec"))
 exec(compile(insert("cp_fast.py"), "cp_fast.py", "exec"))
