@@ -1,11 +1,13 @@
-# Applied after cp_fast.py.
+# Applied after cyberpunk.py and side_bars.py.
 # Integrates Cyberpunk 2077 engine enhancements adapted from chasmlol/reflex2-framewarp-reshade (MIT)
 # under Game-specific -> Cyberpunk 2077 (gated to Cyberpunk2077.exe, zero overhead elsewhere):
 #   1. Draw Ahead camera prediction (with exact FreshMouse & mouse_view lead cancellation)
 #   2. Weapon plane camera restore (keeps first-person gun steady while world renders ahead)
 #   3. Live look & ADS zoom sensitivity hook
 #   4. Native 2.51 camera mode tracker (FP / TPP / Driving / Transition)
-#   5. Live DXIL HUD compute shader patching for exact fractional HUD coverage (with automatic fallback)
+#   5. Live DXIL HUD compute shader patching + lag-free fractional HUD compositing
+#      (passes Backbuffer + HudlessColor + fractional UIColorAlpha to Latewarp just like chasmlol,
+#       and extracts premultiplied HUD + live translucent-HUD background recovery for MFG + Catmull-Rom)
 
 def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
@@ -24,19 +26,18 @@ edit("../CMakeLists.txt", "target_link_libraries(check_composite PRIVATE minhook
      "target_link_libraries(check_composite PRIVATE minhook d3d12 advapi32)")
 
 # 2. Settings & INI persistence (nested under Game-specific -> Cyberpunk 2077).
-cp_after("settings.h", "    bool cp_fast = true;",
+cp_after("settings.h", "    bool cp_hud = false;",
 """    float cp_draw_ahead = 0.70f;
     bool cp_gun_still = true;
     bool cp_native_look = true;
     bool cp_exact_hud = true;""")
-cp_after("settings.cpp", '    f("CyberpunkFastHUD", s.cp_fast);',
+cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);
     f("CyberpunkExactHUD", s.cp_exact_hud);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
-"""    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.0f);
-    s.cp_fast = true;  // Integrated into Cyberpunk 2077 enhancements.""")
+         "    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.0f);")
 
 # 3. Lifecycle, ReShade events, and Game-specific -> Cyberpunk 2077 UI in main.cpp.
 cp_after("main.cpp", '#include "camera.h"', '#include "cp_engine.h"')
@@ -49,19 +50,12 @@ edit("main.cpp",
 '''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
         changed(ImGui::Checkbox("Cyberpunk 2077 HUD fix (experimental)", &s.cp_hud));
         ImGui::SetItemTooltip("HDR10 with Frame Generation in the game's frames. Matches the temporary FP16 scene to the real picture and reuses the mask during interpolation. Overrides the generic HUD switches.");
-        if (s.cp_hud) {
-            ImGui::Indent();
-            changed(ImGui::Checkbox("Optimized HUD composition", &s.cp_fast));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Combine HUD and rotation filtering during fresh mouse turns. Disable to compare the original HUD fix.");
-            ImGui::Unindent();
-        }
         if (s.cp_hud) ImGui::TextWrapped("Check Advanced > Debug > Tint the HUD. Look for CP2077 HUD in ReShade.log for matching and conversion results.");
     }''',
 '''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
         changed(ImGui::Checkbox("Cyberpunk 2077 enhancements", &s.cp_hud));
-        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): integrated optimized HUD composition, engine-level Draw Ahead, weapon plane stabilization, live ADS zoom sensitivity, exact DXIL HUD alpha (with FP16-vs-PQ fallback), and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
+        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): lag-free fractional HUD compositing, engine-level Draw Ahead, weapon plane stabilization, live ADS zoom sensitivity, exact DXIL HUD alpha (with fractional fallback), and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
         if (s.cp_hud) {
-            s.cp_fast = true;
             ImGui::Indent();
             static int64_t cp_preset_qpc = 0;
             if (ImGui::Button("Apply recommended Cyberpunk 2077 settings")) {
@@ -76,7 +70,6 @@ edit("main.cpp",
                 s.fg_subpixel = true;
                 s.clean_warp = 1;
                 s.cp_hud = true;
-                s.cp_fast = true;
                 s.cp_draw_ahead = 0.70f;
                 s.cp_gun_still = true;
                 s.cp_native_look = true;
@@ -118,16 +111,22 @@ edit("main.cpp",
                 ImGui::TextColored(kGood, "Recommended Cyberpunk 2077 settings applied and saved.%s",
                     cs.hud_rebuilt == 1 ? "" : " Restart once if DXIL HUD shaders were not patched at startup.");
             }
-            changed(ImGui::SliderFloat("Draw Ahead (reduces blur behind gun)", &s.cp_draw_ahead, 0.0f, 1.0f, s.cp_draw_ahead < 0.01f ? "off" : "%.0f%%", 0));
+            {
+                float ahead_pct = s.cp_draw_ahead * 100.0f;
+                if (ImGui::SliderFloat("Draw Ahead (reduces blur behind gun)", &ahead_pct, 0.0f, 100.0f, ahead_pct < 0.5f ? "off" : "%.0f%%", 0)) {
+                    s.cp_draw_ahead = std::clamp(ahead_pct * 0.01f, 0.0f, 1.0f);
+                    changed(true);
+                }
+            }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rotates Cyberpunk's world camera ahead before rendering so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges. 70% recommended.");
-            ImGui::BeginDisabled(s.cp_draw_ahead < 0.01f);
+            ImGui::BeginDisabled(s.cp_draw_ahead < 0.005f);
             changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering plane to the un-predicted game rotation so the gun and arms stay rock-steady while the world renders ahead.");
             ImGui::EndDisabled();
             changed(ImGui::Checkbox("Live look & ADS zoom sensitivity", &s.cp_native_look));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
             changed(ImGui::Checkbox("Exact HUD alpha (DXIL shader patch)", &s.cp_exact_hud));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Patches Cyberpunk's two HUD compute shaders at startup via dxcompiler.dll (+ dxil.dll) for exact fractional HUD alpha. Automatically falls back to the FP16-vs-PQ diff mask if unavailable. Requires game restart when toggled.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Patches Cyberpunk's two HUD compute shaders at startup via dxcompiler.dll (+ dxil.dll) for exact fractional HUD alpha. Automatically falls back to fractional colour coverage if unavailable. Requires game restart when toggled.");
             if (cs.is_cyberpunk) {
                 ImGui::TextColored(cs.frame_cam_hooked ? kGood : kWarn,
                     "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | 2.51 Cam %s",
@@ -191,7 +190,7 @@ edit("main.cpp",
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!s.hud_enable && !cp_override);
         changed(ImGui::SliderFloat("HUD colour difference", &s.hud_threshold, 0.005f, 0.2f, "%.3f", 0));
-        if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(FP16-vs-PQ fallback)"); }
+        if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(fractional fallback)"); }
         changed(ImGui::SliderInt("HUD border (pixels)", &s.hud_dilate, 0, 4, "%d", 0));
         changed(ImGui::SliderFloat("Largest HUD share of the screen", &s.hud_max_coverage, 0.05f, 1.0f, "%.2f", 0));
         ImGui::EndDisabled();
@@ -259,8 +258,10 @@ edit("hooks.cpp", "    camera::on_constants(c);\n\n    static std::atomic<int> l
     static std::atomic<int> logged{0};""")
 cp_after("hooks.cpp", "    update_dlss_folder();", "    cp_engine::poll();")
 
-# 6. Wire Draw Ahead lead cancellation, live ADS zoom sensitivity, reach timing, and exact DXIL HUD alpha into warp.cpp & shaders.h.
+# 6. Wire Draw Ahead lead cancellation, live ADS zoom sensitivity, reach timing,
+#    and lag-free fractional HUD compositing into warp.cpp & shaders.h.
 cp_after("warp.cpp", '#include "cp_encoding.h"', '#include "cp_engine.h"')
+cp_after("warp.cpp", "                    g_fg.prev.vfov = c.vfov;", "                    g_fg.prev.aspect = c.aspect;")
 
 # Non-FG mouse_view cancels Draw Ahead lead cleanly too.
 edit("warp.cpp",
@@ -269,9 +270,9 @@ edit("warp.cpp",
 """    v.yaw = float(x - c.ref_x) * c.yaw_per_count - (c.base.ok ? c.base.cp_lead_yaw : 0.0f);
     v.pitch = float(y - c.ref_y) * c.pitch_per_count - (c.base.ok ? c.base.cp_lead_pitch : 0.0f);""")
 
-# Slot held[7] -> held[8] for exact HUD companion snapshot.
+# Slot held[7] -> held[8] for exact HUD companion snapshot; add f.cp_hud for extracted premultiplied HUD + fractional alpha.
 warp("    ComPtr<ID3D12Resource> held[7];", "    ComPtr<ID3D12Resource> held[8];")
-cp_after("warp.cpp", "    bool cp_fast_active=false;", "    bool cp_exact_ok=false;")
+warp("    ComPtr<ID3D12Resource> cp_color,cp_mode;", "    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;")
 cp_after("warp.cpp", "    ComPtr<ID3D12Resource> cp_src;", "    ComPtr<ID3D12Resource> cp_exact_ui;")
 warp("TagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless,", "TagRing g_tags_cp, g_tags_cp_ui, g_tags_cp_depth, g_tags_hudless,")
 warp("{&g_tags_cp, &g_tags_cp_depth, &g_tags_hudless,", "{&g_tags_cp, &g_tags_cp_ui, &g_tags_cp_depth, &g_tags_hudless,")
@@ -280,9 +281,27 @@ warp("        if (&ring==&g_tags_cp) {", "        if (&ring==&g_tags_cp || &ring
 warp("        if (&ring!=&g_tags_cp) format = typed_format(g_frame.format);",
      "        if (&ring!=&g_tags_cp && &ring!=&g_tags_cp_ui) format = typed_format(g_frame.format);")
 
+# Pass Latewarp.Backbuffer when supplied (Cyberpunk fractional HUD path, matching chasmlol).
+edit("warp.cpp", "    ID3D12Resource* ui = nullptr;\n    ID3D12Resource* depth = nullptr;",
+     "    ID3D12Resource* backbuffer = nullptr;\n    ID3D12Resource* ui = nullptr;\n    ID3D12Resource* depth = nullptr;")
+warp('    p->Set("Latewarp.Backbuffer", static_cast<ID3D12Resource*>(nullptr));',
+     '    p->Set("Latewarp.Backbuffer", in.backbuffer);')
+warp('    set_subrect(p, "Latewarp.Backbuffer", 0u, 0u);',
+     '    set_subrect(p, "Latewarp.Backbuffer", in.backbuffer ? in.w : 0u, in.backbuffer ? in.h : 0u);')
+
 # Inform cp_engine of swapchain backbuffer dimensions and format.
 cp_after("warp.cpp", "bool ensure_frame(uint32_t w, uint32_t h, DXGI_FORMAT format) {",
          "    cp_engine::set_backbuffer_info(w, h, format);")
+
+# Allocate f.cp_hud alongside f.cp_color inside ensure_cp_scene.
+warp("""    if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                        D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
+    return f.cp_color && f.cp_mode;""",
+"""    if (!f.cp_hud) f.cp_hud=make_texture(f.w,f.h,kWarpFormat,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                         kNpsr,L"CP2077 extracted HUD layer");
+    if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                        D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
+    return f.cp_color && f.cp_hud && f.cp_mode;""")
 
 # Capture companion exact-alpha shown surface right when Streamline tags the HUD-less scene.
 warp("            const bool copied=paired && snapshot_fg_tag(g_tags_cp,cp);",
@@ -305,7 +324,6 @@ warp("""            p.cp_src=tag.res;
             p.hudless=f.cp_color.Get();
             p.hud_match=2;
             ++g_fg.tag_copied;
-            f.cp_exact_ok=false;
             if (g_settings.cp_exact_hud) {
                 TagEntry ui_tag;
                 auto ui_got=pick_fg_tag(g_tags_cp_ui,p.present_index,g_fg.cadence.place,ui_tag);
@@ -313,66 +331,122 @@ warp("""            p.cp_src=tag.res;
                     ui_tag.res->GetDesc().Width==p.w && ui_tag.res->GetDesc().Height==p.h &&
                     ms_since(ui_tag.qpc)<100.0) {
                     p.cp_exact_ui=ui_tag.res;
-                    f.cp_exact_ok=true;
                 }
             }""")
 
-# Bind exact_ui at t2 (kCpSrv + 2) and signal exact alpha mode with pin_threshold = -1.f.
+# Bind exact_ui at t2 (kCpSrv + 2) and f.cp_hud at u2 (kCpUav + 2); pass pin_threshold (-1 for exact DXIL alpha).
 warp("""    s.held[0]=p.cp_src;
     write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
-    write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));""",
+    write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));
+    write_uav(p.base+kCpUav,f.cp_color.Get(),kWarpFormat);
+    write_uav_raw(p.base+kCpUav+1,probe ? f.cp_mode.Get() : nullptr,4);
+    barrier(L,f.cp_color.Get(),kNpsr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);""",
 """    s.held[0]=p.cp_src;
     s.held[7]=p.cp_exact_ui;
     write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
     write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));
-    write_srv(p.base+kCpSrv+2,p.cp_exact_ui.Get(),kWarpFormat);""")
+    write_srv(p.base+kCpSrv+2,p.cp_exact_ui.Get(),kWarpFormat);
+    write_uav(p.base+kCpUav,f.cp_color.Get(),kWarpFormat);
+    write_uav_raw(p.base+kCpUav+1,probe ? f.cp_mode.Get() : nullptr,4);
+    write_uav(p.base+kCpUav+2,f.cp_hud.Get(),kWarpFormat);
+    barrier(L,f.cp_color.Get(),kNpsr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    barrier(L,f.cp_hud.Get(),kNpsr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);""")
 
-warp("    const float threshold=g_settings.cp_fast ? std::max(.001f,g_settings.hud_threshold) : 0.f;",
-     "    const float threshold=p.cp_exact_ui ? -1.f : (g_settings.cp_fast ? std::max(.001f,g_settings.hud_threshold) : 0.f);")
+cp_after("warp.cpp", "    UINT args[4]={p.w,p.h,1,0};",
+"""    const float threshold=p.cp_exact_ui ? -1.f : std::max(0.004f,g_settings.hud_threshold);
+    std::memcpy(&args[3],&threshold,4);""")
 
-# Coverage pass: mode 5 tests exact fractional alpha > 0.01 (mode 4 remains diff threshold >= 1).
-warp("const uint32_t mode = p.cp_src && g_settings.cp_fast ? 4u : native ?",
-     "const uint32_t mode = p.cp_src && g_settings.cp_fast ? (p.cp_exact_ui ? 5u : 4u) : native ?")
+cp_after("warp.cpp", "    barrier(L,f.cp_color.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kNpsr);",
+         "    barrier(L,f.cp_hud.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kNpsr);")
 
-# Update kCPScene, kCoverage, and ps_cp in shaders.h.
+# Coverage pass: mode 4 uses cooperative 16x16 tile loader testing fractional alpha > 0.005.
+warp("const uint32_t mode = native ?", "const uint32_t mode = p.cp_src ? 4u : native ?")
+
+# Update kCPScene, kCoverage, and ps_compose in shaders.h.
+edit("shaders.h", "uint reservedWord;", "float pin_threshold;")
 edit("shaders.h", "Texture2D<float4> finished : register(t1);",
      "Texture2D<float4> finished : register(t1);\nTexture2D<float4> exact_ui : register(t2);")
+edit("shaders.h", "RWByteAddressBuffer decision : register(u1);",
+     "RWByteAddressBuffer decision : register(u1);\nRWTexture2D<float4> hud_out : register(u2);")
 edit("shaders.h",
-"""    float pin=1;
-    if (pin_threshold>0) {
-        float3 err=abs(rgb-finished.Load(int3(id.xy,0)).rgb);
-        float d=max(err.r,max(err.g,err.b));
-        pin=d>pin_threshold ? 1 : min(.999,d/pin_threshold);
-    }""",
-"""    float pin=1;
-    if (pin_threshold<0) {
-        pin=saturate(exact_ui.Load(int3(id.xy,0)).a);
-    } else if (pin_threshold>0) {
-        float3 err=abs(rgb-finished.Load(int3(id.xy,0)).rgb);
-        float d=max(err.r,max(err.g,err.b));
-        pin=d>pin_threshold ? 1 : min(.999,d/pin_threshold);
-    }""")
-edit("shaders.h",
-"""    if (mode==4) {
-        int2 origin=int2(id.xy)-int2(gi%16,gi/16)-int(radius);
-        for (uint n=gi;n<span*span;n+=256) {
-            int2 at=clamp(origin+int2(n%span,n/span),int2(0,0),int2(size)-1);
-            cp_tile[n]=hudless.Load(int3(at,0)).a>=1 ? 1u : 0u;
+"""    // Rejected pairs yield zero difference, so no UI is pinned.
+    float3 rgb=mode==255 ? finished.Load(int3(id.xy,0)).rgb :
+        encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
+    converted[id.xy]=float4(rgb,1);""",
+"""    // Rejected pairs yield zero difference, so no UI is pinned.
+    float3 fin=finished.Load(int3(id.xy,0)).rgb;
+    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
+    float alpha=0;
+    float3 hud_rgb=0;
+    if (mode!=255) {
+        if (pin_threshold<0) {
+            alpha=saturate(exact_ui.Load(int3(id.xy,0)).a);
+        } else {
+            // Fractional HUD coverage (after chasmlol COVER_SOURCE) when DXIL shader patch is absent.
+            float3 b=saturate(fin), h=saturate(rgb);
+            float3 lit=(b-h)/max(1.0-h,1.0/255.0);
+            float3 dimmed=(h-b)/max(h,1.0/255.0);
+            float3 each=max(lit,dimmed);
+            float3 apart=abs(b-h);
+            float gap=max(apart.r,max(apart.g,apart.b));
+            alpha=saturate(max(each.r,max(each.g,each.b)))*smoothstep(1.5/255.0,max(4.0/255.0,pin_threshold),gap);
         }
-    }""",
-"""    if (mode==4 || mode==5) {
-        int2 origin=int2(id.xy)-int2(gi%16,gi/16)-int(radius);
-        const float cut = mode==5 ? 0.01 : 1.0;
-        for (uint n=gi;n<span*span;n+=256) {
-            int2 at=clamp(origin+int2(n%span,n/span),int2(0,0),int2(size)-1);
-            cp_tile[n]=hudless.Load(int3(at,0)).a>=cut ? 1u : 0u;
+        if (alpha>0.001) {
+            hud_rgb=saturate(fin-(1.0-alpha)*rgb);
+        } else {
+            float3 add_d=max(0.0,fin-rgb);
+            float add_g=max(add_d.r,max(add_d.g,add_d.b));
+            hud_rgb=add_d*smoothstep(2.0/255.0,6.0/255.0,add_g);
         }
-    }""")
-edit("shaders.h", "[branch] if (mode==4) {", "[branch] if (mode==4 || mode==5) {")
-edit("shaders.h", "pin=smoothstep(.35,1.0,ui.Load(p).a);",
-     "pin=(mask_flags&4u)!=0u ? saturate(ui.Load(p).a) : smoothstep(.35,1.0,ui.Load(p).a);")
+    }
+    converted[id.xy]=float4(rgb,alpha);
+    hud_out[id.xy]=float4(hud_rgb,alpha);""")
 
-# Pass exact_alpha flag (mask_flags bit 2) in set_blit_params.
+# Cooperative shared-memory tile loader in kCoverage for mode 4 (Cyberpunk fractional alpha).
+cp_after("shaders.h", "groupshared uint g_count;", "groupshared uint cp_tile[576];")
+edit("shaders.h", "    if (gi == 0) g_count = 0;\n    GroupMemoryBarrierWithGroupSync();",
+"""    if (gi == 0) g_count = 0;
+    uint span = 16 + 2 * radius;
+    if (mode == 4) {
+        int2 origin = int2(id.xy) - int2(gi % 16, gi / 16) - int(radius);
+        for (uint n = gi; n < span * span; n += 256) {
+            int2 at = clamp(origin + int2(n % span, n / span), int2(0, 0), int2(size) - 1);
+            cp_tile[n] = hudless.Load(int3(at, 0)).a > 0.005 ? 1u : 0u;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();""")
+edit("shaders.h", "                [branch] if (mode >= 2) {",
+"""                [branch] if (mode == 4) {
+                    if (cp_tile[uint(int(gi / 16) + y + r) * span + uint(int(gi % 16) + x + r)] != 0) a = 1;
+                } else if (mode >= 2) {""")
+
+# Fractional HUD compositing + generated-frame translucent background recovery in ps_compose.
+edit("shaders.h",
+"""    const float4 m = warped.Load(p);
+    float a = 0;""",
+"""    const float4 m = warped.Load(p);
+    [branch] if ((mask_flags & 4u) != 0u) {
+        const bool valid = mask_count[mask_slot] <= max_hud_pixels;
+        const float4 hud_layer = valid ? prior_or_scene.Load(p) : float4(0, 0, 0, 0);
+        const float alpha = saturate(hud_layer.a);
+        const float3 clean = ui.Load(p).rgb;
+        float3 scene = m.rgb;
+        if (valid) {
+            if ((mask_flags & 8u) != 0u) {
+                scene = clean;
+            } else if (alpha > 0.001 || any(hud_layer.rgb > 0.001) || mask.Load(p) > 0.5) {
+                const float3 rec = saturate((m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));
+                scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));
+            }
+        }
+        Composed o;
+        o.color = float4(scene, 1.0);
+        o.ui = float4(hud_layer.rgb, alpha);
+        return o;
+    }
+    float a = 0;""")
+
+# Pass extra mask_flags bits (4u = cp_fractional, 8u = cp_real) via set_blit_params and bind f.cp_hud in record_compose.
 warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32_t convert, uint32_t w, uint32_t h, ID3D12Resource* matrix,
                      D3D12_GPU_DESCRIPTOR_HANDLE table, bool hud_limit = true, uint32_t mask_slot = 0, bool previous = false,
                      bool protect_repeats = false) {
@@ -385,17 +459,30 @@ warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32
         uint32_t(previous) | (protect_repeats ? 2u : 0u)};""",
 """void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32_t convert, uint32_t w, uint32_t h, ID3D12Resource* matrix,
                      D3D12_GPU_DESCRIPTOR_HANDLE table, bool hud_limit = true, uint32_t mask_slot = 0, bool previous = false,
-                     bool protect_repeats = false, bool exact_alpha = false) {
+                     bool protect_repeats = false, uint32_t extra_flags = 0) {
     struct {
         uint32_t view, convert;
         float w, h, strength;
         uint32_t max_hud_pixels, slot, mask_flags;
     } c{view, convert, float(w), float(h), std::clamp(g_settings.edge_blur, 0.0f, 2.0f),
         hud_limit ? uint32_t(w * h * std::clamp(g_settings.hud_max_coverage, 0.0f, 1.0f)) : 0xFFFFFFFFu, mask_slot,
-        uint32_t(previous) | (protect_repeats ? 2u : 0u) | (exact_alpha ? 4u : 0u)};""")
+        uint32_t(previous) | (protect_repeats ? 2u : 0u) | extra_flags};""")
 
-warp("set_blit_params(L, view, filter_candidate?3u:0u, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv), true, f.mask_slot);",
-     "set_blit_params(L, view, filter_candidate?3u:0u, w, h, s.matrix.Get(), gpu_at(p.base + kBlitSrv), true, f.mask_slot, false, false, fused && f.cp_exact_ok);")
+warp("    write_srv(table + 4, previous ? f.previous_ui.Get() : nullptr, kMaskFormat);",
+"""    const bool cp_frac = f.cp_active && f.cp_hud != nullptr;
+    write_srv(table + 4, cp_frac ? f.cp_hud.Get() : previous ? f.previous_ui.Get() : nullptr,
+              cp_frac ? kWarpFormat : kMaskFormat);""")
+
+cp_after("warp.cpp", "        L->ResourceBarrier(4, b);",
+         "        if (cp_frac) barrier(L, f.cp_hud.Get(), kNpsr, kAllSrv);")
+warp("    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode);",
+     "    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode, cp_frac ? (4u | (p.cp_src ? 8u : 0u)) : 0u);")
+cp_after("warp.cpp", "        L->ResourceBarrier(4, a);",
+         "        if (cp_frac) barrier(L, f.cp_hud.Get(), kAllSrv, kNpsr);")
+
+# Pass Backbuffer to Latewarp on Cyberpunk HDR10 composed frames so Latewarp blends fractional UIColorAlpha identically to chasmlol.
+cp_after("warp.cpp", "    in.hudless = composed ? f.gen.Get() : p.hud_used ? p.hudless : f.bb_copy.Get();",
+         "    in.backbuffer = (composed && f.cp_active && f.cp_hud) ? f.bb_copy.Get() : nullptr;")
 
 # Use live ADS-zoom-adjusted sensitivity in make_cam when Cyberpunk look hook is active.
 warp("""    float yaw = 0.0f, pitch = 0.0f;
