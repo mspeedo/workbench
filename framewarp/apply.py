@@ -1078,7 +1078,7 @@ def remove_section(file,begin,end):
     edit(file,code[start:code.index(end,start)],"")
 edit("warp.h","    int capture_state() const;","    int capture_state() const;\n    void request_capture(bool visual);")
 remove_section("warp.cpp","bool key_pressed(","// The mouse moves but")
-warp("off (press the toggle key, F8 by default)","off (press F8 to enable)")
+warp("off (press the toggle key, F8 by default)","off")
 remove_section("main.cpp","    static bool trace_down", "    hud::on_present(")
 remove_section("main.cpp","const char* key_name(", "void yes_no(")
 for name in ("toggle","calibrate","trace"):
