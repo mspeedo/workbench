@@ -62,10 +62,10 @@ cp_after("../tools/check_shaders.cpp","    ComPtr<ID3D12RootSignature> cs_rs, gf
         auto b=h::reserve(dev.Get(),1,101,48,24,2);
         if(!a || !b || h::pick(0,101) || h::pick(1,101)) return 1;
         if(h::appendLayer(1,101,2,48,24)!=b || h::appendLayer(1,101,1,48,24))return 1;
-        if(h::appendLayer(0,101,1,64,32,{})!=a || h::appendLayer(1,101,1,64,32,{}))return 1;
+        if(h::appendLayer(0,101,1,64,32)!=a || h::appendLayer(1,101,1,64,32))return 1;
 
         h::submitted(1);
-        if(h::appendLayer(0,101,1,64,32,{}))return 1;
+        if(h::appendLayer(0,101,1,64,32))return 1;
         if(h::pick(0,101)!=a || h::pick(1,101) || h::pick(0,100)) return 1;
         h::submitted(2);
         if(h::appendLayer(1,101,2,48,24))return 1;
