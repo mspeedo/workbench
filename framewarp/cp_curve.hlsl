@@ -62,7 +62,7 @@ void main(uint3 group:SV_GroupID,uint3 tid:SV_GroupThreadID,uint lane:SV_GroupIn
     float cov=crossTerms[0].x/max(n,1)-m.x*m.y;
     bool good=n>=48 && all(variance>.012) && cov>.72*sqrt(max(0,variance.x*variance.y));
     if(lane<96){
-        int k=int(lane),base=(k/32)*32;
+        int k=int(lane),base=k & ~31;
         int lo=-1,hi=-1;
         [loop] for(int i=base;i<base+32;i++){
             if(counts[i]>=4){
@@ -96,12 +96,13 @@ void main(uint3 group:SV_GroupID,uint3 tid:SV_GroupThreadID,uint lane:SV_GroupIn
                 peak=max(peak,logGain+float(h)/1.55-12+.02*float(lane-h));
             }
             result=exp2(peak);
-            if(old.w>0)result=lerp(old.rgb,result,.25);
+            if(history!=0)result=lerp(old.rgb,result,.25);
             packet.Store4(addr,asuint(float4(result,1)));
         }else{
             // Briefly retain a valid curve through motion or HUD occlusion.
             float age=max(0,old.w-.125);
-            packet.Store4(addr,asuint(float4(age>0?old.rgb:result,age)));
+            if(history!=0)result=lerp(old.rgb,result,age>0?0:.125);
+            packet.Store4(addr,asuint(float4(result,age)));
         }
     }
 }

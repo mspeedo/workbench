@@ -18,15 +18,13 @@ float inverseSight(uint base,float y){
     lo=min(lo,30u);
     float a=knot(base,lo),b=knot(base,lo+1);
     float x=abscissa(lo);
-    if(y<a)return x*y/max(a,1e-8);
-    return lerp(x,abscissa(lo+1),(y-a)/max(b-a,1e-8));
+    return y<a ? x*y/max(a,1e-8) : lerp(x,abscissa(lo+1),(y-a)/max(b-a,1e-8));
 }
 float forwardSight(uint base,float x){
     uint lo=(uint)clamp(floor((log2(max(x,1e-9))+12)*1.55),0,30);
     float a=abscissa(lo),b=abscissa(lo+1);
     float y=knot(base,lo);
-    if(x<a)return y*max(x,0)/a;
-    return lerp(y,knot(base,lo+1),(x-a)/(b-a));
+    return x<a ? y*max(x,0)/a : lerp(y,knot(base,lo+1),(x-a)/(b-a));
 }
 void sight_over(inout float3 picture, int3 p, float2 uv) {
     uint addr=0xffffffffu;

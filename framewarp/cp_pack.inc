@@ -3,11 +3,11 @@
 bool packSight(Prep& p,Frame& f,Slot& s,unsigned flags){
     const int64_t stamp0=s.holo[0]?s.holo[0]->stamp:0,stamp1=s.holo[1]?s.holo[1]->stamp:0;
     if(!g_dev.sight_pso || !g_dev.curvePSO)return false;
+    if(!p.generated && (!p.cp_src || !f.cp_color))return false;
     if(p.generated && (!f.sightReady || stamp0!=f.sightStamp[0] || stamp1!=f.sightStamp[1]))return false;
     if(stamp0!=f.sightStamp[0] || stamp1!=f.sightStamp[1]){
         f.sightReady=false;
         f.sightStamp[0]=stamp0;f.sightStamp[1]=stamp1;
-
     }
 
     const UINT gx=(p.w+15)/16, gy=(p.h+15)/16;
