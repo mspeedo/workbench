@@ -21,11 +21,11 @@ def blit_source():
 plain=blit_source()
 edit("shaders.h","float3 srgb_to_linear(float3 c)",insert("cp_holo.hlsl")+"\nfloat3 srgb_to_linear(float3 c)")
 edit("shaders.h","    float4 c = warped.Load(p);\n    c.rgb = edge_smear(p.xy, c.rgb);",
-     """    float4 c;
+     """    float4 c=0;
     [branch] if(convert==4u) c=prior_or_scene.Load(p);
     else { c=warped.Load(p); c.rgb=edge_smear(p.xy,c.rgb); }""")
 edit("shaders.h","    const float peak = max(1.0, max(c.r, max(c.g, c.b)));",
-     """    [branch] if ((mask_flags & 48u)!=0u) c.rgb=sight_over(c.rgb,p,i.pos.xy/size);
+     """    [branch] if ((mask_flags & 48u)!=0u) sight_over(c.rgb,p,i.pos.xy/size);
     const float peak = max(1.0, max(c.r, max(c.g, c.b)));""")
 sight=blit_source()
 edit("shaders.h",sight,plain+"\n"+sight.replace("kBlit =","kSightBlit ="))
