@@ -11,7 +11,6 @@ namespace r2w::cp_holo {
 using Microsoft::WRL::ComPtr;
 struct Layer {
     cp_cal::Signature signature{};
-    cp_cal::Buffer before;bool probed=false;
     ComPtr<ID3D12Resource> texture;
     ComPtr<ID3D12DescriptorHeap> heap;
     uint32_t index=0, w=0,h=0;
@@ -99,7 +98,7 @@ inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,un
         *slot=r;
     }
     auto& r=**slot;
-    r.probed=false;r.signature=signature;r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;
+    r.signature=signature;r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;
     ++pending;
     ++captured[plane];
     return *slot;

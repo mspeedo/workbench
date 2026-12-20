@@ -5,7 +5,7 @@ bool packSight(Prep& p,Frame& f,Slot& s,unsigned flags,const cp_cal::Optic& opti
     if(stamp0!=f.sightStamp[0] || stamp1!=f.sightStamp[1]){
         f.sightReady=false;
         f.sightStamp[0]=stamp0;f.sightStamp[1]=stamp1;
-        prepareColor(p,f,s,optic,f.sightGains);
+        prepareColor(optic,f.sightGains);
     }
     std::memcpy(gains,f.sightGains,sizeof f.sightGains);
     if(!g_dev.sight_pso)return false;

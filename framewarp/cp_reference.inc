@@ -16,9 +16,7 @@ void referenceTick(Prep& p,Frame& f,Slot& s,const cp_cal::Optic& optic,unsigned 
         a.pixels->Unmap(0,&none);
         if(!done)return;
         auto& m=cp_cal::matches[a.optic];
-        auto& profile=cp_cal::profiles[a.optic];
         auto prior=cp_fit::baseline;
-        for(auto& layer:prior)for(int j=0;j<3;++j)layer[j]*=profile.scale[j];
         const auto result=a.fit.finish(prior,!a.glass);
         if(result.ok){m.current=prior;m.gains=result.scale;m.valid=true;}
         logf(Log::info,"CP native sight %s | blocks %u | residual %.3f -> %.3f | outline %.2f %.2f %.2f | glass %.2f %.2f %.2f",

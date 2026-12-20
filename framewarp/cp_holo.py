@@ -84,9 +84,6 @@ cp_after("../tools/check_shaders.cpp","    ComPtr<ID3D12RootSignature> cs_rs, gf
 
 for file in ("cp_fit.h","cp_cal.h","cp_cal.inc","cp_native.h","cp_reference.inc"):
     Path("src",file).write_text(insert(file),encoding="utf-8")
-cp_after("warp.cpp","    cp_holo::Ref holo[2];","    cp_cal::Readback calibration;")
-cp_after("warp.cpp","        for (auto& layer:s.holo) layer.reset();","        s.calibration={};")
-cp_after("warp.cpp","    for (auto& r : s.held) r.Reset();","    calibrationRead(s.calibration);")
 warp("bool begin_frame(Prep& p, WarpStatus& st) {", '#include "cp_cal.inc"\n\nbool begin_frame(Prep& p, WarpStatus& st) {')
 warp("    L->SetGraphicsRoot32BitConstants(0, 8, &c, 0);", """    L->SetGraphicsRoot32BitConstants(0, 8, &c, 0);
     const UINT emptyScales[8]={};
@@ -165,7 +162,8 @@ warp("        if (uav)\n            write_uav(i, nullptr, DXGI_FORMAT_R32_FLOAT)
             clearSightPacket(i);
         else if (uav)
             write_uav(i, nullptr, DXGI_FORMAT_R32_FLOAT);""")
-cp_after("warp.cpp","    calibrationRead(s.calibration);", """    if(s.holo[0] || s.holo[1]){
+cp_after("warp.cpp","    for (auto& r : s.held) r.Reset();", """    if(s.retiredSight.blit || s.retiredSight.pack)s.retiredSight={};
+    if(s.holo[0] || s.holo[1]){
         const UINT at=slot_index*kSlotDescriptors+kBlitSrv;
         clearSightPacket(at+7);
         for(unsigned i=0;i<2;++i)if(s.holo[i])write_srv(at+5+i,nullptr,kWarpFormat);
@@ -173,15 +171,12 @@ cp_after("warp.cpp","    calibrationRead(s.calibration);", """    if(s.holo[0] |
 
 # Retire submitted resources behind the next successful present fence, without
 # waiting or releasing any texture still referenced by an open game list.
-cp_after("warp.cpp","    cp_cal::Readback calibration;", """    struct RetiredSight {
+cp_after("warp.cpp","    cp_holo::Ref holo[2];", """    struct RetiredSight {
         cp_holo::Ref layers[2][6];
         ComPtr<ID3D12Resource> packet;
         ComPtr<ID3D12PipelineState> pack,blit;
     } retiredSight;""")
-cp_after("warp.cpp","        s.calibration={};","        s.retiredSight={};")
-warp("    calibrationRead(s.calibration);", """    if(s.retiredSight.blit || s.retiredSight.pack)s.retiredSight={};
-    if(cp_holo::enabled.load())calibrationRead(s.calibration);
-    else if(s.calibration.after)s.calibration={};""")
+cp_after("warp.cpp","        for (auto& layer:s.holo) layer.reset();","        s.retiredSight={};")
 cp_after("warp.cpp","    if(sightFlags&128u)f.sightReady=true;", """    if(!sightOn && g_dev.sightFormat!=DXGI_FORMAT_UNKNOWN){
         auto& old=s.retiredSight;
         old.packet=std::move(f.sightPacket);
@@ -197,10 +192,10 @@ cp_after("warp.cpp","    if(sightFlags&128u)f.sightReady=true;", """    if(!sigh
         }
     }""")
 
-cp_after("warp.cpp","    cp_cal::Readback calibration;", """    cp_cal::Buffer nativeLease;
+cp_after("warp.cpp","    cp_holo::Ref holo[2];", """    cp_cal::Buffer nativeLease;
     bool nativeFinal=false,nativeSent=false;""")
 cp_after("warp.cpp",'#include "cp_cal.inc"', '#include "cp_reference.inc"')
-cp_after("warp.cpp","        s.calibration={};","        s.nativeLease.Reset();s.nativeSent=false;")
+cp_after("warp.cpp","        for (auto& layer:s.holo) layer.reset();","        s.nativeLease.Reset();s.nativeSent=false;")
 cp_after("warp.cpp","    cp_holo::release();","    cp_cal::pair={};")
 cp_after("warp.cpp","    for (auto& r : s.held) r.Reset();", """    if(s.nativeLease){
         if(s.nativeFinal && s.nativeSent && s.nativeLease.Get()==cp_cal::pair.pixels.Get())

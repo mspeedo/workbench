@@ -51,7 +51,7 @@ struct Attachments {
     unsigned count=0,samples=0;
 };
 static bool redirect(reshade::api::command_list* cmd,const Group& group,const Attachments& saved,
-                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token,const cp_cal::Signature& signature,ID3D12Resource* scene){
+                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token,const cp_cal::Signature& signature){
     if(!cp_holo::live() || !g_settings.cp_hud || !g_settings.enabled || g_settings.present_mode)
         return false;
 
@@ -65,7 +65,6 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
     const bool append=bool(layer);
     if(!layer)layer=cp_holo::reserve(dev,plane,token,group.w,group.h,cmd->get_native(),signature);
     if(!layer)return false;
-    if(!plane && !append)layer->probed=cp_cal::probe(dev,list,scene,layer->before,group.w,group.h);
     auto out=saved;
     out.colors[0]=layer->heap->GetCPUDescriptorHandleForHeapStart();
     D3D12_RESOURCE_BARRIER b{};
@@ -137,7 +136,7 @@ static bool indexedWork(command_list* cmd,unsigned n,unsigned instances,unsigned
     const int plane=shaderPlane(r.ps);
     if(plane<0)return false;
     const cp_cal::Signature key{r.ps,r.vs,n,cp_cal::entireShader,r.vertex,r.offset};
-    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token,key,reinterpret_cast<ID3D12Resource*>(target.handle));
+    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token,key);
 }
 
 static bool active(){return cp_holo::enabled.load(std::memory_order_relaxed) && !t_own_commands;}
