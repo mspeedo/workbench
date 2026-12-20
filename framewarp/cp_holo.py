@@ -78,28 +78,26 @@ cp_after("../tools/check_shaders.cpp","    ComPtr<ID3D12RootSignature> cs_rs, gf
     }""")
 
 warp("bool begin_frame(Prep& p, WarpStatus& st) {", '#include "cp_sight_pso.inc"\n#include "cp_pack.inc"\n\nbool begin_frame(Prep& p, WarpStatus& st) {')
-edit("shaders.h","constexpr const char* kCPScene =", 'constexpr const char* kSightCurve = R2W_CS_RS R"hlsl(\n'+insert("cp_curve.hlsl")+'\n)hlsl";\nconstexpr const char* kCPScene =')
 # Prepare compact premultiplied reticle tiles ahead of Latewarp.
 Path("src/cp_pack.inc").write_text(insert("cp_pack.inc"),encoding="utf-8")
 edit("shaders.h","constexpr const char* kCPScene =", 'constexpr const char* kSightPack = R2W_CS_RS R"hlsl(\n'+insert("cp_pack.hlsl")+'\n)hlsl";\nconstexpr const char* kCPScene =')
 edit("../tools/check_shaders.cpp","    ComPtr<ID3DBlob> cp_scene;", '''    ComPtr<ID3DBlob> cp_scene,sight_pack;
     ok &= compile(kSightPack, "sight_pack", "main", "cs_5_1", sight_pack);''')
-edit("../tools/check_shaders.cpp","ID3DBlob* cs[] = {cp_scene.Get(),","ID3DBlob* cs[] = {sight_curve.Get(), sight_pack.Get(), cp_scene.Get(),")
-warp("constexpr UINT kSlotDescriptors = 52;", "constexpr UINT kSightSrv=52, kCurveSrv=56, kSightUav=60, kSlotDescriptors=64;")
+edit("../tools/check_shaders.cpp","ID3DBlob* cs[] = {cp_scene.Get(),","ID3DBlob* cs[] = {sight_pack.Get(), cp_scene.Get(),")
+warp("constexpr UINT kSlotDescriptors = 52;", "constexpr UINT kSightSrv=52, kSightUav=56, kSlotDescriptors=60;")
 warp("return local >= kCpUav ||", "return local>=kSightUav || (local>=kCpUav && local<kSightSrv) ||")
 cp_after("warp.cpp","struct Frame {", """    ComPtr<ID3D12Resource> sightPacket;
     bool sightReady=false;
     int64_t sightStamp[2]{};
-    bool curveHistory=false;""")
-cp_after("warp.cpp","    ComPtr<ID3D12PipelineState> cp_pso;", """    ComPtr<ID3D12PipelineState> sight_pso,sightBlit,curvePSO;
+    unsigned sightLevels=0;""")
+cp_after("warp.cpp","    ComPtr<ID3D12PipelineState> cp_pso;", """    ComPtr<ID3D12PipelineState> sight_pso,sightBlit;
     DXGI_FORMAT sightFormat=DXGI_FORMAT_UNKNOWN;""")
 cp_after("warp.cpp","    g_dev.cp_pso.Reset(); g_dev.cp_failed=false;",
-         "    g_dev.curvePSO.Reset(); g_dev.sight_pso.Reset(); g_dev.sightBlit.Reset(); g_dev.sightFormat=DXGI_FORMAT_UNKNOWN;")
+         "    g_dev.sight_pso.Reset(); g_dev.sightBlit.Reset(); g_dev.sightFormat=DXGI_FORMAT_UNKNOWN;")
 Path("src/cp_sight_pso.inc").write_text(insert("cp_sight_pso.inc"),encoding="utf-8")
 warp("        L->SetPipelineState(g_dev.pso_blit.Get());",
      "        L->SetPipelineState(sightFlags?g_dev.sightBlit.Get():g_dev.pso_blit.Get());")
-edit("../tools/check_shaders.cpp",'    ComPtr<ID3DBlob> cp_scene,sight_pack;', """    ComPtr<ID3DBlob> cp_scene,sight_pack,sight_blit,sight_curve;
-    ok &= compile(kSightCurve,"sight_curve","main","cs_5_1",sight_curve);
+edit("../tools/check_shaders.cpp",'    ComPtr<ID3DBlob> cp_scene,sight_pack;', """    ComPtr<ID3DBlob> cp_scene,sight_pack,sight_blit;
     ok &= compile(kSightBlit,"sight_blit","ps_main","ps_5_1",sight_blit);""")
 cp_after("../tools/check_shaders.cpp","    for (DXGI_FORMAT f : formats) {",
          "        ok &= SUCCEEDED(gfx_pso(sight_blit.Get(), &f, 1));")
@@ -117,6 +115,9 @@ warp("    View submitted;\n    if (!big_ui && timed) {",'''    unsigned sightFla
             sightFlags|=16u<<i;
         }
         if(sightFlags){
+            // The high bits carry two 12-bit nit scales for both shader paths.
+            sightFlags|=unsigned(std::clamp(g_settings.cp_reticle_nits,0,2000))<<8;
+            sightFlags|=unsigned(std::clamp(g_settings.cp_glass_nits,0,2000))<<20;
             if(p.hud_used)sightFlags|=64u;
             if(packSight(p,f,s,sightFlags))sightFlags|=128u;
         }
@@ -129,7 +130,7 @@ cp_after("warp.cpp","    const bool warped = !big_ui && timed && evaluate_latewa
         cp_holo::heartbeat=qpc_now();
     }''')
 warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());",
-'''    if(sightFlags&128u)f.curveHistory=f.sightReady=true;
+'''    if(sightFlags&128u)f.sightReady=true;
     if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());''')
 # The debug layer checks t7 even when the reticle branch is inactive.
 warp("bool init_device(", """void clearSightPacket(UINT index){
@@ -159,14 +160,12 @@ cp_after("warp.cpp","    for (auto& r : s.held) r.Reset();", """    if(s.retired
 cp_after("warp.cpp","    cp_holo::Ref holo[2];", """    struct RetiredSight {
         cp_holo::Ref layers[2][6];
         ComPtr<ID3D12Resource> packet;
-        ComPtr<ID3D12PipelineState> pack,blit,curve;
+        ComPtr<ID3D12PipelineState> pack,blit;
     } retiredSight;""")
 cp_after("warp.cpp","        for (auto& layer:s.holo) layer.reset();","        s.retiredSight={};")
-cp_after("warp.cpp","    if(sightFlags&128u)f.curveHistory=f.sightReady=true;", """    if(!sightOn && g_dev.sightFormat!=DXGI_FORMAT_UNKNOWN){
+cp_after("warp.cpp","    if(sightFlags&128u)f.sightReady=true;", """    if(!sightOn && g_dev.sightFormat!=DXGI_FORMAT_UNKNOWN){
         auto& old=s.retiredSight;
         old.packet=std::move(f.sightPacket);
-        old.curve=std::move(g_dev.curvePSO);
-        f.curveHistory=false;
         old.pack=std::move(g_dev.sight_pso);
         old.blit=std::move(g_dev.sightBlit);
         g_dev.sightFormat=DXGI_FORMAT_UNKNOWN;

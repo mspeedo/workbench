@@ -10,8 +10,6 @@
 namespace r2w::cp_holo {
 using Microsoft::WRL::ComPtr;
 struct Layer {
-    ComPtr<ID3D12Resource> preScene;
-    bool sampled=false;
     ComPtr<ID3D12Resource> texture;
     ComPtr<ID3D12DescriptorHeap> heap;
     uint32_t index=0, w=0,h=0;
@@ -19,36 +17,6 @@ struct Layer {
     uint64_t list=0;
     bool submitted=false;
 };
-// Each pool lease covers the crop and layer through the present fence.
-constexpr UINT cropSize=128;
-inline void snapshot(ID3D12Device* dev,ID3D12GraphicsCommandList* list,Layer& layer,ID3D12Resource* src){
-    if(!src || layer.w<cropSize || layer.h<cropSize)return;
-    auto d=src->GetDesc();
-    if(d.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width!=layer.w || d.Height!=layer.h ||
-       d.MipLevels!=1 || d.DepthOrArraySize!=1 || d.SampleDesc.Count!=1 ||
-       d.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT)return;
-    if(!layer.preScene){
-        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
-        heap.CreationNodeMask=heap.VisibleNodeMask=1;
-        d.Width=d.Height=cropSize;d.Alignment=0;d.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        d.Flags=D3D12_RESOURCE_FLAG_NONE;
-        if(FAILED(dev->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(layer.preScene.GetAddressOf()))))return;
-    }
-    D3D12_RESOURCE_BARRIER b[2]{};
-    b[0].Transition={src,0,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE};
-    b[1].Transition={layer.preScene.Get(),0,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST};
-    const UINT x=(layer.w-cropSize)/2,y=(layer.h-cropSize)/2;
-    D3D12_BOX box{x,y,0,x+cropSize,y+cropSize,1};
-    D3D12_TEXTURE_COPY_LOCATION from{},to{};
-    from.pResource=src;to.pResource=layer.preScene.Get();
-    from.Type=to.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    list->ResourceBarrier(2,b);
-    list->CopyTextureRegion(&to,0,0,0,&from,&box);
-    for(auto& barrier:b)std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
-    list->ResourceBarrier(2,b);
-    layer.sampled=true;
-}
 using Ref=std::shared_ptr<Layer>;
 inline std::mutex lock;
 inline Ref pool[2][6];
@@ -126,7 +94,7 @@ inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,un
         *slot=r;
     }
     auto& r=**slot;
-    r.sampled=false;r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;
+    r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;
     ++pending;
     ++captured[plane];
     return *slot;

@@ -64,7 +64,7 @@ struct Attachments {
     unsigned count=0,samples=0;
 };
 static bool redirect(reshade::api::command_list* cmd,const Group& group,const Attachments& saved,
-                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token,ID3D12Resource* scene){
+                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token){
     if(!cp_holo::live() || !g_settings.cp_hud || !g_settings.enabled || g_settings.present_mode)
         return false;
 
@@ -77,7 +77,6 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
     const bool append=bool(layer);
     if(!layer)layer=cp_holo::reserve(dev,plane,token,group.w,group.h,cmd->get_native());
     if(!layer)return false;
-    if(!append)cp_holo::snapshot(dev,list,*layer,scene);
     auto out=saved;
     out.colors[0]=layer->heap->GetCPUDescriptorHandleForHeapStart();
     D3D12_RESOURCE_BARRIER b{};
@@ -148,7 +147,7 @@ static bool indexedWork(command_list* cmd,unsigned n,unsigned instances,unsigned
     saved.samples=desc.texture.samples;
     const int plane=shaderPlane(r.ps);
     if(plane<0)return false;
-    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token,reinterpret_cast<ID3D12Resource*>(target.handle));
+    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token);
 }
 
 static bool active(){return cp_holo::enabled.load(std::memory_order_relaxed) && !t_own_commands;}

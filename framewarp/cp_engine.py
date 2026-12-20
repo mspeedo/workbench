@@ -23,16 +23,22 @@ edit("../CMakeLists.txt",
 # 2. Settings & INI persistence (nested under Game-specific -> Cyberpunk 2077).
 cp_after("settings.h", "    bool cp_hud = false;",
 """    bool cp_reticle = true;
+    int cp_reticle_nits = 200;
+    int cp_glass_nits = 200;
     float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
     bool cp_native_look = true;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkReticleFix", s.cp_reticle);
+    f("CyberpunkReticleNits", s.cp_reticle_nits);
+    f("CyberpunkGlassNits", s.cp_glass_nits);
     f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
-         "    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);")
+         """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
+    s.cp_reticle_nits = std::clamp(s.cp_reticle_nits, 0, 2000);
+    s.cp_glass_nits = std::clamp(s.cp_glass_nits, 0, 2000);""")
 
 # 3. Lifecycle and Game-specific -> Cyberpunk 2077 UI in main.cpp.
 cp_after("main.cpp", '#include "camera.h"', '#include "cp_engine.h"')
@@ -63,6 +69,7 @@ edit("main.cpp",
                 s.clean_warp = 1;
                 s.cp_hud = true;
                 s.cp_reticle = true;
+                s.cp_reticle_nits = s.cp_glass_nits = 200;
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
                 s.cp_native_look = true;
