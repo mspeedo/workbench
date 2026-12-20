@@ -17,6 +17,16 @@ void calibrationRead(cp_cal::Readback& rb){
     rb.before.Reset();
 }
 void prepareColor(Prep& p,Frame& f,Slot& s,const cp_cal::Optic& optic,float* gains){
+    auto& match=cp_cal::matches[optic];
+    if(match.valid){
+        cp_cal::requested=false;
+        for(unsigned i=0;i<2;++i)for(unsigned j=0;j<3;++j){
+            auto& current=match.current[i][j];
+            current+=(match.gains[i][j]-current)*.15f;
+            gains[4*i+j]=current;
+        }
+        return;
+    }
     auto& profile=cp_cal::profiles[optic];
     profile.advance();
     for(unsigned i=0;i<2;++i)for(unsigned j=0;j<3;++j)gains[4*i+j]=cp_fit::baseline[i][j]*profile.scale[j];

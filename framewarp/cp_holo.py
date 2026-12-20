@@ -82,7 +82,7 @@ cp_after("../tools/check_shaders.cpp","    ComPtr<ID3D12RootSignature> cs_rs, gf
         std::puts("Holo FP16 targets, pairing and lease checks passed");
     }""")
 
-for file in ("cp_fit.h","cp_cal.h","cp_cal.inc"):
+for file in ("cp_fit.h","cp_cal.h","cp_cal.inc","cp_native.h","cp_reference.inc"):
     Path("src",file).write_text(insert(file),encoding="utf-8")
 cp_after("warp.cpp","    cp_holo::Ref holo[2];","    cp_cal::Readback calibration;")
 cp_after("warp.cpp","        for (auto& layer:s.holo) layer.reset();","        s.calibration={};")
@@ -133,6 +133,7 @@ warp("    View submitted;\n    if (!big_ui && timed) {",'''    unsigned sightFla
             optic[i]=layer->signature;
             sightFlags|=16u<<i;
         }
+        referenceTick(p,f,s,optic,sightFlags);
         if(sightFlags){
             if(p.hud_used)sightFlags|=64u;
             if(packSight(p,f,s,sightFlags,optic,autoScale))sightFlags|=128u;
@@ -194,4 +195,19 @@ cp_after("warp.cpp","    if(sightFlags&128u)f.sightReady=true;", """    if(!sigh
             auto& layer=cp_holo::pool[i][j];
             if(layer && layer->submitted)old.layers[i][j]=std::move(layer);
         }
+    }""")
+
+cp_after("warp.cpp","    cp_cal::Readback calibration;", """    cp_cal::Buffer nativeLease;
+    bool nativeFinal=false,nativeSent=false;""")
+cp_after("warp.cpp",'#include "cp_cal.inc"', '#include "cp_reference.inc"')
+cp_after("warp.cpp","        s.calibration={};","        s.nativeLease.Reset();s.nativeSent=false;")
+cp_after("warp.cpp","    cp_holo::release();","    cp_cal::pair={};")
+cp_after("warp.cpp","    for (auto& r : s.held) r.Reset();", """    if(s.nativeLease){
+        if(s.nativeFinal && s.nativeSent && s.nativeLease.Get()==cp_cal::pair.pixels.Get())
+            cp_cal::pair.ready=true;
+        s.nativeLease.Reset();s.nativeSent=false;s.nativeFinal=false;
+    }""")
+cp_after("warp.cpp","    if(sightFlags&128u)f.sightReady=true;", """    if(s.nativeLease){
+        s.nativeSent=true;
+        if(!s.nativeFinal && s.nativeLease.Get()==cp_cal::pair.pixels.Get())cp_cal::pair.clean=true;
     }""")

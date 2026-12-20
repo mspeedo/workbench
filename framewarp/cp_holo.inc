@@ -56,6 +56,7 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
         return false;
 
     if(!saved.count || !shaderTarget(group,saved.samples,cp_holo::outputSize.load()))return false;
+    if(cp_cal::nativeDraw(token,plane))return false;
     for(unsigned i=0;i<saved.count;++i) if(!saved.colors[i].ptr)return false;
     auto* dev=reinterpret_cast<ID3D12Device*>(cmd->get_device()->get_native());
     auto* list=reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native());

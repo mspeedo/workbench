@@ -18,7 +18,8 @@ struct Readback { Buffer before,after;Optic optic{}; };
 // claim one crop when requested. A failed or stale request never hides a draw.
 inline std::map<Optic,cp_fit::Profile> profiles;
 inline std::atomic<bool> requested{false};
-inline void cancel(){requested=false;}
+inline std::atomic<uint64_t> nativeToken{0};
+inline void cancel(){requested=false;nativeToken=0;}
 inline void crop(ID3D12GraphicsCommandList* list,ID3D12Resource* src,ID3D12Resource* dst,
                  unsigned w,unsigned h,D3D12_RESOURCE_STATES rest){
     D3D12_RESOURCE_BARRIER b{};
@@ -53,4 +54,32 @@ inline bool probe(ID3D12Device* dev,ID3D12GraphicsCommandList* list,ID3D12Resour
     crop(list,scene,out.Get(),w,h,D3D12_RESOURCE_STATE_RENDER_TARGET);
     return true;
 }
+}
+
+#include "cp_native.h"
+namespace r2w::cp_cal {
+// Low 32 bits identify exactly one game picture, upper bits mark observed planes.
+inline bool nativeDraw(uint32_t token,unsigned plane){
+    auto v=nativeToken.load();
+    while(v && uint32_t(v)==token){
+        if(nativeToken.compare_exchange_weak(v,v|(2ull<< (32+plane))))return true;
+    }
+    return false;
+}
+struct Match {
+    cp_fit::Gains gains{},current{};
+    bool valid=false;
+    int64_t retry=0;
+};
+inline std::map<Optic,Match> matches;
+struct Pair {
+    Buffer pixels;
+    Optic optic{};
+    uint32_t token=0,w=0,h=0;
+    float sx=1,sy=1,dx=0,dy=0;
+    bool glass=false,clean=false,ready=false;
+    int64_t started=0;
+    cp_native::Measurement fit;
+};
+inline Pair pair;
 }
