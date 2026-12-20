@@ -6,9 +6,7 @@
 #include "src/cp_encoding.h"
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
-#include "test_cp_fit.h"
 int main() {
-    sight_tests::test();
     {
         using namespace r2w::cp_sight;
         constexpr Id size=(Id(3440)<<32)|1440;

@@ -26,6 +26,13 @@ bool ensureSightPipeline(DXGI_FORMAT format){
         HRESULT hr=g_dev.dev->CreateComputePipelineState(&desc,IID_PPV_ARGS(&g_dev.sight_pso));
         if(FAILED(hr))logf(Log::warning,"CP reticle packing unavailable: 0x%08X",unsigned(hr));
     }
+    if(g_dev.sight_pso && !g_dev.curvePSO && build(shaders::kSightCurve,"sight_curve","main","cs_5_1")){
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature=g_dev.cs_rs.Get();
+        desc.CS={code->GetBufferPointer(),code->GetBufferSize()};
+        HRESULT hr=g_dev.dev->CreateComputePipelineState(&desc,IID_PPV_ARGS(&g_dev.curvePSO));
+        if(FAILED(hr))logf(Log::warning,"CP curve PSO unavailable: 0x%08X",unsigned(hr));
+    }
     errors.Reset();code.Reset();FreeLibrary(dll);
     if(!g_dev.sightBlit)logf(Log::warning,"CP reticle pipeline unavailable, leaving draws native");
     return bool(g_dev.sightBlit);

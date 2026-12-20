@@ -6,9 +6,9 @@ namespace r2w::cp_sight {
 using namespace reshade::api;
 using U=uint64_t;
 static bool installed=false;
-struct Match { U ps,vs; };
+
 static std::mutex meta_lock;
-static std::unordered_map<U,Match> pipes;
+static std::unordered_map<U,U> pipes;
 // Cheap negative lookup. Bits are never cleared on destroy so collisions or
 // handle reuse can only cause a metadata check, never a false shader match.
 static std::atomic<U> candidateBits[256]{};
@@ -24,19 +24,32 @@ static U hash_bytes(const void* ptr,size_t n) {
 static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subobject* sub,pipeline pipe) {
     if (!pipe.handle || dev->get_api()!=device_api::d3d12) return;
     if(!installed)return;
-    const shader_desc* vs=nullptr;
+    const blend_desc* blend=nullptr;
     U ps=0;
     for(uint32_t i=0;i<count;++i){
         const auto& s=sub[i];
         if(!s.data || !s.count)continue;
         const auto* sh=static_cast<const shader_desc*>(s.data);
         if(s.type==pipeline_subobject_type::pixel_shader)ps=hash_bytes(sh->code,sh->code_size);
-        if(s.type==pipeline_subobject_type::vertex_shader)vs=sh;
+        if(s.type==pipeline_subobject_type::blend_state)blend=static_cast<const blend_desc*>(s.data);
     }
     if(shaderPlane(ps)<0)return;
-    const Match m{ps,vs?hash_bytes(vs->code,vs->code_size):0};
+    static std::atomic<bool> reported[2]{};
+    if(blend && !reported[shaderPlane(ps)].exchange(true)){
+        const auto& b=*blend;
+        const char* mode=!b.blend_enable[0]?"disabled":
+            b.color_blend_op[0]!=blend_op::add?"other op":
+            b.dest_color_blend_factor[0]==blend_factor::one_minus_source_alpha ?
+            (b.source_color_blend_factor[0]==blend_factor::one?"premultiplied":
+             b.source_color_blend_factor[0]==blend_factor::source_alpha?"straight":"other"):
+            b.dest_color_blend_factor[0]==blend_factor::one?"additive":"other";
+        logf(Log::info,"CP sight PS %016llx %s | RGB src/dst/op %u/%u/%u alpha %u/%u/%u mask %u",
+            ps,mode,unsigned(b.source_color_blend_factor[0]),unsigned(b.dest_color_blend_factor[0]),
+            unsigned(b.color_blend_op[0]),unsigned(b.source_alpha_blend_factor[0]),unsigned(b.dest_alpha_blend_factor[0]),
+            unsigned(b.alpha_blend_op[0]),unsigned(b.render_target_write_mask[0]));
+    }
     std::lock_guard<std::mutex> l(meta_lock);
-    pipes[pipe.handle]=m;
+    pipes[pipe.handle]=ps;
     const auto b=bucket(pipe.handle);
     candidateBits[b>>6].fetch_or(U(1)<<(b&63));
 }
@@ -51,20 +64,20 @@ struct Attachments {
     unsigned count=0,samples=0;
 };
 static bool redirect(reshade::api::command_list* cmd,const Group& group,const Attachments& saved,
-                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token,const cp_cal::Signature& signature){
+                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token,ID3D12Resource* scene){
     if(!cp_holo::live() || !g_settings.cp_hud || !g_settings.enabled || g_settings.present_mode)
         return false;
 
     if(!saved.count || !shaderTarget(group,saved.samples,cp_holo::outputSize.load()))return false;
-    if(cp_cal::nativeDraw(token,plane))return false;
     for(unsigned i=0;i<saved.count;++i) if(!saved.colors[i].ptr)return false;
     auto* dev=reinterpret_cast<ID3D12Device*>(cmd->get_device()->get_native());
     auto* list=reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native());
     if(!dev || !list || list->GetType()!=D3D12_COMMAND_LIST_TYPE_DIRECT)return false;
-    auto layer=cp_holo::appendLayer(plane,token,cmd->get_native(),group.w,group.h,signature);
+    auto layer=cp_holo::appendLayer(plane,token,cmd->get_native(),group.w,group.h);
     const bool append=bool(layer);
-    if(!layer)layer=cp_holo::reserve(dev,plane,token,group.w,group.h,cmd->get_native(),signature);
+    if(!layer)layer=cp_holo::reserve(dev,plane,token,group.w,group.h,cmd->get_native());
     if(!layer)return false;
+    if(!append)cp_holo::snapshot(dev,list,*layer,scene);
     auto out=saved;
     out.colors[0]=layer->heap->GetCPUDescriptorHandleForHeapStart();
     D3D12_RESOURCE_BARRIER b{};
@@ -90,7 +103,7 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
 // state on the recording without a shared lock per draw.
 // References into unordered_map survive rehash. Destroy invalidates TLS caches.
 struct Recording {
-    Id ps=0,vs=0,vertex=0,offset=0;
+    Id ps=0;
     Attachments targets{};
     resource_view view{};
     unsigned mode=0;
@@ -135,20 +148,19 @@ static bool indexedWork(command_list* cmd,unsigned n,unsigned instances,unsigned
     saved.samples=desc.texture.samples;
     const int plane=shaderPlane(r.ps);
     if(plane<0)return false;
-    const cp_cal::Signature key{r.ps,r.vs,n,cp_cal::entireShader,r.vertex,r.offset};
-    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token,key);
+    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token,reinterpret_cast<ID3D12Resource*>(target.handle));
 }
 
 static bool active(){return cp_holo::enabled.load(std::memory_order_relaxed) && !t_own_commands;}
 static void bind(command_list* cmd,pipeline_stage stage,pipeline p){
     if(!(unsigned(stage)&0x100088) || !active())return;
     auto& r=recording(cmd);
-    r.ps=r.vs=0;
+    r.ps=0;
     const auto b=bucket(p.handle);
     if(!(candidateBits[b>>6].load()&(U(1)<<(b&63))))return;
     std::lock_guard<std::mutex> l(meta_lock);
     auto it=pipes.find(p.handle);
-    if(it!=pipes.end()){r.ps=it->second.ps;r.vs=it->second.vs;}
+    if(it!=pipes.end()){r.ps=it->second;}
 }
 static void targets(command_list* cmd,uint32_t n,const resource_view* rt,resource_view ds){
     if(!active())return;
@@ -170,13 +182,6 @@ static bool end_pass(command_list* cmd){
 static void reset(command_list* cmd){if(active())recording(cmd)={};}
 static void dispose(command_list* cmd){forgetRecording(cmd);}
 static void submit(command_queue*,command_list* cmd){if(!t_own_commands && cp_holo::pending.load())cp_holo::submitted(cmd->get_native());}
-static void vertices(command_list* cmd,uint32_t first,uint32_t n,const resource* r,const U* offsets,const uint32_t*){
-    if(!first && n && active()){
-        auto& state=recording(cmd);
-        state.vertex=r?r[0].handle:0;
-        state.offset=offsets?offsets[0]:0;
-    }
-}
 static bool draw_call(command_list* cmd,uint32_t n,uint32_t instances,uint32_t start,uint32_t first){
     return indexedWork(cmd,n,instances,start,0,first,Draw);
 }
@@ -201,7 +206,6 @@ static void events(bool add){
     CP_EVENT(execute_command_list,submit);
     CP_EVENT(draw,draw_call);
     CP_EVENT(draw_indexed,indexed);
-    CP_EVENT(bind_vertex_buffers,vertices);
 #undef CP_EVENT
 }
 static void tick(){
@@ -211,7 +215,6 @@ static void tick(){
         cp_holo::heartbeat=0;
         ++modeEpoch;
         cp_holo::enabled=on;
-        if(!on)cp_cal::cancel();
     }
 }
 }
