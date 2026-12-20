@@ -45,7 +45,7 @@ bool packSight(Prep& p,Frame& f,Slot& s,unsigned flags){
     L->SetPipelineState(g_dev.curvePSO.Get());
     L->SetComputeRootDescriptorTable(1,gpu_at(p.base+kCurveSrv));
     L->SetComputeRoot32BitConstants(0,6,args,0);
-    L->Dispatch(2,1,1);
+    L->Dispatch(1,1,1);
     D3D12_RESOURCE_BARRIER sync{};
     sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;sync.UAV.pResource=out;
     L->ResourceBarrier(1,&sync);

@@ -47,8 +47,8 @@ void sight_over(inout float3 picture, int3 p, float2 uv) {
             float a=1-saturate(outline.a);
             const float3x3 wide=float3x3(0.627404,0.329283,0.043313,
                 0.069097,0.919540,0.011363,0.016391,0.088013,0.895596);
-            float3 lineScale=float3(372.10,414.39,262.97);
-            float3 glassScale=float3(224.81,210.49,143.19);
+            float3 lineScale=80.0;
+            float3 glassScale=80.0;
             [branch] if(mask_flags & 128u){
                 lineScale=1;glassScale=1;
                 if((mask_flags&48u)==48u)
