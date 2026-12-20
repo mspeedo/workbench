@@ -5,7 +5,21 @@
 #include "src/input_fusion.h"
 #include "src/cp_encoding.h"
 #include "src/cp_engine_math.h"
+#include "src/cp_optic.h"
+#include "test_cp_fit.h"
 int main() {
+    sight_tests::test();
+    {
+        using namespace r2w::cp_sight;
+        constexpr Id size=(Id(3440)<<32)|1440;
+        assert(shaderPlane(sightPS)==0 && shaderPlane(glassPS)==1 && shaderPlane(0)==-1);
+        assert(shaderTarget({sightPS,Indexed,3440,1440,10},1,size));
+        assert(shaderTarget({glassPS,Draw,2293,960,10},1,size));
+        assert(!shaderTarget({0,Draw,3440,1440,10},1,size));
+        assert(!shaderTarget({sightPS,Draw,2293,960,10},1,size));
+        assert(!shaderTarget({glassPS,Indexed,2293,960,10},4,size));
+        assert(!shaderTarget({sightPS,Draw,3440,1440,24},1,size));
+    }
     {
         r2w::CpEncoding c;
         assert(c.begin(1,false)==255);

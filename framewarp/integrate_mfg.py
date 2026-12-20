@@ -23,7 +23,7 @@ patch(mfg / 'addon_framewarp.inl',
       ('inline bool Enabled() { return Setting(kEnabled) != 0; }', 'inline bool Enabled() { return false; }'),
       ('inline void DrawSection() {', 'inline void DrawSection() { return;'))
 patch('src/main.cpp',
-      ('Universal FrameWarp (preview)', 'Universal FrameWarp + MFG (preview)'),
+      ('NAME = "Universal FrameWarp";', 'NAME = "Universal FrameWarp + MFG";'),
       ('BOOL APIENTRY DllMain', 'extern "C" BOOL APIENTRY MfgLifecycle(HMODULE, DWORD, LPVOID);\nBOOL APIENTRY DllMain'),
       ('if (!reshade::register_addon(module)) return FALSE;', '''if (!reshade::register_addon(module)) return FALSE;
             if (!MfgLifecycle(module, reason, reserved)) {
@@ -84,8 +84,8 @@ copytree('third_party/imgui', sdk / 'deps/imgui', dirs_exist_ok=True)
 # A scripted camera provides its own poses even if the desktop is unattended.
 # Keep the normal game checks intact and require the opt-in benchmark protocol.
 patch('src/warp.cpp',
-      ('if (!g_settings.enabled) return "off (press the toggle key, F8 by default)";',
-       '''if (!g_settings.enabled) return "off (press the toggle key, F8 by default)";
+      ('if (!g_settings.enabled) return "off";',
+       '''if (!g_settings.enabled) return "off";
     if (bench_host() && GetEnvironmentVariableW(L"X36_FW_SETTINGS", nullptr, 0)) {
         unsigned long long index = 0;
         double t = 0, yaw = 0;

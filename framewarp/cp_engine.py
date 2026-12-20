@@ -22,11 +22,13 @@ edit("../CMakeLists.txt",
 
 # 2. Settings & INI persistence (nested under Game-specific -> Cyberpunk 2077).
 cp_after("settings.h", "    bool cp_hud = false;",
-"""    float cp_draw_ahead = 1.00f;
+"""    bool cp_reticle = true;
+    float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
     bool cp_native_look = true;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
-"""    f("CyberpunkDrawAhead", s.cp_draw_ahead);
+"""    f("CyberpunkReticleFix", s.cp_reticle);
+    f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
@@ -60,6 +62,7 @@ edit("main.cpp",
                 s.fg_subpixel = true;
                 s.clean_warp = 1;
                 s.cp_hud = true;
+                s.cp_reticle = true;
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
                 s.cp_native_look = true;

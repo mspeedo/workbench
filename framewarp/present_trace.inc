@@ -77,19 +77,23 @@ struct PresentTrace {
         start=0;chain=nullptr;n=0;
         std::vector<unsigned char>().swap(strips);
     }
+    int64_t due=0;
     void begin(reshade::api::swapchain* sc,uint64_t frame,int64_t entry,bool foreground,int64_t x,int64_t y) {
         row=nullptr;
-        static bool down=false;
-        const bool hot=key_pressed(VK_F7,down) && (GetAsyncKeyState(VK_CONTROL)&0x8000);
+        const int request=trace_state.load();
+        if(!start && (request==4 || request==5)){
+            if(!foreground || g_settings.present_mode){due=0;trace_state.store(0);return;}
+            if(!due)due=entry+4*qpc_freq();
+            if(entry<due)return;
+            due=0;
+            start=entry;chain=sc;x0=x;y0=y;n=0;
+            visual=request==5;
+            if(visual)strips.resize(4096*4096);
+            trace_state.store(1);
+        }
         if(start && (entry-start>=5*qpc_freq() || n>=4096 || !foreground || g_settings.present_mode)) {
             save();
             return;
-        }
-        if(!start && foreground && !g_settings.present_mode && hot) {
-            start=entry;chain=sc;x0=x;y0=y;n=0;
-            visual=(GetAsyncKeyState(VK_SHIFT)&0x8000)!=0;
-            if (visual) strips.resize(4096*4096);
-            trace_state.store(1);
         }
         if(!start || chain!=sc)return;
         row=&rows[n++];

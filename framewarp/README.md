@@ -1,4 +1,4 @@
-# Universal FrameWarp + MFG preview
+# Universal FrameWarp + MFG
 
 Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. Place `reflex2warp.addon64` alongside the game executable. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
@@ -44,13 +44,13 @@ Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repos
 
 ## Five-second present trace
 
-Use In the game's frames. Close the ReShade panel, then press `Ctrl+F7` while the game is in the foreground. Pan slowly across a high contrast edge, then reverse. Wait six seconds before leaving the game. A timestamped `FrameWarp-*.csv` is saved beside the add-on. Capture ends early on focus loss, a change to Own presentation or after 4096 rows. `ReShade.log` reports the filename. The standard shortcut records no image, keyboard history, absolute cursor coordinates or automatic upload. The CSV contains relative mouse motion, camera orientation, `aim_clock`, `aim_ms`, `burst_pace`, and `mouse_hz`.
+Use In the game's frames. Click **Record frame timing in 4s** and close the ReShade panel. Recording starts after four seconds. Pan slowly across a high contrast edge, then reverse. Wait six seconds before leaving the game. A timestamped `FrameWarp-*.csv` is saved beside the add-on. Capture ends early on focus loss, a change to Own presentation or after 4096 rows. `ReShade.log` reports the filename. The standard timing capture records no image, keyboard history, absolute cursor coordinates or automatic upload. The CSV contains relative mouse motion, camera orientation, `aim_clock`, `aim_ms`, `burst_pace`, and `mouse_hz`.
 
 Each row starts at ReShade present. Times use the same local QPC origin in milliseconds. `-99999` indicates missing time. The frame generation slot starts at zero. Generated is inferred from cadence, with `-1` for unknown. Reported distinguishes a reported group size from an estimate. DXGI `last_present_id` and `displayed_id` are separate observations at `finish_present`. Use only with successful `count_hr` and `stats_hr` respectively.
 
 Angles are in radians. Mouse counts are relative to the start, sampled at the fresh read if available and otherwise at callback entry. For adjacent fresh rows with valid steps, estimated displayed yaw delta = `step_yaw + warp_yaw - previous warp_yaw`. Compare with the difference in `mouse_x` times `yaw_per_count`. Analogous for pitch.
 
-**Ctrl+Shift+F7** also captures a small patch of scenery directly on the game's command list (`before_green` and `after_green`, 128×16 samples each encoded as row-major hexadecimal bytes). Supported formats are RGB10A2, RGBA8, BGRA8 and RGBA16F.
+**Record timing + pixel strips in 4s** also captures a small patch of scenery directly on the game's command list (`before_green` and `after_green`, 128×16 samples each encoded as row-major hexadecimal bytes). Supported formats are RGB10A2, RGBA8, BGRA8 and RGBA16F.
 
 
 ## Cyberpunk 2077 enhancements
@@ -69,7 +69,13 @@ For a quick verification, enable **Advanced → Debug → Tint the HUD (magenta)
 When enabled, Cyberpunk depth recovery can use a camera sample up to 10 ms old for unindexed depth tags. Explicit game tags take priority. Inferred tags require a matching camera timestamp and frame index and stay within their MFG group. The extended DLSS fallback window requires a matched camera and the active Cyberpunk fix. The first-person near mask uses the original depth boundary with no automatic expansion.
 
 
-**Known limitations** — Transparent holographic reticles can move relative to the weapon because they lack near depth. Scenery visible through the optic stays free to warp. World markers drawn in the HUD can trail the scene during Draw Ahead or between real frames under MFG.
+**Reticle fix** is on by default inside Cyberpunk 2077 enhancements. It automatically stabilizes compatible reticle and glass draws and estimates exposure from same-frame scene samples. Valid color fits are reused for the game session.
+
+Use HDR10, MFG and in-game presentation. The addon captures compatible direct draws for pixel shaders `2bc195f5914f892b` and `4e06662ffd634267`. It prepares reticle and glass tiles before Latewarp and reuses them on generated frames. Only frames with captured layers select the reticle blit. The underlying scene keeps moving. Three consistent same-frame exposure estimates gradually adjust the initial HDR gains by up to 20%. Color matching is approximate.
+
+Turning the checkbox off stops new captures, calibration and reticle composition. Submitted resources retire behind the presentation fence. ReShade callback registration stays fixed while rendering threads are active. Restart with `CyberpunkReticleFix=0` saved to skip all reticle callbacks and shader identification. After such a launch, enabling the checkbox requires one restart. The overlay displays the applicable restart hint. The production addon has no D3D12 recorder, shader browser or addon hotkeys.
+
+**Known limitations** — Other objects sharing the two shaders may be stabilized. Unsupported transparent reticles can move relative to the weapon because they lack near depth. Scenery visible through the optic stays free to warp. World markers drawn in the HUD can trail the scene during Draw Ahead or between real frames under MFG.
 ## Black side bars
 
 In Advanced > Frame generation and artefacts, choose Black side bars. Off is the default. Manual sets the same pixel width on both sides. Auto estimates the maximum horizontal exposure for FG rotation using the field of view, output aspect ratio and angle limits. It rounds up in eight-pixel steps and leaves two pixels for filtering. It does not follow individual mouse movements. Changes in FOV, resolution or warp settings may change Auto width. Manual stays fixed, subject to the 25% per-side safety cap. With edge blur off, manual bars enable the wider horizontal turn limit only when their width covers the automatic estimate. Bars alone never raise the vertical turn limit.

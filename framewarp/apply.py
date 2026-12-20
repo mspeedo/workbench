@@ -52,7 +52,7 @@ edit("warp.cpp", "const bool timed = game_target(p, cam, target);", """const boo
             g_settings.fg_advance_percent, g_settings.fg_max_ms);
         st.fg_target_ms = qpc_ms(target.lead);
     }""")
-edit("main.cpp", 'NAME = "Reflex2Warp";', 'NAME = "Universal FrameWarp (preview)";')
+edit("main.cpp", 'NAME = "Reflex2Warp";', 'NAME = "Universal FrameWarp";')
 edit("main.cpp", "if (s.present_mode || !st.fg_on) {", """if (!s.present_mode && s.fg_support) {
             changed(ImGui::SliderInt("FG draw ahead", &s.fg_advance_percent, 10, 100, "%d%%", 0));
             changed(ImGui::SliderInt("FG maximum lead", &s.fg_max_ms, 0, 17,
@@ -188,9 +188,14 @@ for fn in ("register_event", "unregister_event"):
     edit("main.cpp", line, line + f"\n            reshade::{fn}<reshade::addon_event::finish_present>(finish_trace);")
 
 edit("main.cpp", "        if (!s.present_mode && s.fg_support) {", """        if (!s.present_mode) {
-            ImGui::TextWrapped("Ctrl+F7 in game records 5 seconds of frame order, relative mouse counts and warp timing to FrameWarp-*.csv next to the add-on.");
-            ImGui::TextWrapped("Ctrl+Shift+F7 also records 128 x 16 pixel strips just above center before and after each warp.");
+            const int traceStatus=g_warp.capture_state();
+            ImGui::BeginDisabled(traceStatus==1 || traceStatus>=4);
+            if(ImGui::Button("Record frame timing in 4s"))g_warp.request_capture(false);
+            if(ImGui::Button("Record timing + pixel strips in 4s"))g_warp.request_capture(true);
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("Records 5 seconds to FrameWarp-*.csv. Pixel strips include 128 x 16 samples before and after each warp.");
             switch(g_warp.capture_state()) {
+            case 4: case 5: ImGui::TextDisabled("Close the overlay. Capture starts shortly.");break;
             case 1: ImGui::TextDisabled("Recording frame timing...");break;
             case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
             case 3: ImGui::TextWrapped("Could not save capture. Check folder permissions and ReShade.log.");break;
@@ -379,11 +384,11 @@ warp("// Warp in the game's frames: the frame",
      "static std::atomic<int> trace_state{0};\n" + insert("present_trace.inc") + "\n// Warp in the game's frames: the frame")
 warp("void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {", """void Warp::trace_finish(reshade::api::swapchain* sc) { present_trace.finish(sc); }
 int Warp::capture_state() const { return trace_state.load(); }
+void Warp::request_capture(bool visual){trace_state.store(visual?5:4);}
 
 void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
     const auto trace_entry=qpc_now();""")
-warp("    if (foreground) handle_keys();", """    if (foreground) handle_keys();
-    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
+warp("    if (foreground) handle_keys();", """    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
 
 warp("bool latch_once() {", "std::atomic<bool> g_fresh_poll{false};\n\nbool latch_once() {")
 warp("    camera::record_mouse(now, x, y);",
@@ -1039,3 +1044,55 @@ bat.write_text(bat_text.replace(" and %OUT%\\reflex2warp_input.exe", ""), encodi
 exec(compile(insert("cyberpunk.py"), "cyberpunk.py", "exec"))
 exec(compile(insert("side_bars.py"), "side_bars.py", "exec"))
 exec(compile(insert("cp_engine.py"), "cp_engine.py", "exec"))
+
+# Install only the production reticle path.
+cp_after("main.cpp", "#include <cstdio>", '#include "cp_holo.inc"')
+cp_after("main.cpp", "            hud::register_events();", "            cp_sight::events(true);")
+cp_after("main.cpp", "            hud::unregister_events();", "            cp_sight::events(false);")
+cp_after("main.cpp", "    hud::on_present(g_warp.present_count());", "    cp_sight::tick();")
+cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
+                changed(ImGui::Checkbox("Reticle fix", &s.cp_reticle));
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass with automatic HDR10 exposure matching. Shared scenery may also be affected.");
+                if(s.cp_reticle && !cp_sight::installed)
+                    ImGui::TextWrapped("Restart the game to enable Reticle fix.");
+                if(!s.cp_reticle && cp_sight::installed)
+                    ImGui::TextWrapped("Reticle fix is off. Restart to unload its draw callbacks.");""")
+cp_after("settings.h","void load_settings();","bool reticle_at_startup();")
+edit("settings.cpp","static void read_settings_file() {", """bool reticle_at_startup() {
+    // Read just the saved switch before ReShade starts dispatching events.
+    std::wstring path=ini_path();
+    if(!exists(path)){
+        const auto listed=listed_module_folder(self_module());
+        if(!listed.empty())path=listed+L"Reflex2Warp.ini";
+    }
+    return GetPrivateProfileIntW(L"Reflex2Warp",L"CyberpunkReticleFix",1,path.c_str())!=0;
+}
+
+static void read_settings_file() {""")
+exec(compile(insert("cp_holo.py"), "cp_holo.py", "exec"))
+
+# Overlay-only controls. Ignore legacy key bindings, including custom INI values.
+def remove_section(file,begin,end):
+    code=Path("src",file).read_text(encoding="utf-8")
+    start=code.index(begin)
+    edit(file,code[start:code.index(end,start)],"")
+edit("warp.h","    int capture_state() const;","    int capture_state() const;\n    void request_capture(bool visual);")
+remove_section("warp.cpp","bool key_pressed(","// The mouse moves but")
+warp("off (press the toggle key, F8 by default)","off")
+remove_section("main.cpp","bool game_in_foreground()", "void on_present(")
+remove_section("main.cpp","    static bool trace_down", "    hud::on_present(")
+remove_section("main.cpp","const char* key_name(", "void yes_no(")
+for name in ("toggle","calibrate","trace"):
+    edit("settings.cpp",f'    f("{name.capitalize()}Key", s.{name}_key);\n',"")
+    line=next(l for l in Path("src/settings.h").read_text().splitlines() if f"int {name}_key " in l)
+    edit("settings.h",line+"\n","")
+    code=Path("src/main.cpp").read_text().splitlines()
+    pos=next(i for i,l in enumerate(code) if f"key_name(s.{name}_key)" in l)
+    assert code[pos-1].strip()==("else" if name=="trace" else "ImGui::SameLine();")
+    edit("main.cpp","\n".join(code[pos-1:pos+1])+"\n","")
+for file in ("main.cpp","warp.cpp","present_trace.inc"):
+    path=Path("src",file)
+    if path.exists():assert "GetAsyncKeyState" not in path.read_text(encoding="utf-8")
+warp("turn exactly 360 degrees in the game, then press the key again",
+     "Turn exactly 360 degrees in the game, then click Finish calibration in the overlay.")
+edit("warp.h","// F9 calibration:", "// Overlay calibration:")
