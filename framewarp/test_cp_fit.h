@@ -17,20 +17,34 @@ inline uint16_t pq(float x){
 }
 inline void test(){
     static std::array<Pixel,W*H> a{},b{};
-    assert(exposure(a.data(),b.data())==0);
-    for(unsigned i=0;i<W*H;++i){
-        float v=.03f+float(i%64)*.003f;
-        for(int j=0;j<3;++j){a[i].c[j]=fp16(v);b[i].c[j]=pq(v*435);}
-    }
-    const float v=exposure(a.data(),b.data());
-    assert(v>1.08f && v<1.12f);
+    assert(!measure(a.data(),b.data()).exposure);
+    auto render=[&](RGB color,RGB gains){
+        for(unsigned i=0;i<W*H;++i){
+            float v=.04f+float(i%64)*.003f;
+            auto src=wide(color[0]*v,color[1]*v,color[2]*v);
+            for(unsigned j=0;j<3;++j){
+                a[i].c[j]=fp16(v*color[j]);b[i].c[j]=pq(src[j]*gains[j]);
+            }
+        }
+        return measure(a.data(),b.data());
+    };
+    const auto neutral=render({1.15f,1.f,.82f},{435,435,435});
+    assert(neutral.color && neutral.exposure>1.08f && neutral.exposure<1.12f);
+    for(auto c:neutral.tint)assert(std::abs(c-1)<.01f);
+    const auto tint=render(unity,{440,395,350});
+    assert(tint.color && tint.tint[0]>1.07f && tint.tint[2]<.90f);
+    assert(!render({3,1,.1f},{395,395,395}).exposure);
     for(auto& px:b)px.c[3]=fp16(1);
-    assert(exposure(a.data(),b.data())==0);
+    assert(!measure(a.data(),b.data()).exposure);
     Profile p;
-    assert(!p.add(.8f) && !p.add(1.2f) && !p.add(1.f) && !p.count);
-    assert(!p.add(1.08f) && !p.add(1.10f) && p.add(1.09f));
-    p.advance();assert(p.scale>1 && p.scale<=1.0051f);
-    for(int i=0;i<32;++i)p.advance();
-    assert(p.scale==1.09f && !p.add(.8f));
+    assert(!p.add({.8f}) && !p.add({1.2f}) && !p.add({1.f}) && !p.count);
+    assert(!p.add(tint) && !p.add(tint) && p.add(tint));
+    p.advance();assert(p.scale[0]>1 && p.scale[0]<=1.0041f && p.scale[2]<1);
+    for(int i=0;i<100;++i)p.advance();
+    assert(p.scale==p.target);
+    const RGB previous=p.tint;
+    assert(!p.add({.9f}) && !p.add({.9f}) && p.add({.9f}) && p.tint==previous);
+    assert(!p.add(neutral) && !p.add(neutral) && p.add(neutral));
+    assert(p.tint!=previous);
 }
 }

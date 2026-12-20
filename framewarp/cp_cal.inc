@@ -6,9 +6,10 @@ void calibrationRead(cp_cal::Readback& rb){
     void* a=nullptr;void* b=nullptr;
     if(SUCCEEDED(rb.before->Map(0,&read,&a))){
         if(SUCCEEDED(rb.after->Map(0,&read,&b))){
-            float value=cp_fit::exposure(static_cast<const cp_fit::Pixel*>(a),static_cast<const cp_fit::Pixel*>(b));
+            const auto value=cp_fit::measure(static_cast<const cp_fit::Pixel*>(a),static_cast<const cp_fit::Pixel*>(b));
             auto& profile=cp_cal::profiles[rb.optic];
-            if(profile.add(value))logf(Log::info,"CP reticle passive exposure matched %.3f",profile.target);
+            if(profile.add(value))logf(Log::info,"CP reticle HDR scale RGB %.3f %.3f %.3f",
+                profile.target[0],profile.target[1],profile.target[2]);
             rb.after->Unmap(0,&none);
         }
         rb.before->Unmap(0,&none);
@@ -18,9 +19,9 @@ void calibrationRead(cp_cal::Readback& rb){
 void prepareColor(Prep& p,Frame& f,Slot& s,const cp_cal::Optic& optic,float* gains){
     auto& profile=cp_cal::profiles[optic];
     profile.advance();
-    for(unsigned i=0;i<2;++i)for(unsigned j=0;j<3;++j)gains[4*i+j]=cp_fit::baseline[i][j]*profile.scale;
+    for(unsigned i=0;i<2;++i)for(unsigned j=0;j<3;++j)gains[4*i+j]=cp_fit::baseline[i][j]*profile.scale[j];
     static int64_t last=0;
-    if(!s.holo[0] || profile.count==3){cp_cal::requested=false;return;}
+    if(!s.holo[0]){cp_cal::requested=false;return;}
     const auto& layer=*s.holo[0];
     if(layer.probed && layer.before && !p.generated && p.cp_src && f.cp_color && layer.index==p.present_index){
         auto& rb=s.calibration;
@@ -31,5 +32,7 @@ void prepareColor(Prep& p,Frame& f,Slot& s,const cp_cal::Optic& optic,float* gai
             cp_cal::crop(p.L,f.cp_color.Get(),rb.after.Get(),p.w,p.h,kNpsr);
         }
     }
-    if(!last || ms_since(last)>=500.){last=qpc_now();cp_cal::requested=true;}
+    // Recheck settled profiles in short bursts without probing generated frames.
+    const double interval=profile.settled && !profile.count ? 4000. : 500.;
+    if(!last || ms_since(last)>=interval){last=qpc_now();cp_cal::requested=true;}
 }

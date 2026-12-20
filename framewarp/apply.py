@@ -1052,7 +1052,7 @@ cp_after("main.cpp", "            hud::unregister_events();", "            cp_si
 cp_after("main.cpp", "    hud::on_present(g_warp.present_count());", "    cp_sight::tick();")
 cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
                 changed(ImGui::Checkbox("Reticle fix", &s.cp_reticle));
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass with automatic HDR10 exposure matching. Shared scenery may also be affected.");
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass with automatic HDR10 color matching. Shared scenery may also be affected.");
                 if(s.cp_reticle && !cp_sight::installed)
                     ImGui::TextWrapped("Restart the game to enable Reticle fix.");
                 if(!s.cp_reticle && cp_sight::installed)
