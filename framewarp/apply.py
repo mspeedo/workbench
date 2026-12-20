@@ -1071,15 +1071,14 @@ edit("settings.cpp","static void read_settings_file() {", """bool reticle_at_sta
 static void read_settings_file() {""")
 exec(compile(insert("cp_holo.py"), "cp_holo.py", "exec"))
 
-# Overlay-only controls. Ignore legacy key bindings, including custom INI values.
+# Fixed F8 toggle. Ignore legacy key bindings, including custom INI values.
 def remove_section(file,begin,end):
     code=Path("src",file).read_text(encoding="utf-8")
     start=code.index(begin)
     edit(file,code[start:code.index(end,start)],"")
 edit("warp.h","    int capture_state() const;","    int capture_state() const;\n    void request_capture(bool visual);")
 remove_section("warp.cpp","bool key_pressed(","// The mouse moves but")
-warp("off (press the toggle key, F8 by default)","off")
-remove_section("main.cpp","bool game_in_foreground()", "void on_present(")
+warp("off (press the toggle key, F8 by default)","off (press F8 to enable)")
 remove_section("main.cpp","    static bool trace_down", "    hud::on_present(")
 remove_section("main.cpp","const char* key_name(", "void yes_no(")
 for name in ("toggle","calibrate","trace"):
@@ -1089,10 +1088,21 @@ for name in ("toggle","calibrate","trace"):
     code=Path("src/main.cpp").read_text().splitlines()
     pos=next(i for i,l in enumerate(code) if f"key_name(s.{name}_key)" in l)
     assert code[pos-1].strip()==("else" if name=="trace" else "ImGui::SameLine();")
-    edit("main.cpp","\n".join(code[pos-1:pos+1])+"\n","")
+    hint='    ImGui::SameLine();\n    ImGui::TextDisabled("(F8 toggles)");\n' if name=="toggle" else ""
+    edit("main.cpp","\n".join(code[pos-1:pos+1])+"\n",hint)
 for file in ("main.cpp","warp.cpp","present_trace.inc"):
     path=Path("src",file)
     if path.exists():assert "GetAsyncKeyState" not in path.read_text(encoding="utf-8")
+# Poll once before the reticle and warp paths observe the enabled state.
+edit("main.cpp","    hud::on_present(g_warp.present_count());", """    static bool f8_down = false;
+    const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+    if (down && !f8_down && game_in_foreground()) {
+        g_settings.enabled = !g_settings.enabled;
+        save_settings();
+        logf(Log::info, "Frame Warp %s", g_settings.enabled ? "on" : "off");
+    }
+    f8_down = down;
+    hud::on_present(g_warp.present_count());""")
 warp("turn exactly 360 degrees in the game, then press the key again",
      "Turn exactly 360 degrees in the game, then click Finish calibration in the overlay.")
 edit("warp.h","// F9 calibration:", "// Overlay calibration:")

@@ -2,6 +2,8 @@
 
 Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. Place `reflex2warp.addon64` alongside the game executable. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
+Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
+
 ## MFG Unlock
 
 Use the MFG Unlock tab in ReShade. Enable DLSS Frame Generation in the game and leave the multiplier under game control for the benchmark. For a game with only an on/off switch, choose a fixed multiplier from 2× through 6× in the tab. Dynamic MFG takes priority over fixed settings and needs a compatible Streamline runtime and driver. Turn Dynamic off before comparing fixed multipliers. Keep Frame Warp disabled for an MFG-only test. For a Frame Warp-only test leave game FG off.
@@ -73,7 +75,7 @@ When enabled, Cyberpunk depth recovery can use a camera sample up to 10 ms old f
 
 Use HDR10, MFG and in-game presentation. The addon captures compatible direct draws for pixel shaders `2bc195f5914f892b` and `4e06662ffd634267`. It prepares reticle and glass tiles before Latewarp and reuses them on generated frames. Only frames with captured layers select the reticle blit. The underlying scene keeps moving. Three consistent same-frame exposure estimates gradually adjust the initial HDR gains by up to 20%. Color matching is approximate.
 
-Turning the checkbox off stops new captures, calibration and reticle composition. Submitted resources retire behind the presentation fence. ReShade callback registration stays fixed while rendering threads are active. Restart with `CyberpunkReticleFix=0` saved to skip all reticle callbacks and shader identification. After such a launch, enabling the checkbox requires one restart. The overlay displays the applicable restart hint. The production addon has no D3D12 recorder, shader browser or addon hotkeys.
+Turning the checkbox off stops new captures, calibration and reticle composition. Submitted resources retire behind the presentation fence. ReShade callback registration stays fixed while rendering threads are active. Restart with `CyberpunkReticleFix=0` saved to skip all reticle callbacks and shader identification. After such a launch, enabling the checkbox requires one restart. The overlay displays the applicable restart hint. The production addon has no D3D12 recorder or shader browser.
 
 **Known limitations** — Other objects sharing the two shaders may be stabilized. Unsupported transparent reticles can move relative to the weapon because they lack near depth. Scenery visible through the optic stays free to warp. World markers drawn in the HUD can trail the scene during Draw Ahead or between real frames under MFG.
 ## Black side bars
