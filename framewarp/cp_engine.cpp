@@ -339,7 +339,8 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     if (g_look_hooked.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(g_look_lock);
         look_active = g_look.consume_frame(stick_yaw_rate, stick_pitch_rate, look_x, look_y, has_look_mouse);
-        sens_ok = g_settings.cp_native_look && g_look.current_sensitivity(sens_yaw_deg, sens_pitch_deg);
+        sens_ok = g_settings.cp_native_look && profile.mode == CamFirst &&
+                  g_look.current_sensitivity(sens_yaw_deg, sens_pitch_deg);
     } else {
         look_active = (camera::follows_mouse() == 1);
     }
@@ -348,7 +349,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
         sens_ok = (!g_settings.sens_auto || camera::measured().yaw_ok) && std::fabs(sens_yaw_deg) > 1e-6f;
     }
 
-    const double share = (g_settings.enabled && !profile.pause())
+    const double share = (g_settings.enabled && !profile.pause() && profile.mode != CamDrive)
                              ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f))
                              : 0.0;
     const bool warp_active = ms_since(g_last_warp_qpc.load(std::memory_order_relaxed)) < 250.0;
@@ -623,7 +624,8 @@ void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc) {
 
 bool live_sensitivity(float& yaw_deg, float& pitch_deg) {
     if (!is_cyberpunk() || !g_settings.cp_hud || !g_settings.cp_native_look ||
-        !g_look_hooked.load(std::memory_order_relaxed))
+        !g_look_hooked.load(std::memory_order_relaxed) ||
+        g_active_mode.load(std::memory_order_relaxed) != CamFirst)
         return false;
     std::lock_guard<std::mutex> lock(g_look_lock);
     return g_look.current_sensitivity(yaw_deg, pitch_deg);
