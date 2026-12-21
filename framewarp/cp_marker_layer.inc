@@ -10,6 +10,12 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
     const float w=float(p.w),h=float(p.h);
     const bool valid=list.width>0 && list.height>0 && std::abs(list.width*h/(list.height*w)-1.f)<.03f;
     const float sx=valid?w/list.width:1.f,sy=valid?h/list.height:1.f;
+    static bool loggedCanvas=false;
+    if(!loggedCanvas && list.count) {
+        loggedCanvas=true;
+        logf(Log::info,"CP world marker canvas %.0fx%.0f -> output %.0fx%.0f (scale %.4f, %.4f, %s)",
+             list.width,list.height,w,h,sx,sy,valid?"matched":"unscaled");
+    }
     D3D12_BOX boxes[256]{};
     unsigned used=0;
     UINT left=p.w,top=p.h,right=0,bottom=0;
@@ -24,10 +30,18 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
             y-=32*scale; b+=42*scale;
         }
         if(!(r>x && b>y && r-x<w*.18f && b-y<h*.22f)) continue;
-        UINT l=UINT(std::floor(std::clamp(x-2,0.f,w)));
-        UINT t=UINT(std::floor(std::clamp(y-2,0.f,h)));
-        UINT rr=UINT(std::ceil(std::clamp(r+2,0.f,w)));
-        UINT bb=UINT(std::ceil(std::clamp(b+2,0.f,h)));
+        // Cyberpunk's curved Kiroshi HUD shifts rendered marker pixels away from flat ink
+        // vertex coordinates near the outer edges (especially on 21:9). Grow copy padding
+        // radially toward the border; static HUD pixels inside the box remain protected.
+        const float nx=((x+r)*.5f/w)*2.f-1.f;
+        const float ny=((y+b)*.5f/h)*2.f-1.f;
+        const float r2=std::min(2.f,nx*nx+ny*ny);
+        const float padX=2.f+w*.035f*(nx*nx);
+        const float padY=2.f+h*.030f*r2;
+        UINT l=UINT(std::floor(std::clamp(x-padX,0.f,w)));
+        UINT t=UINT(std::floor(std::clamp(y-padY,0.f,h)));
+        UINT rr=UINT(std::ceil(std::clamp(r+padX,0.f,w)));
+        UINT bb=UINT(std::ceil(std::clamp(b+padY,0.f,h)));
         if(l>=rr || t>=bb) continue;
         // Repeated glyphs in a batch can share identical ink bounds.
         if(used && boxes[used-1].left==l && boxes[used-1].top==t &&
