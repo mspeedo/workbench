@@ -29,6 +29,17 @@ bool markerAt(float2 uv) {
     return any(stamp>0.0001);
 }""")
 both("        o.ui = float4(hud_layer.rgb, alpha);","""        o.ui = float4(hud_layer.rgb, alpha);
+        // For static HUD, output = original + transmission * (warped - clean).
+        // Change only the transmission term. Rebase premultiplied RGB on
+        // the same real scene so that a zero turn leaves the image intact.
+        // Leave the original marker texture and additive-only glow alone.
+        uint reduction=(mask_flags>>16)&127u;
+        [branch] if(valid && reduction!=0 && alpha>0.0) {
+            float amount=reduction>=100u ? 1.0 : float(reduction)*.01*smoothstep(.025,.30,alpha);
+            float extra=(1.0-alpha)*amount;
+            o.ui.rgb+=extra*clean;
+            o.ui.a+=extra;
+        }
         // Keep all HUD pixels in the background reconstruction above.
         // Remove only the marker layer from the UI submitted to Latewarp.
         [branch] if ((mask_flags & (256u|32768u)) && valid) {
@@ -105,7 +116,9 @@ cp_after("warp.cpp","    const bool cp_frac = f.cp_active && f.cp_hud != nullptr
             g_dev.dev->CreateShaderResourceView(f.mask_count.Get(), &count, cpu_at(p.base+kBlitSrv+3));
         }
     }
-    unsigned hudFlags=0u;
+    // Compose-only bits 16..22, never passed to the final marker draw.
+    unsigned hudFlags=cp_frac && markerCam && cp_engine::is_cyberpunk()
+        ? (unsigned(g_settings.cp_contours)<<16) : 0u;
     if(cp_frac && p.generated && markerCam && p.by_index && f.color_index+1==p.present_index &&
        f.mask_index==f.color_index && g_settings.cp_clean_hud && cp_engine::is_cyberpunk() &&
        (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
@@ -190,42 +203,23 @@ warp("record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr)", "record_compose(p, f.g
 # Read it before compose overwrites f.ui. Never use an unsplit UI as history.
 cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;")
 cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_settings.cp_world_markers && cp_engine::markers_active() && (p.markerFlags!=0 || !f.markerValid) && ui_target==f.ui.Get();")
-cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool hasPrevHUD=g_fg.on && f.ui && f.color_ok && f.last_ui_ok &&
-        f.mask_index==f.color_index && uint32_t(p.present_index-f.color_index)<=4u &&
-        ms_since(f.color_time)<150.0;
-    const bool tagStatic=hasPrevHUD && f.splitHistory &&
+cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool reuseStatic=g_fg.on && f.splitHistory && f.ui &&
+        f.color_ok && f.last_ui_ok && f.mask_index==f.color_index &&
+        uint32_t(p.present_index-f.color_index)<=4u && ms_since(f.color_time)<150.0 &&
         g_settings.cp_world_markers && cp_engine::markers_active();
     f.splitHistory=false;
-    const UINT hudHistFlags=(hasPrevHUD?1u:0u)|(tagStatic?2u:0u);
-    write_srv(p.base+kCpSrv+2,hasPrevHUD?f.ui.Get():nullptr,kWarpFormat);
-    L->SetComputeRoot32BitConstant(0,hudHistFlags,4);""")
+    write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
+    L->SetComputeRoot32BitConstant(0,reuseStatic?1u:0u,4);""")
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
          "Texture2D<float4> previousHUD : register(t2);")
-edit("shaders.h","""    converted[id.xy]=float4(rgb,alpha);
-    hud_out[id.xy]=float4(hud_rgb,alpha);""","""    float4 oldHUD=0;
-    float oldA=0;
-    [branch] if(mode!=255 && (reuseStatic & 1u)!=0u) {
-        oldHUD=previousHUD.Load(int3(id.xy,0));
-        oldA=saturate(oldHUD.a);
-        // Consistent-alpha recovery for translucent HUD (e.g. minimap): single-frame COVER_SOURCE
-        // is a lower bound that collapses into bright-contour holes over dark or tint-matched scenery.
-        // If oldHUD still accurately predicts fin from the new rgb, keep its true opacity cleanly.
-        if(oldA>alpha+0.01) {
-            float3 pred=oldHUD.rgb+(1.0-oldA)*rgb;
-            if(all(abs(fin-pred)<0.020)) {
-                float3 ap=abs(saturate(fin)-saturate(rgb));
-                float gp=max(ap.r,max(ap.g,ap.b));
-                float keep=gp<(1.5/255.0) ? 0.94 : 0.995;
-                alpha=oldA*keep;
-                hud_rgb=saturate(fin-(1.0-alpha)*rgb);
-            }
-        }
-    }
-    converted[id.xy]=float4(rgb,alpha);
-    // Sign tags static HUD ownership in the private FP16 HUD. Coverage above stays unsigned.
-    [branch] if(mode!=255 && (reuseStatic & 2u)!=0u && (alpha>.001 || any(hud_rgb>.002))) {
-        if(oldA>.01 || any(oldHUD.rgb>.01)) alpha=-max(alpha,0.0002);
+edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // Sign tags static HUD ownership in the private FP16 HUD. Coverage above
+    // stays unsigned. previousHUD contains only stationary HUD (never markers),
+    // so any pixel already present in previousHUD stays stationary even when a
+    // world marker overlaps it or cp_contours rebases f.ui on a moving scene.
+    [branch] if(reuseStatic && (alpha>.001 || any(hud_rgb>.002))) {
+        float4 oldHUD=previousHUD.Load(int3(id.xy,0));
+        if(oldHUD.a>.01 || any(oldHUD.rgb>.01)) alpha=-max(alpha,0.0002);
     }
     hud_out[id.xy]=float4(hud_rgb,alpha);""")
 both("saturate(hud_layer.a)", "saturate(abs(hud_layer.a))")
