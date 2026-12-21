@@ -511,12 +511,13 @@ groupshared uint near_horiz[32][16];
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_GroupIndex)
 {
     const uint r = min(radius, 8u);
-    if (r == 0u) {
-        if (any(id.xy >= size)) return;
-        const float d = depth.Load(int3(id.xy, 0));
-        const float k = 1.0 - d * (far_o - near_o) / far_o;
-        const float w = k > 1e-6 ? near_o / k : far_o;
-        mask[id.xy] = w < limit ? 1.0 : 0.0;
+    [branch] if (r == 0u) {
+        if (all(id.xy < size)) {
+            const float d = depth.Load(int3(id.xy, 0));
+            const float k = 1.0 - d * (far_o - near_o) / far_o;
+            const float w = k > 1e-6 ? near_o / k : far_o;
+            mask[id.xy] = w < limit ? 1.0 : 0.0;
+        }
         return;
     }
     const uint span = 16u + 2u * r;
