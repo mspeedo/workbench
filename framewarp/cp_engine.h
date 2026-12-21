@@ -33,6 +33,9 @@ bool live_sensitivity(float& yaw_deg, float& pitch_deg);
 
 // True while Cyberpunk 2077 enhancements are active and the native camera tracker is in Driving mode.
 bool is_driving();
+// Called on the present thread, including skipped vehicle frames.
+bool update_marker_capture(bool driving);
+void request_marker_reset();
 
 struct Status {
     bool is_cyberpunk = false;

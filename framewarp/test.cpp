@@ -13,16 +13,38 @@ int main() {
         Offset o;
         assert(o.select(100,1)==0 && o.lastToken==99);
         assert(o.select(101,4)==-1); // already used
-        assert(o.select(102,10)==-1); // ambiguous
+        assert(o.select(102,0)==-1); // no fresh geometry
         assert(o.select(103,2)==-1);
         assert(o.select(103,2)==-1); // duplicate present
         assert(o.select(104,3)==-1);
         assert(o.select(105,3)==1 && o.lastToken==105);
         assert(o.select(106,3)==1);
-        assert(o.select(121,1)==0); // discontinuity
+        assert(o.select(121,3)==1); // stutter retains the learned offset
+        o.resume(); // vehicle exit with a restarted token sequence
+        assert(o.select(2,3)==1 && o.lastToken==2);
+        // Old ring entries coexist with the normal offset after driving.
+        assert(o.select(10,5)==-1);
+        assert(o.select(11,5)==-1);
+        assert(o.select(12,5)==0 && o.lastToken==11);
+        o.resume();
+        assert(o.select(20,10)==-1 && o.select(21,10)==-1);
+        o.resume(); // discard partial votes
+        assert(o.select(22,10)==-1 && o.select(23,10)==-1);
+        assert(o.select(24,10)==1);
+        o={};
         assert(o.select(0xffffffffu,1)==0);
         assert(o.select(0,1)==0 && o.lastToken==0xffffffffu);
         assert(o.select(1,1)==0 && o.lastToken==0);
+        Recovery r;
+        assert(r.trip(1000) && !r.ready(2499) && r.ready(2500));
+        r.resumed(2500);
+        assert(r.trip(3000) && !r.ready(7999) && r.ready(8000));
+        r.resumed(8000);
+        assert(!r.trip(8500) && !r.ready(100000));
+        r={};
+        assert(r.trip(1000));
+        r.resumed(2500);
+        assert(r.trip(62500) && r.ready(64000)); // healthy period restores budget
         FaultWindow window;
         for(unsigned i=0;i<64;++i) assert(!window.record(i*20));
         for(unsigned i=0;i<63;++i) assert(!window.record(3000+i));

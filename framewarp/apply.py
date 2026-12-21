@@ -1051,7 +1051,9 @@ cp_after("main.cpp", "            hud::register_events();", "            cp_sigh
 cp_after("main.cpp", "            hud::unregister_events();", "            cp_sight::events(false);")
 cp_after("main.cpp", "    hud::on_present(g_warp.present_count());", "    cp_sight::tick();")
 cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
-                changed(ImGui::Checkbox("World marker fix", &s.cp_world_markers));
+                const bool markerChanged=ImGui::Checkbox("World marker fix", &s.cp_world_markers);
+                if(markerChanged && s.cp_world_markers) cp_engine::request_marker_reset();
+                changed(markerChanged);
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Stabilize world icons and distance labels on Cyberpunk 2.51 with HDR10 and frame generation.");
                 changed(ImGui::Checkbox("Reticle fix", &s.cp_reticle));
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass using fixed HDR10 brightness. Shared scenery may also be affected.");

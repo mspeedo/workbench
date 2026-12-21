@@ -561,6 +561,10 @@ bool markers_active() { return marker::active(); }
 bool marker_regions(uint32_t present_token, MarkerList& out) {
     std::lock_guard<std::mutex> l(marker::regionLock);
     const uint64_t now=GetTickCount64();
+    // A long stall can leave the same token or a partial vote in the ring.
+    // Keep fresh geometry the engine has already submitted after the pause.
+    if(now-marker::lastLookup>=100) marker::offset.resume();
+    marker::lastLookup=now;
     unsigned available=0;
     for(int i=0;i<4;++i) {
         const auto token=present_token+uint32_t(cp_tracking::Offset::offsets[i]);
@@ -579,12 +583,49 @@ bool marker_regions(uint32_t present_token, MarkerList& out) {
         g_marker_last_count.store(0, std::memory_order_relaxed);
     return false;
 }
+static std::atomic<bool> resetRequested{false};
+void request_marker_reset() { resetRequested.store(true,std::memory_order_release); }
+
+bool update_marker_capture(bool driving) {
+    if(!is_cyberpunk()) return false;
+    const bool wanted=!driving && g_settings.cp_hud && g_settings.cp_world_markers &&
+        g_settings.enabled && !g_settings.present_mode && g_settings.fg_support;
+    const bool running=marker::enabled.load(std::memory_order_relaxed);
+    const int current=marker::state.load(std::memory_order_acquire);
+    if(current<2) return false;
+    const bool transition=wanted!=running || (wanted && current==3);
+    if((!transition || current==4) && !resetRequested.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> guard(marker::faultLock);
+    const bool manual=resetRequested.exchange(false,std::memory_order_acq_rel);
+    if(manual) {
+        marker::enabled=false;
+        marker::recovery={};
+        marker::state.store(2,std::memory_order_release);
+    }
+    if(!wanted) {
+        marker::enabled=false;
+        marker::recovery.healthySince=0;
+        g_marker_last_count=0;
+        return running || manual;
+    }
+    const auto now=GetTickCount64();
+    const int state=marker::state.load(std::memory_order_acquire);
+    if(state==4 || (state==3 && !marker::recovery.ready(now))) return false;
+    marker::enabled=false;
+    marker::clearCapture(manual);
+    marker::faults={};
+    marker::recovery.resumed(now);
+    g_marker_last_count=0;
+    marker::state.store(2,std::memory_order_release);
+    marker::enabled.store(true,std::memory_order_release);
+    if(state==3) logf(Log::info,"CP marker capture automatically re-armed");
+    return true;
+}
+
 void poll() {
     if (!is_cyberpunk()) return;
     const bool requested=g_settings.cp_hud && g_settings.cp_world_markers &&
                          g_settings.enabled && !g_settings.present_mode && g_settings.fg_support;
-    const bool prev=marker::enabled.exchange(requested,std::memory_order_acq_rel);
-    if (requested && !prev && marker::state.load(std::memory_order_acquire)>=2) marker::reset();
     if (!g_settings.cp_hud) return;
     if (requested && marker::state==0) {
         std::lock_guard<std::mutex> pending(g_poll_lock);
@@ -651,7 +692,9 @@ Status status() {
     st.ahead_turned = g_ahead_turned.load(std::memory_order_relaxed);
     st.gun_held = g_gun_held.load(std::memory_order_relaxed);
     st.marker_state = marker::state.load(std::memory_order_acquire);
-    st.marker_last_count = g_marker_last_count.load(std::memory_order_relaxed);
+    if(st.marker_state==2 && is_driving()) st.marker_state=5;
+    if(st.marker_state==2 && GetTickCount64()-g_marker_last_match_ms.load(std::memory_order_relaxed)<250)
+        st.marker_last_count=g_marker_last_count.load(std::memory_order_relaxed);
     st.marker_last_offset = g_marker_last_offset.load(std::memory_order_relaxed);
     if (st.look_hooked) {
         std::lock_guard<std::mutex> lock(g_look_lock);

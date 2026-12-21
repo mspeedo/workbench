@@ -155,7 +155,9 @@ edit("main.cpp",
                 }
                 ImGui::TextDisabled("World markers: %s | Regions %u | Token offset %+d",
                     cs.marker_state == 2 ? (s.cp_world_markers ? "OK" : "off") :
-                    cs.marker_state == 3 ? "paused (toggle to re-arm)" :
+                    cs.marker_state == 3 ? "cooldown (automatic retry)" :
+                    cs.marker_state == 4 ? "safety stop (toggle to re-arm)" :
+                    cs.marker_state == 5 ? "paused in vehicle" :
                     cs.marker_state < 0 ? "unavailable" : "idle",
                     cs.marker_last_count, cs.marker_last_offset);
             } else {
@@ -666,8 +668,14 @@ cp_after("warp.cpp", "    const bool warped = !big_ui && timed && evaluate_latew
          "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);")
 
 # Pause Frame Warp cleanly while driving in Cyberpunk 2077 (avoids vehicle camera parallax/interior shake).
+cp_after("warp.cpp", "const char* skip_reason(bool foreground) {\n    const bool testing = g_settings.test_yaw != 0.0f;",
+         """    const bool driving=!testing && cp_engine::is_driving();
+    if(cp_engine::update_marker_capture(driving)) {
+        g_frame.markerValid=false;
+        g_frame.splitHistory=false;
+    }""")
 cp_after("warp.cpp", "    if (!testing && camera_ignores_mouse()) return camera::follow_reason();",
-         '    if (!testing && cp_engine::is_driving()) return "paused: driving (Cyberpunk 2077)";')
+         '    if (driving) return "paused: driving (Cyberpunk 2077)";')
 
 # Preserve last HUD status in the ReShade panel when Cyberpunk 2077 enhancements are active even if generic hud_enable is OFF.
 warp("if (g_settings.hud_enable && g_status.fg_on == g_fg.on && overlay_mode == g_status.overlay_mode) {",

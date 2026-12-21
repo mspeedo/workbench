@@ -27,10 +27,11 @@ SOFTWARE.
 */
 namespace marker {
 using U = uint64_t;
-std::atomic<int> state{0}; // 0 idle, 2 installed & active, 3 tripped (can re-arm via toggle), -1 install failed
+std::atomic<int> state{0}; // 0 idle, 2 installed & active, 3 cooldown, 4 safety stop, -1 install failed
 std::atomic<bool> enabled{false};
 std::mutex faultLock;
 cp_tracking::FaultWindow faults;
+cp_tracking::Recovery recovery;
 bool active() {
     return enabled.load(std::memory_order_relaxed) && state.load(std::memory_order_acquire)==2;
 }
@@ -38,8 +39,10 @@ void onFault(const char* where) {
     std::lock_guard<std::mutex> guard(faultLock);
     if(!active()) return;
     if(faults.record(GetTickCount64())) {
-        state.store(3,std::memory_order_release);
-        logf(Log::warning,"CP world marker faults in %s: 64 in one second, pausing until toggled",where);
+        const bool retry=recovery.trip(GetTickCount64());
+        state.store(retry?3:4,std::memory_order_release);
+        logf(Log::warning,"CP marker faults in %s: 64 in one second, %s",where,
+             retry?"automatic retry pending":"safety stop until toggled");
     } else if(faults.count==1) {
         logf(Log::warning,"CP world marker SEH fault in %s",where);
     }
@@ -162,6 +165,7 @@ thread_local MarkerCamera paintCamera;
 std::mutex regionLock;
 MarkerList regionRing[8];
 cp_tracking::Offset offset;
+uint64_t lastLookup=0;
 float canvasW=0,canvasH=0;
 void canvas(void* context) {
     if(!context) return;
@@ -178,7 +182,7 @@ void region(float x,float y,float right,float bottom,bool text,const MarkerCamer
     std::lock_guard<std::mutex> l(regionLock);
     auto& a=regionRing[token%8];
     const uint64_t now=GetTickCount64();
-    if(a.token!=token || !a.count) {
+    if(a.token!=token || !a.count || now-a.stamp>=100) {
         a.token=token; a.count=0; a.ui={}; a.width=canvasW; a.height=canvasH;
     }
     a.stamp=now;
@@ -338,9 +342,8 @@ bool install() {
         if(!hooks::hook_function(base+s.rva,s.hook,s.original,s.label) || !*s.original) return false;
     return true;
 }
-void reset() {
-    std::lock_guard<std::mutex> guard(faultLock);
-    faults={};
+// Caller has disabled collection and holds faultLock. Keep the live hooks.
+void clearCapture(bool manual) {
     {
         std::lock_guard<std::mutex> lock(rootLock);
         std::memset(roots,0,sizeof(roots));
@@ -352,11 +355,10 @@ void reset() {
     }
     {
         std::lock_guard<std::mutex> lock(regionLock);
-        offset={};
-        for(auto& a:regionRing) a=MarkerList{};
+        lastLookup=0;
+        if(manual) offset={};
+        else offset.resume();
+        for(auto& a:regionRing) { a.count=0; a.stamp=0; a.ui={}; }
     }
-    int expected=3;
-    if(state.compare_exchange_strong(expected,2,std::memory_order_acq_rel))
-        logf(Log::info,"CP world marker fix re-armed after toggle");
 }
 } // namespace marker
