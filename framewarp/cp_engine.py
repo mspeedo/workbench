@@ -88,6 +88,7 @@ edit("main.cpp",
                 s.edge_blur = 1.0f;
                 s.side_bars = 0;
                 s.near_exclude = 1.50f;
+                s.near_exclude_dilate = 4;
                 s.sens_auto = true;
                 s.follow_game_camera = true;
                 s.warp_movement = true;
