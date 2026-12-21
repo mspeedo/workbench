@@ -100,7 +100,7 @@ cp_after("warp.cpp","        f.cp_active=cp_enabled;", "        f.markerValid=fa
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0;")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
-cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr || (!p.generated && p.hud_match == 2);","""    float markerEnd[8]{};
+cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && !g_settings.debug_view &&
        g_settings.cp_world_markers && cp_engine::markers_active()) {

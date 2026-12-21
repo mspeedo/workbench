@@ -542,7 +542,7 @@ warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32
 warp("    write_srv(table + 4, previous ? f.previous_ui.Get() : nullptr, kMaskFormat);",
 """    const bool cp_frac = f.cp_active && f.cp_hud != nullptr;
     const bool frac_hud = (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud != nullptr;
-    const bool real_hudless = p.cp_src != nullptr || (!p.generated && p.hud_match == 2);
+    const bool real_hudless = p.cp_src != nullptr;
     write_srv(table + 4, frac_hud ? f.cp_hud.Get() : previous ? f.previous_ui.Get() : nullptr,
               frac_hud ? kWarpFormat : kMaskFormat);""")
 warp("    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode);",
