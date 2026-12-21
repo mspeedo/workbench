@@ -48,11 +48,15 @@ void main(uint3 id:SV_DispatchThreadID, uint3 tile:SV_GroupID, uint lane:SV_Grou
     if(address!=0){
         const float3x3 wide=float3x3(0.627404,0.329283,0.043313,
             0.069097,0.919540,0.011363,0.016391,0.088013,0.895596);
-        float open=1-saturate(a.a);
-        float lineScale=float((flags>>8)&4095u);
-        float glassScale=float(flags>>20);
-        float3 light=mul(wide,a.rgb*lineScale+b.rgb*(glassScale*open));
-        float4 v=float4(clamp(light,-65504.0,65504.0),1-open*(1-saturate(b.a)));
+        const bool lineAdd=((flags>>19)&1u)!=0u;
+        const bool glassAdd=(flags>>31)!=0u;
+        const float aCov=lineAdd?0.0:saturate(a.a);
+        const float bCov=glassAdd?0.0:saturate(b.a);
+        const float open=1.0-aCov;
+        const float lineScale=pow(float((flags>>8)&2047u)/200.0,2.0/3.0);
+        const float glassScale=pow(float((flags>>20)&2047u)/200.0,2.0/3.0);
+        const float3 light=max(mul(wide,max(a.rgb,0.0)*lineScale+max(b.rgb,0.0)*(glassScale*open)),0.0);
+        const float4 v=float4(clamp(light,0.0,65504.0),1.0-open*(1.0-bCov));
         packet.Store2(address+lane*8u,f32tof16(v.xz)|(f32tof16(v.yw)<<16));
     }
 }

@@ -33,9 +33,16 @@ static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subob
         if(s.type==pipeline_subobject_type::pixel_shader)ps=hash_bytes(sh->code,sh->code_size);
         if(s.type==pipeline_subobject_type::blend_state)blend=static_cast<const blend_desc*>(s.data);
     }
-    if(shaderPlane(ps)<0)return;
+    const int plane=shaderPlane(ps);
+    if(plane<0)return;
+    if(blend){
+        const auto& b=*blend;
+        const bool isAdd=b.blend_enable[0] && b.color_blend_op[0]==blend_op::add &&
+                         b.dest_color_blend_factor[0]==blend_factor::one;
+        cp_holo::additive[plane].store(isAdd,std::memory_order_relaxed);
+    }
     static std::atomic<bool> reported[2]{};
-    if(blend && !reported[shaderPlane(ps)].exchange(true)){
+    if(blend && !reported[plane].exchange(true)){
         const auto& b=*blend;
         const char* mode=!b.blend_enable[0]?"disabled":
             b.color_blend_op[0]!=blend_op::add?"other op":

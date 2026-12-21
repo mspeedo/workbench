@@ -115,9 +115,11 @@ warp("    View submitted;\n    if (!big_ui && timed) {",'''    unsigned sightFla
             sightFlags|=16u<<i;
         }
         if(sightFlags){
-            // The high bits carry two 12-bit nit scales for both shader paths.
+            // Bits 8..18 & 20..30 carry 11-bit nit scales (0..2000); bits 19 & 31 mark additive PSO blend mode.
             sightFlags|=unsigned(std::clamp(g_settings.cp_reticle_nits,0,2000))<<8;
             sightFlags|=unsigned(std::clamp(g_settings.cp_glass_nits,0,2000))<<20;
+            if(cp_holo::additive[0].load(std::memory_order_relaxed))sightFlags|=1u<<19;
+            if(cp_holo::additive[1].load(std::memory_order_relaxed))sightFlags|=1u<<31;
             if(p.hud_used)sightFlags|=64u;
             if(packSight(p,f,s,sightFlags))sightFlags|=128u;
         }

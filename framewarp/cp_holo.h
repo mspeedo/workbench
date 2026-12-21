@@ -24,6 +24,7 @@ inline std::atomic<bool> enabled{false};
 inline std::atomic<uint64_t> outputSize{0};
 inline std::atomic<int64_t> heartbeat{0};
 inline std::atomic<unsigned> pending{0};
+inline std::atomic<bool> additive[2]{};
 inline std::atomic<unsigned> captured[2]{},shown[2]{},missed{0};
 inline bool live(){
     const auto t=heartbeat.load(std::memory_order_relaxed);

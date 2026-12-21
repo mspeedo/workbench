@@ -23,21 +23,28 @@ void sight_over(inout float3 picture, int3 p, float2 uv) {
             float4 glass=0, outline=0;
             if(mask_flags & 32u)glass=sight_glass.SampleLevel(linear_clamp,uv,0);
             if(mask_flags & 16u)outline=sight_outline.Load(p);
-            float a=1-saturate(outline.a);
+            const bool lineAdd=((mask_flags>>19)&1u)!=0u;
+            const bool glassAdd=(mask_flags>>31)!=0u;
+            const float aCov=lineAdd?0.0:saturate(outline.a);
+            const float bCov=glassAdd?0.0:saturate(glass.a);
+            const float a=1.0-aCov;
             const float3x3 wide=float3x3(0.627404,0.329283,0.043313,
                 0.069097,0.919540,0.011363,0.016391,0.088013,0.895596);
-            float lineScale=float((mask_flags>>8)&4095u);
-            float glassScale=float(mask_flags>>20);
-            emitted=mul(wide,outline.rgb*lineScale+glass.rgb*(glassScale*a));
-            through=a*(1-saturate(glass.a));
+            const float lineScale=pow(float((mask_flags>>8)&2047u)/200.0,2.0/3.0);
+            const float glassScale=pow(float((mask_flags>>20)&2047u)/200.0,2.0/3.0);
+            emitted=max(mul(wide,max(outline.rgb,0.0)*lineScale+max(glass.rgb,0.0)*(glassScale*a)),0.0);
+            through=a*(1.0-bCov);
         }
-        [branch] if(any(emitted) || through!=1.0){
+        [branch] if(any(emitted>0.0) || through!=1.0){
             float4 hud=0;
             if(mask_flags & 64u)hud=ui.Load(p);
             float open=1-saturate(hud.a);
             [branch] if(open>=0.001){
                 float3 world=pq_to_nits(saturate((picture-hud.rgb)/open));
-                float3 color=world*through+emitted;
+                // Reversible shadow-toe HDR composite (g=1.5): preserves OLED black floor & contrast behind glass
+                // while keeping emissive reticle lines at exact slider brightness (1.0 -> slider nits over black).
+                float3 worldLin=pow(max(world,0.0)/200.0,2.0/3.0);
+                float3 color=200.0*pow(max(worldLin*through+emitted,0.0),1.5);
                 picture=hud.rgb+open*sight_pq(color);
             }
         }

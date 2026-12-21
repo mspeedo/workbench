@@ -202,10 +202,10 @@ warp("record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr)", "record_compose(p, f.g
 # The previous split contains only stationary HUD at screen coordinates.
 # Read it before compose overwrites f.ui. Never use an unsplit UI as history.
 cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;")
-cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=p.markerFlags!=0 && ui_target==f.ui.Get();")
-cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool reuseStatic=g_fg.on && f.splitHistory && f.markerValid && f.ui &&
-        f.color_ok && f.last_ui_ok && f.markerToken==f.color_index &&
-        f.mask_index==f.color_index && f.color_index+1==p.present_index &&
+cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_settings.cp_world_markers && cp_engine::markers_active() && (p.markerFlags!=0 || !f.markerValid) && ui_target==f.ui.Get();")
+cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool reuseStatic=g_fg.on && f.splitHistory && f.ui &&
+        f.color_ok && f.last_ui_ok && f.mask_index==f.color_index &&
+        uint32_t(p.present_index-f.color_index)<=4u && ms_since(f.color_time)<150.0 &&
         g_settings.cp_world_markers && cp_engine::markers_active();
     f.splitHistory=false;
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
@@ -213,12 +213,13 @@ cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool reuseStatic=g_f
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
          "Texture2D<float4> previousHUD : register(t2);")
-edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // Sign tags ownership only in the private FP16 HUD. Coverage above
-    // stays unsigned. Never display historical colour or delay a new icon.
-    [branch] if(reuseStatic && alpha>.005) {
+edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // Sign tags static HUD ownership in the private FP16 HUD. Coverage above
+    // stays unsigned. previousHUD contains only stationary HUD (never markers),
+    // so any pixel already present in previousHUD stays stationary even when a
+    // world marker overlaps it or cp_contours rebases f.ui on a moving scene.
+    [branch] if(reuseStatic && (alpha>.001 || any(hud_rgb>.002))) {
         float4 oldHUD=previousHUD.Load(int3(id.xy,0));
-        float3 delta=abs(fin-oldHUD.rgb-(1-saturate(oldHUD.a))*rgb);
-        if(oldHUD.a>.025 && all(delta<.035)) alpha=-alpha;
+        if(oldHUD.a>.01 || any(oldHUD.rgb>.01)) alpha=-max(alpha,0.0002);
     }
     hud_out[id.xy]=float4(hud_rgb,alpha);""")
 both("saturate(hud_layer.a)", "saturate(abs(hud_layer.a))")
