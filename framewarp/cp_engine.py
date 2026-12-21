@@ -342,7 +342,8 @@ warp("""        L->SetPipelineState(g_dev.pso_coverage.Get());
         L->Dispatch(gx, gy, 1);
         if (write_frac_hud) barrier(L, f.cp_hud.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
         if (g_fg.on) f.frac_hud_ok = write_frac_hud || (mode == 4u);""")
-cp_after("warp.cpp", "            f.last_ui_ok = f.previous_ok = f.color_ok = false;", "            f.frac_hud_ok = false;")
+warp("            f.last_ui_ok = f.previous_ok = f.color_ok = false;", "            f.last_ui_ok = f.previous_ok = f.color_ok = f.frac_hud_ok = false;")
+warp("            f.last_ui_ok = f.previous_ok = false;", "            f.last_ui_ok = f.previous_ok = f.frac_hud_ok = false;")
 cp_after("warp.cpp", "        f.cp_active=cp_enabled;", "        f.frac_hud_ok=false;")
 
 # Update kCPScene, kCoverage, kNearMask, and ps_compose in shaders.h.
