@@ -481,9 +481,23 @@ edit("shaders.h",
 """    const float4 m = warped.Load(p);
     [branch] if ((mask_flags & 4u) != 0u) {
         const bool valid = mask_count[mask_slot] <= max_hud_pixels;
+        const float3 clean = ui.Load(p).rgb;
+        if (!valid) {
+            if ((mask_flags & 1u) != 0u && mask_count[mask_slot ^ 1] <= max_hud_pixels) {
+                const float pa = marker_hud.Load(p).r;
+                Composed fb;
+                fb.color = float4(lerp(m.rgb, clean, pa), 1.0);
+                fb.ui = float4(m.rgb * pa, pa);
+                return fb;
+            }
+            if ((mask_flags & 2u) != 0u) {
+                Composed original;
+                original.color = original.ui = float4(m.rgb, 1.0);
+                return original;
+            }
+        }
         const float4 hud_layer = valid ? prior_or_scene.Load(p) : float4(0, 0, 0, 0);
         const float alpha = saturate(hud_layer.a);
-        const float3 clean = ui.Load(p).rgb;
         float3 scene = m.rgb;
         if (valid) {
             if ((mask_flags & 8u) != 0u) {
@@ -493,9 +507,12 @@ edit("shaders.h",
                 scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));
             }
         }
+        const float3 ui_rgb = ((mask_flags & 256u) == 0u && valid)
+            ? lerp(hud_layer.rgb, m.rgb, smoothstep(0.95, 0.999, alpha))
+            : hud_layer.rgb;
         Composed o;
         o.color = float4(scene, 1.0);
-        o.ui = float4(hud_layer.rgb, alpha);
+        o.ui = float4(ui_rgb, alpha);
         return o;
     }
     float a = 0;""")

@@ -17,15 +17,19 @@ float3 encodeSRGB(float3 lin) {
     return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0/2.4) - 0.055;
 }
 float3 encodeScene(float3 v, uint variant) {
-    if (variant == 0) return saturate(v);
-    if (variant == 7) return encodeSRGB(v);
-    const float3 wide = mul(float3x3(0.627404,0.329283,0.043313,
-                         0.069097,0.919540,0.011363,
-                         0.016391,0.088013,0.895596),v);
-    float scale = (variant==1 || variant==4) ? 80.0 :
-                  (variant==2 || variant==5) ? 100.0 : 1.0;
-    const float3 linearRGB = variant <= 3 ? wide : v;
-    return encodePQ(linearRGB*scale);
+    float3 result = saturate(v);
+    if (variant == 7) {
+        result = encodeSRGB(v);
+    } else if (variant != 0) {
+        const float3 wide = mul(float3x3(0.627404,0.329283,0.043313,
+                             0.069097,0.919540,0.011363,
+                             0.016391,0.088013,0.895596),v);
+        float scale = (variant==1 || variant==4) ? 80.0 :
+                      (variant==2 || variant==5) ? 100.0 : 1.0;
+        const float3 linearRGB = variant <= 3 ? wide : v;
+        result = encodePQ(linearRGB*scale);
+    }
+    return result;
 }
 [RootSignature(RS)]
 [numthreads(16,16,1)]

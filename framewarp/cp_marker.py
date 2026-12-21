@@ -28,7 +28,7 @@ bool markerAt(float2 uv) {
     float4 stamp=marker_hud.SampleLevel(linear_clamp,uv,0);
     return any(stamp>0.0001);
 }""")
-both("        o.ui = float4(hud_layer.rgb, alpha);","""        o.ui = float4(hud_layer.rgb, alpha);
+both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, alpha);
         // For static HUD, output = original + transmission * (warped - clean).
         // Change only the transmission term. Rebase premultiplied RGB on
         // the same real scene so that a zero turn leaves the image intact.
@@ -123,7 +123,8 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr || (!p.ge
        f.mask_index==f.color_index && g_settings.cp_clean_hud &&
        (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
         hudFlags|=32768u;
-    write_srv(table+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);""")
+    write_srv(table+8, p.markerFlags ? f.markerHUD.Get() : (frac_hud && previous ? f.previous_ui.Get() : nullptr),
+              p.markerFlags ? kWarpFormat : kMaskFormat);""")
 # When splitting markers, composite static HUD once in the final blit.
 warp("    in.ui = p.hud_used ? f.ui.Get() : nullptr;",
      "    in.ui = p.hud_used && !p.markerFlags ? f.ui.Get() : nullptr;")
