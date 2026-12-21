@@ -61,7 +61,7 @@ void cp_convert(Prep& p,Frame& f,Slot& s) {
     static uint64_t serial=0;
     const unsigned cached=f.cp_encoding.begin(++serial,f.color_ok && f.color_index+1==p.present_index);
     s.cp_epoch=f.cp_encoding.epoch;
-    const bool probe=cached>=7;
+    const bool probe=cached>=CpEncoding::kVariants;
     s.held[0]=p.cp_src;
     write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
     write_srv(p.base+kCpSrv+1,f.bb_copy.Get(),typed_format(f.format));
@@ -73,7 +73,7 @@ void cp_convert(Prep& p,Frame& f,Slot& s) {
     L->SetComputeRootDescriptorTable(1,gpu_at(p.base+kCpSrv));
     L->SetComputeRootDescriptorTable(2,gpu_at(p.base+kCpUav));
     UINT args[4]={p.w,p.h,1,0};
-    // 1 selects an encoding, 0 consumes the GPU result, 2..8 supply a cached mode.
+    // 1 selects an encoding, 0 consumes the GPU result, 2..9 supply a cached mode.
     if (!probe) args[2]=cached+2;
     L->SetComputeRoot32BitConstants(0,4,args,0);
     if (probe) {

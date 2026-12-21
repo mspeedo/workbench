@@ -194,6 +194,10 @@ edit("main.cpp",
         changed(ImGui::SliderFloat("HUD colour difference", &s.hud_threshold, 0.005f, 0.2f, "%.3f", 0));
         changed(ImGui::SliderInt("HUD border (pixels)", &s.hud_dilate, 0, 4, "%d", 0));
         changed(ImGui::SliderFloat("Largest HUD share of the screen", &s.hud_max_coverage, 0.05f, 1.0f, "%.2f", 0));
+        changed(ImGui::Checkbox("Reproject clean scene under HUD (FG)", &s.cp_clean_hud));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Reprojects the previous real HUD-less scene under static HUD elements on generated frames to prevent FG optical-flow ghosting.");
+        changed(ImGui::SliderInt("Static HUD contour reduction", &s.cp_contours, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Higher values suppress bright contours behind translucent HUD panels. At 100% the scene behind translucent HUD updates at the real frame rate.");
         ImGui::EndDisabled();
         changed(ImGui::Checkbox("Keep the first-person weapon in place (depth from DLSS)", &s.weapon_mask));
         if (s.cp_hud) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Near exclusion + Cyberpunk weapon plane)"); }
@@ -272,12 +276,12 @@ edit("warp.cpp",
     v.pitch = float(y - c.ref_y) * c.pitch_per_count - (c.base.ok ? c.base.cp_lead_pitch : 0.0f);""")
 
 # Add f.cp_hud for extracted premultiplied HUD + fractional alpha, and cap g_tags_cp to 4 slots (saves ~158 MB VRAM).
-warp("    ComPtr<ID3D12Resource> cp_color,cp_mode;", "    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;")
+warp("    ComPtr<ID3D12Resource> cp_color,cp_mode;", "    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;\n    bool frac_hud_ok=false;")
 warp("    for (int k = kTagRing; k < kTagRing + kSlots; ++k) {",
 """    const int cp_cap = (&ring == &g_tags_cp) ? 4 : kSlots;
     for (int k = kTagRing; k < kTagRing + cp_cap; ++k) {""")
 
-# Pass Latewarp.Backbuffer when supplied (Cyberpunk fractional HUD path, matching chasmlol).
+# Pass Latewarp.Backbuffer when supplied (fractional HUD path, matching chasmlol).
 edit("warp.cpp", "    ID3D12Resource* ui = nullptr;\n    ID3D12Resource* depth = nullptr;",
      "    ID3D12Resource* backbuffer = nullptr;\n    ID3D12Resource* ui = nullptr;\n    ID3D12Resource* depth = nullptr;")
 warp('    p->Set("Latewarp.Backbuffer", static_cast<ID3D12Resource*>(nullptr));',
@@ -290,7 +294,7 @@ warp("""    if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D1
                                         D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
     return f.cp_color && f.cp_mode;""",
 """    if (!f.cp_hud) f.cp_hud=make_texture(f.w,f.h,kWarpFormat,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                         kAllSrv,L"CP2077 extracted HUD layer");
+                                         kAllSrv,L"Extracted HUD layer");
     if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                         D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
     return f.cp_color && f.cp_hud && f.cp_mode;""")
@@ -312,8 +316,34 @@ cp_after("warp.cpp", "    UINT args[4]={p.w,p.h,1,0};",
 cp_after("warp.cpp", "    barrier(L,f.cp_color.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kNpsr);",
          "    barrier(L,f.cp_hud.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,kAllSrv);")
 
-# Coverage pass: mode 4 uses cooperative 16x16 tile loader testing fractional alpha > 0.005.
-warp("const uint32_t mode = native ?", "const uint32_t mode = p.cp_src ? 4u : native ?")
+# Coverage pass: mode 4 uses probed fractional alpha; mode 1 (general FG difference) writes fractional HUD to f.cp_hud.
+warp("""        const uint32_t mode = native ? (p.alpha_only ? 3u : 2u) : g_fg.on ? 1u : 0u;""",
+"""        const uint32_t mode = p.cp_src ? 4u : native ? (p.alpha_only ? 3u : 2u) : g_fg.on ? 1u : 0u;
+        bool write_frac_hud = false;
+        if (mode == 1u) {
+            if (!f.cp_hud)
+                f.cp_hud = make_texture(f.w, f.h, kWarpFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                        kAllSrv, L"Extracted HUD layer");
+            if (f.cp_hud) {
+                write_uav(base + kCovUav + 0, f.cp_hud.Get(), kWarpFormat);
+                barrier(L, f.cp_hud.Get(), kAllSrv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                write_frac_hud = true;
+            }
+        }""")
+warp("""        L->SetPipelineState(g_dev.pso_coverage.Get());
+        L->SetComputeRoot32BitConstants(0, 8, &c, 0);
+        L->SetComputeRootDescriptorTable(1, gpu_at(base + kCovSrv));
+        L->SetComputeRootDescriptorTable(2, gpu_at(base + kCovUav));
+        L->Dispatch(gx, gy, 1);""",
+"""        L->SetPipelineState(g_dev.pso_coverage.Get());
+        L->SetComputeRoot32BitConstants(0, 8, &c, 0);
+        L->SetComputeRootDescriptorTable(1, gpu_at(base + kCovSrv));
+        L->SetComputeRootDescriptorTable(2, gpu_at(base + kCovUav));
+        L->Dispatch(gx, gy, 1);
+        if (write_frac_hud) barrier(L, f.cp_hud.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
+        if (g_fg.on) f.frac_hud_ok = write_frac_hud || (mode == 4u);""")
+cp_after("warp.cpp", "            f.last_ui_ok = f.previous_ok = f.color_ok = false;", "            f.frac_hud_ok = false;")
+cp_after("warp.cpp", "        f.cp_active=cp_enabled;", "        f.frac_hud_ok=false;")
 
 # Update kCPScene, kCoverage, kNearMask, and ps_compose in shaders.h.
 edit("shaders.h", "uint reservedWord;", "float pin_threshold;")
@@ -349,23 +379,99 @@ edit("shaders.h",
     converted[id.xy]=float4(rgb,alpha);
     hud_out[id.xy]=float4(hud_rgb,alpha);""")
 
-# Cooperative shared-memory tile loader in kCoverage for mode 4 (Cyberpunk fractional alpha).
-cp_after("shaders.h", "groupshared uint g_count;", "groupshared uint cp_tile[576];")
-edit("shaders.h", "    if (gi == 0) g_count = 0;\n    GroupMemoryBarrierWithGroupSync();",
-"""    if (gi == 0) g_count = 0;
-    uint span = 16 + 2 * radius;
-    if (mode == 4) {
-        int2 origin = int2(id.xy) - int2(gi % 16, gi / 16) - int(radius);
-        for (uint n = gi; n < span * span; n += 256) {
-            int2 at = clamp(origin + int2(n % span, n / span), int2(0, 0), int2(size) - 1);
-            cp_tile[n] = hudless.Load(int3(at, 0)).a > 0.005 ? 1u : 0u;
-        }
+# Cooperative shared-memory tile loader and fractional HUD extraction for all modes in kCoverage.
+cp_after("shaders.h", "groupshared uint g_count;", """groupshared uint cp_tile[576];
+void extract_hud(float3 fin, float3 clean, float thresh, out float3 hud_rgb, out float alpha) {
+    const float peak = max(1.0, max(max(fin.r, max(fin.g, fin.b)), max(clean.r, max(clean.g, clean.b))));
+    const float3 b = max(fin, 0.0) / peak;
+    const float3 h = max(clean, 0.0) / peak;
+    const float3 lit = (b - h) / max(1.0 - h, 1.0 / 255.0);
+    const float3 dimmed = (h - b) / max(h, 1.0 / 255.0);
+    const float3 each = max(lit, dimmed);
+    const float3 apart = abs(b - h);
+    const float gap = max(apart.r, max(apart.g, apart.b));
+    alpha = saturate(max(each.r, max(each.g, each.b))) * smoothstep(1.5 / 255.0, max(4.0 / 255.0, thresh), gap);
+    if (alpha > 0.001) {
+        hud_rgb = max(0.0, fin - (1.0 - alpha) * clean);
+    } else {
+        const float3 add_d = max(0.0, fin - clean);
+        const float add_g = max(add_d.r, max(add_d.g, add_d.b)) / peak;
+        hud_rgb = add_d * smoothstep(2.0 / 255.0, 6.0 / 255.0, add_g);
     }
-    GroupMemoryBarrierWithGroupSync();""")
-edit("shaders.h", "                [branch] if (mode >= 2) {",
-"""                [branch] if (mode == 4) {
-                    if (cp_tile[uint(int(gi / 16) + y + r) * span + uint(int(gi % 16) + x + r)] != 0) a = 1;
-                } else if (mode >= 2) {""")
+}""")
+edit("shaders.h", """    if (gi == 0) g_count = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x < size.x && id.y < size.y)
+    {
+        const int r = (int)radius;
+        const int2 hi = int2(size) - 1;
+        float a = 0;
+        [loop] for (int y = -r; y <= r; ++y)
+        {
+            [loop] for (int x = -r; x <= r; ++x)
+            {
+                const int2 p = clamp(int2(id.xy) + int2(x, y), int2(0, 0), hi);
+                [branch] if (mode >= 2) {
+                    const float4 sample_ui = tagged_ui.Load(int3(p, 0));
+                    if ((mode == 3 ? sample_ui.r : sample_ui.a) > 0.01) a = 1;
+                } else {
+                    const float3 c = frame.Load(int3(p, 0)).rgb;
+                    const float3 h = hudless.Load(int3(p, 0)).rgb;
+                    const float3 d = abs(c - h);
+                    const float scale = max(1.0, max(h.r, max(h.g, h.b)));  // relative above 1 (scRGB HDR)
+                    if (max(d.r, max(d.g, d.b)) > threshold * scale) a = 1;
+                }
+            }
+        }
+        if (mode == 0)
+            ui[id.xy] = float4(frame.Load(int3(id.xy, 0)).rgb * a, a);
+        else
+            coverage[id.xy] = a;
+        if (a > 0) InterlockedAdd(g_count, 1);
+    }""",
+"""    if (gi == 0) g_count = 0;
+    const uint span = 16 + 2 * radius;
+    const int2 origin = int2(id.xy) - int2(gi % 16, gi / 16) - int(radius);
+    const int2 hi = int2(size) - 1;
+    for (uint n = gi; n < span * span; n += 256) {
+        const int2 at = clamp(origin + int2(n % span, n / span), int2(0, 0), hi);
+        uint hit = 0u;
+        [branch] if (mode == 4) {
+            hit = hudless.Load(int3(at, 0)).a > 0.005 ? 1u : 0u;
+        } else if (mode >= 2) {
+            const float4 sample_ui = tagged_ui.Load(int3(at, 0));
+            hit = (mode == 3 ? sample_ui.r : sample_ui.a) > 0.01 ? 1u : 0u;
+        } else {
+            const float3 c = frame.Load(int3(at, 0)).rgb;
+            const float3 h = hudless.Load(int3(at, 0)).rgb;
+            const float3 d = abs(c - h);
+            const float scale = max(1.0, max(h.r, max(h.g, h.b)));  // relative above 1 (scRGB HDR)
+            hit = max(d.r, max(d.g, d.b)) > threshold * scale ? 1u : 0u;
+        }
+        cp_tile[n] = hit;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x < size.x && id.y < size.y)
+    {
+        const int r = (int)radius;
+        float a = 0;
+        [loop] for (int y = -r; y <= r; ++y)
+        {
+            [loop] for (int x = -r; x <= r; ++x)
+            {
+                if (cp_tile[uint(int(gi / 16) + y + r) * span + uint(int(gi % 16) + x + r)] != 0) a = 1;
+            }
+        }
+        if (mode <= 1) {
+            float3 hud_rgb = 0;
+            float alpha = 0;
+            extract_hud(frame.Load(int3(id.xy, 0)).rgb, hudless.Load(int3(id.xy, 0)).rgb, threshold, hud_rgb, alpha);
+            ui[id.xy] = float4(hud_rgb, alpha);
+        }
+        if (mode != 0)
+            coverage[id.xy] = a;
+        if (a > 0) InterlockedAdd(g_count, 1);
+    }""")
 
 # Fractional HUD compositing + generated-frame translucent background recovery in ps_compose.
 edit("shaders.h",
@@ -382,7 +488,7 @@ edit("shaders.h",
             if ((mask_flags & 8u) != 0u) {
                 scene = clean;
             } else if (alpha > 0.001 || any(hud_layer.rgb > 0.001) || mask.Load(p) > 0.5) {
-                const float3 rec = saturate((m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));
+                const float3 rec = max(0.0, (m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));
                 scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));
             }
         }
@@ -393,7 +499,7 @@ edit("shaders.h",
     }
     float a = 0;""")
 
-# Pass extra mask_flags bits (4u = cp_frac, 8u = cp_real) via set_blit_params and bind f.cp_hud (already kAllSrv).
+# Pass extra mask_flags bits (4u = frac_hud, 8u = real_hudless) via set_blit_params and bind f.cp_hud (already kAllSrv).
 warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32_t convert, uint32_t w, uint32_t h, ID3D12Resource* matrix,
                      D3D12_GPU_DESCRIPTOR_HANDLE table, bool hud_limit = true, uint32_t mask_slot = 0, bool previous = false,
                      bool protect_repeats = false) {
@@ -417,14 +523,16 @@ warp("""void set_blit_params(ID3D12GraphicsCommandList* L, uint32_t view, uint32
 
 warp("    write_srv(table + 4, previous ? f.previous_ui.Get() : nullptr, kMaskFormat);",
 """    const bool cp_frac = f.cp_active && f.cp_hud != nullptr;
-    write_srv(table + 4, cp_frac ? f.cp_hud.Get() : previous ? f.previous_ui.Get() : nullptr,
-              cp_frac ? kWarpFormat : kMaskFormat);""")
+    const bool frac_hud = (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud != nullptr;
+    const bool real_hudless = p.cp_src != nullptr || (!p.generated && p.hud_match == 2);
+    write_srv(table + 4, frac_hud ? f.cp_hud.Get() : previous ? f.previous_ui.Get() : nullptr,
+              frac_hud ? kWarpFormat : kMaskFormat);""")
 warp("    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode);",
-     "    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode, cp_frac ? (4u | (p.cp_src ? 8u : 0u)) : 0u);")
+     "    set_blit_params(L, 0, 0, p.w, p.h, p.slot->matrix.Get(), gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode, frac_hud ? (4u | (real_hudless ? 8u : 0u)) : 0u);")
 
-# Pass Backbuffer to Latewarp on Cyberpunk HDR10 composed frames so Latewarp blends fractional UIColorAlpha identically to chasmlol.
+# Pass Backbuffer to Latewarp on fractional HUD composed frames so Latewarp blends fractional UIColorAlpha cleanly.
 cp_after("warp.cpp", "    in.hudless = composed ? f.gen.Get() : p.hud_used ? p.hudless : f.bb_copy.Get();",
-         "    in.backbuffer = (composed && f.cp_active && f.cp_hud) ? f.bb_copy.Get() : nullptr;")
+         "    in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud) ? f.bb_copy.Get() : nullptr;")
 
 # Use live ADS-zoom-adjusted sensitivity in make_cam when Cyberpunk look hook is active.
 warp("""    float yaw = 0.0f, pitch = 0.0f;

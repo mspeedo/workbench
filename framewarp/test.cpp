@@ -463,6 +463,18 @@ int main() {
         assert(std::fabs(dy_lead - 0.35) < 1e-9);
         assert(std::fabs(dp_lead - 0.05) < 1e-9);
     }
+
+    // CpEncoding supports 8 variants (0..6 HDR10/identity + 7 sRGB) and rejects >=8.
+    {
+        r2w::CpEncoding enc{};
+        assert(enc.begin(1, true) == 255);
+        enc.observe(enc.epoch, 7, true);  // first confirmation of sRGB variant 7
+        assert(enc.begin(2, true) == 255);
+        enc.observe(enc.epoch, 7, true);  // second consecutive match locks variant 7
+        assert(enc.begin(3, true) == 7);
+        enc.observe(enc.epoch, 8, true);  // out-of-range variant invalidates cache
+        assert(enc.begin(4, true) == 255);
+    }
 }
 
 

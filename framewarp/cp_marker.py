@@ -100,7 +100,7 @@ cp_after("warp.cpp","        f.cp_active=cp_enabled;", "        f.markerValid=fa
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0;")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
-cp_after("warp.cpp","    const bool cp_frac = f.cp_active && f.cp_hud != nullptr;","""    float markerEnd[8]{};
+cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr || (!p.generated && p.hud_match == 2);","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && !g_settings.debug_view &&
        g_settings.cp_world_markers && cp_engine::markers_active()) {
@@ -117,10 +117,10 @@ cp_after("warp.cpp","    const bool cp_frac = f.cp_active && f.cp_hud != nullptr
         }
     }
     // Compose-only bits 16..22, never passed to the final marker draw.
-    unsigned hudFlags=cp_frac && markerCam && cp_engine::is_cyberpunk()
+    unsigned hudFlags=frac_hud && markerCam
         ? (unsigned(g_settings.cp_contours)<<16) : 0u;
-    if(cp_frac && p.generated && markerCam && p.by_index && f.color_index+1==p.present_index &&
-       f.mask_index==f.color_index && g_settings.cp_clean_hud && cp_engine::is_cyberpunk() &&
+    if(frac_hud && p.generated && markerCam && p.by_index && f.color_index+1==p.present_index &&
+       f.mask_index==f.color_index && g_settings.cp_clean_hud &&
        (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
         hudFlags|=32768u;
     write_srv(table+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);""")
@@ -144,10 +144,10 @@ path=Path("src/shaders.h")
 plain,sight=path.read_text(encoding="utf-8").split("constexpr const char* kSightBlit =")
 assert sight.count(marker_start)==1
 path.write_text(plain+"constexpr const char* kSightBlit ="+sight.replace(marker_start,sight_call+"\n"+marker_start),encoding="utf-8")
-warp("in.backbuffer = (composed && f.cp_active && f.cp_hud)",
-     "in.backbuffer = (composed && f.cp_active && f.cp_hud && !p.markerFlags)")
-warp("cp_frac ? (4u | (p.cp_src ? 8u : 0u))", "cp_frac ? (4u | hudFlags | p.markerFlags | (p.cp_src ? 8u : 0u))")
-cp_after("warp.cpp","cp_frac ? (4u | hudFlags | p.markerFlags | (p.cp_src ? 8u : 0u)) : 0u);",
+warp("in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud)",
+     "in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud && !p.markerFlags)")
+warp("frac_hud ? (4u | (real_hudless ? 8u : 0u))", "frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u))")
+cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u)) : 0u);",
          """    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,f.markerBounds,16);
     if(p.markerFlags & 8192u) {
         L->SetGraphicsRoot32BitConstants(0,8,markerEnd,8);
