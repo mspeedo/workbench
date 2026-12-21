@@ -31,6 +31,9 @@ void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc);
 // Live zoom-adjusted sensitivity from Cyberpunk's look function (deg/count, reflex2warp sign convention).
 bool live_sensitivity(float& yaw_deg, float& pitch_deg);
 
+// True while Cyberpunk 2077 enhancements are active and the native camera tracker is in Driving mode.
+bool is_driving();
+
 struct Status {
     bool is_cyberpunk = false;
     bool frame_cam_hooked = false;

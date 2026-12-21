@@ -660,6 +660,10 @@ warp("""                    ref.group_yaw = group_motion.yaw;
 cp_after("warp.cpp", "    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
          "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);")
 
+# Pause Frame Warp cleanly while driving in Cyberpunk 2077 (avoids vehicle camera parallax/interior shake).
+cp_after("warp.cpp", "    if (!testing && camera_ignores_mouse()) return camera::follow_reason();",
+         '    if (!testing && cp_engine::is_driving()) return "paused: driving (Cyberpunk 2077)";')
+
 # Preserve last HUD status in the ReShade panel when Cyberpunk 2077 enhancements are active even if generic hud_enable is OFF.
 warp("if (g_settings.hud_enable && g_status.fg_on == g_fg.on && overlay_mode == g_status.overlay_mode) {",
      "if ((g_settings.hud_enable || (g_settings.cp_hud && g_fg.on && !overlay_mode)) && g_status.fg_on == g_fg.on && overlay_mode == g_status.overlay_mode) {")

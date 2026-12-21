@@ -631,6 +631,12 @@ bool live_sensitivity(float& yaw_deg, float& pitch_deg) {
     return g_look.current_sensitivity(yaw_deg, pitch_deg);
 }
 
+bool is_driving() {
+    return is_cyberpunk() && g_settings.cp_hud &&
+           g_native_ready.load(std::memory_order_relaxed) &&
+           g_active_mode.load(std::memory_order_relaxed) == CamDrive;
+}
+
 Status status() {
     Status st;
     st.is_cyberpunk = is_cyberpunk();
