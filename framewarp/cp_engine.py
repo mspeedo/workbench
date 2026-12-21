@@ -31,6 +31,7 @@ cp_after("settings.h", "    bool cp_hud = false;",
     float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
     bool cp_native_look = true;
+    bool cp_pause_driving = true;
     int near_exclude_dilate = 0;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkReticleFix", s.cp_reticle);
@@ -42,6 +43,7 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);
+    f("CyberpunkPauseDriving", s.cp_pause_driving);
     f("NearExclusionDilate", s.near_exclude_dilate);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
@@ -85,6 +87,7 @@ edit("main.cpp",
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
                 s.cp_native_look = true;
+                s.cp_pause_driving = true;
                 s.edge_blur = 1.0f;
                 s.side_bars = 0;
                 s.near_exclude = 1.50f;
@@ -135,6 +138,8 @@ edit("main.cpp",
             ImGui::EndDisabled();
             changed(ImGui::Checkbox("Live look & ADS zoom sensitivity", &s.cp_native_look));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
+            changed(ImGui::Checkbox("Pause Frame Warp in vehicles", &s.cp_pause_driving));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
                 ImGui::TextColored(cs.frame_cam_hooked ? kGood : kWarn,

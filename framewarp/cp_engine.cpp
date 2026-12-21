@@ -632,7 +632,7 @@ bool live_sensitivity(float& yaw_deg, float& pitch_deg) {
 }
 
 bool is_driving() {
-    return is_cyberpunk() && g_settings.cp_hud &&
+    return is_cyberpunk() && g_settings.cp_hud && g_settings.cp_pause_driving &&
            g_native_ready.load(std::memory_order_relaxed) &&
            g_active_mode.load(std::memory_order_relaxed) == CamDrive;
 }
