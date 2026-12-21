@@ -147,6 +147,11 @@ edit("main.cpp",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
                         static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
                 }
+                ImGui::TextDisabled("World markers: %s | Regions %u | Token offset %+d",
+                    cs.marker_state == 2 ? (s.cp_world_markers ? "OK" : "off") :
+                    cs.marker_state == 3 ? "paused (toggle to re-arm)" :
+                    cs.marker_state < 0 ? "unavailable" : "idle",
+                    cs.marker_last_count, cs.marker_last_offset);
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }

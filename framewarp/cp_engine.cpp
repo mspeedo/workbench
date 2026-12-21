@@ -551,13 +551,31 @@ bool is_cyberpunk() {
 
 #include "cp_marker.inc"
 
+std::atomic<uint32_t> g_marker_last_count{0};
+std::atomic<int> g_marker_last_offset{-1};
+std::atomic<uint64_t> g_marker_last_match_ms{0};
+
 bool markers_active() { return marker::active(); }
-bool marker_regions(uint32_t token, MarkerList& out) {
+bool marker_regions(uint32_t present_token, MarkerList& out) {
+    const uint64_t now = GetTickCount64();
+    static constexpr int kOffsets[] = {-1, 0, -2, 1};
     std::lock_guard<std::mutex> l(marker::regionLock);
-    const auto& a=marker::regionRing[token%8];
-    if(a.token!=token || !a.count) return false;
-    out=a;
-    return true;
+    for (int off : kOffsets) {
+        const uint32_t cand = present_token + uint32_t(off);
+        const auto& a = marker::regionRing[cand % 8];
+        if (a.token == cand && a.count && now - a.stamp < 120) {
+            out = a;
+            g_marker_last_count.store(a.count, std::memory_order_relaxed);
+            const int prev_off = g_marker_last_offset.exchange(off, std::memory_order_relaxed);
+            g_marker_last_match_ms.store(now, std::memory_order_relaxed);
+            if (prev_off != off)
+                logf(Log::info, "CP world marker token offset -> %+d (%u regions)", off, a.count);
+            return true;
+        }
+    }
+    if (now - g_marker_last_match_ms.load(std::memory_order_relaxed) > 250)
+        g_marker_last_count.store(0, std::memory_order_relaxed);
+    return false;
 }
 void poll() {
     if (!is_cyberpunk()) return;
@@ -623,6 +641,9 @@ Status status() {
     st.reach_ms = float(g_reach_us.load(std::memory_order_relaxed) * 1e-3);
     st.ahead_turned = g_ahead_turned.load(std::memory_order_relaxed);
     st.gun_held = g_gun_held.load(std::memory_order_relaxed);
+    st.marker_state = marker::state.load(std::memory_order_acquire);
+    st.marker_last_count = g_marker_last_count.load(std::memory_order_relaxed);
+    st.marker_last_offset = g_marker_last_offset.load(std::memory_order_relaxed);
     if (st.look_hooked) {
         std::lock_guard<std::mutex> lock(g_look_lock);
         st.live_zoom = float(g_look.zoom);

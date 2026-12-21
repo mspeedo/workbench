@@ -6,7 +6,7 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
     cp_engine::MarkerList list;
     // ink paint records the latest Streamline index while preparing UI.
     // Offset geometry and its projection together, never the displayed scene.
-    if(!cp_engine::marker_regions(p.present_index-1u,list)) return false;
+    if(!cp_engine::marker_regions(p.present_index,list)) return false;
     const float w=float(p.w),h=float(p.h);
     const bool valid=list.width>0 && list.height>0 && std::abs(list.width*h/(list.height*w)-1.f)<.03f;
     const float sx=valid?w/list.width:1.f,sy=valid?h/list.height:1.f;

@@ -177,10 +177,12 @@ void region(float x,float y,float right,float bottom,bool text,const MarkerCamer
     if(!camera::cp_frame(token)) return;
     std::lock_guard<std::mutex> l(regionLock);
     auto& a=regionRing[token%8];
+    const uint64_t now=GetTickCount64();
     if(a.token!=token || !a.count) {
         a.token=token; a.count=0; a.ui={}; a.width=canvasW; a.height=canvasH;
     }
-    if(ui.stamp>a.ui.stamp && GetTickCount64()-ui.stamp<100) a.ui=ui;
+    a.stamp=now;
+    if(ui.stamp>a.ui.stamp && now-ui.stamp<100) a.ui=ui;
     if(a.count<256) a.regions[a.count++]={x,y,right,bottom,text};
 }
 void MappinUpdate(void* c,void* context) {

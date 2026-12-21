@@ -46,6 +46,9 @@ struct Status {
     bool live_sens_ok = false;
     uint64_t ahead_turned = 0;
     uint64_t gun_held = 0;
+    int marker_state = 0;
+    uint32_t marker_last_count = 0;
+    int marker_last_offset = 0;
 };
 
 Status status();
@@ -62,9 +65,10 @@ struct MarkerCamera {
 struct MarkerList {
     MarkerCamera ui;
     uint32_t token=0, count=0;
+    uint64_t stamp=0;
     float width=0, height=0;
     MarkerRegion regions[256]{};
 };
 bool markers_active();
-bool marker_regions(uint32_t token, MarkerList& out);
+bool marker_regions(uint32_t present_token, MarkerList& out);
 }
