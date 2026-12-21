@@ -474,41 +474,6 @@ edit("shaders.h", """    if (gi == 0) g_count = 0;
         if (a > 0) InterlockedAdd(g_count, 1);
     }""")
 
-# Dilate kNearMask by 2 pixels via shared memory to cover upscaled DLSS depth & AA edge bleed on weapons/hands.
-edit("shaders.h",
-"""[RootSignature(RS)]
-[numthreads(16, 16, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
-    if (id.x >= size.x || id.y >= size.y) return;
-    const float d = depth.Load(int3(id.xy, 0));
-    const float k = 1.0 - d * (far_o - near_o) / far_o;
-    const float w = k > 1e-6 ? near_o / k : far_o;
-    mask[id.xy] = w < limit ? 1.0 : 0.0;
-}""",
-"""groupshared uint near_tile[20][20];
-[RootSignature(RS)]
-[numthreads(16, 16, 1)]
-void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_GroupIndex)
-{
-    const int2 hi = int2(size) - 1;
-    for (uint i = gi; i < 400; i += 256) {
-        const int2 k = int2(i % 20, i / 20);
-        const int2 p = clamp(int2(group.xy * 16) + k - 2, int2(0, 0), hi);
-        const float d = depth.Load(int3(p, 0));
-        const float q = 1.0 - d * (far_o - near_o) / far_o;
-        const float w = q > 1e-6 ? near_o / q : far_o;
-        near_tile[k.y][k.x] = w < limit ? 1u : 0u;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= size)) return;
-    uint keep = 0;
-    [unroll] for (uint y = 0; y <= 4; ++y)
-        [unroll] for (uint x = 0; x <= 4; ++x)
-            keep |= near_tile[tid.y + y][tid.x + x];
-    mask[id.xy] = keep ? 1.0 : 0.0;
-}""")
-
 # Fractional HUD compositing + generated-frame translucent background recovery in ps_compose.
 edit("shaders.h",
 """    const float4 m = warped.Load(p);
