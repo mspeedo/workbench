@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_engine_math.h", "cp_engine.h", "cp_engine.cpp"]:
+for name in ["cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -23,6 +23,9 @@ edit("../CMakeLists.txt",
 # 2. Settings & INI persistence (nested under Game-specific -> Cyberpunk 2077).
 cp_after("settings.h", "    bool cp_hud = false;",
 """    bool cp_reticle = true;
+    bool cp_world_markers = true;
+    bool cp_clean_hud = true;
+    int cp_contours = 85;
     int cp_reticle_nits = 200;
     int cp_glass_nits = 200;
     float cp_draw_ahead = 1.00f;
@@ -30,6 +33,9 @@ cp_after("settings.h", "    bool cp_hud = false;",
     bool cp_native_look = true;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkReticleFix", s.cp_reticle);
+    f("CyberpunkWorldMarkerFix", s.cp_world_markers);
+    f("CyberpunkCleanHUD", s.cp_clean_hud);
+    f("CyberpunkHUDContours", s.cp_contours);
     f("CyberpunkReticleNits", s.cp_reticle_nits);
     f("CyberpunkGlassNits", s.cp_glass_nits);
     f("CyberpunkDrawAhead", s.cp_draw_ahead);
@@ -37,6 +43,7 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkNativeLook", s.cp_native_look);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
+    s.cp_contours = std::clamp(s.cp_contours, 0, 100);
     s.cp_reticle_nits = std::clamp(s.cp_reticle_nits, 0, 2000);
     s.cp_glass_nits = std::clamp(s.cp_glass_nits, 0, 2000);""")
 
@@ -69,6 +76,8 @@ edit("main.cpp",
                 s.clean_warp = 1;
                 s.cp_hud = true;
                 s.cp_reticle = true;
+                s.cp_world_markers = s.cp_clean_hud = true;
+                s.cp_contours = 85;
                 s.cp_reticle_nits = s.cp_glass_nits = 200;
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
@@ -104,7 +113,7 @@ edit("main.cpp",
                 cp_preset_qpc = qpc_now();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Configures every add-on option to the recommended Cyberpunk 2077 HDR10 + MFG settings (Draw Ahead 100%), turns OFF overridden generic HUD/weapon toggles, and saves Reflex2Warp.ini immediately.");
+                ImGui::SetTooltip("%s", "Configures every add-on option to the recommended Cyberpunk 2077 HDR10 + MFG settings (Draw Ahead 100%), turns OFF overridden generic HUD/weapon toggles, and saves Reflex2Warp.ini immediately.");
             if (cp_preset_qpc && ms_since(cp_preset_qpc) < 8000.0) {
                 ImGui::TextColored(kGood, "Recommended Cyberpunk 2077 settings applied and saved.");
             }
@@ -115,7 +124,7 @@ edit("main.cpp",
                     changed(true);
                 }
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rotates Cyberpunk's world camera ahead before rendering so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges. 100% recommended (values above 100% can further compensate pipeline delay).");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Rotates Cyberpunk's world camera ahead before rendering so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges. 100% recommended (values above 100% can further compensate pipeline delay).");
             ImGui::BeginDisabled(s.cp_draw_ahead < 0.005f);
             changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering planes (plane 2 & plane 3) to the un-predicted game rotation so the gun, arms, and weapon attachments stay rock-steady while the world renders ahead.");

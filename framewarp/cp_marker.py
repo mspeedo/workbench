@@ -1,0 +1,240 @@
+# Reserve t8 on each graphics table. Keep the four-entry compute tables intact.
+for old,new in [('kFillUav = 24','kFillUav = 25'),('kConvSrv = 28','kConvSrv = 29'),
+                ('kConvUav = 32','kConvUav = 33'),('kComposeSrv = 36','kComposeSrv = 37'),
+                ('kCpSrv=44, kCpUav=48','kCpSrv=46, kCpUav=50'),
+                ('kSightSrv=52, kSightUav=56, kSlotDescriptors=60','kSightSrv=54, kSightUav=58, kSlotDescriptors=62'),
+                ('kPSlotDescriptors = 8','kPSlotDescriptors = 9'),
+                ('kRtvs = kSlots + kPSlots + 2 * kSlots','kRtvs = kSlots + kPSlots + 3 * kSlots')]:
+    warp(old,new)
+# Production has separate plain and sight variants with a shared root signature.
+def both(old,new):
+    path=Path("src/shaders.h")
+    code=path.read_text(encoding="utf-8")
+    assert code.count(old)==2,old
+    path.write_text(code.replace(old,new),encoding="utf-8")
+
+both("RootConstants(num32BitConstants=8, b0), CBV", "RootConstants(num32BitConstants=20, b0), CBV")
+both("uint mask_slot; uint mask_flags; };",
+     "uint mask_slot; uint mask_flags; float4 endpointX, endpointY, markerBounds; };")
+both("SRV(t0, numDescriptors=8)", "SRV(t0, numDescriptors=9)")
+both("float filter_rotation; };", """float filter_rotation; row_major float4x4 marker_to_ink; float4 cleanX,cleanY,cleanW; };
+Texture2D<float4> marker_hud : register(t8);""")
+both("SamplerState linear_clamp : register(s0);", """SamplerState linear_clamp : register(s0);
+bool inMarkerBounds(float2 uv) {
+    return all(uv>=markerBounds.xy) && all(uv<markerBounds.zw);
+}
+bool markerAt(float2 uv) {
+    [branch] if(!inMarkerBounds(uv)) return false;
+    float4 stamp=marker_hud.SampleLevel(linear_clamp,uv,0);
+    return any(stamp>0.0001);
+}""")
+both("        o.ui = float4(hud_layer.rgb, alpha);","""        o.ui = float4(hud_layer.rgb, alpha);
+        // For static HUD, output = original + transmission * (warped - clean).
+        // Change only the transmission term. Rebase premultiplied RGB on
+        // the same real scene so that a zero turn leaves the image intact.
+        // Leave the original marker texture and additive-only glow alone.
+        uint reduction=(mask_flags>>16)&127u;
+        [branch] if(valid && reduction!=0 && alpha>0.0) {
+            float amount=reduction>=100u ? 1.0 : float(reduction)*.01*smoothstep(.025,.30,alpha);
+            float extra=(1.0-alpha)*amount;
+            o.ui.rgb+=extra*clean;
+            o.ui.a+=extra;
+        }
+        // Keep all HUD pixels in the background reconstruction above.
+        // Remove only the marker layer from the UI submitted to Latewarp.
+        [branch] if ((mask_flags & (256u|32768u)) && valid) {
+            bool underHUD=(mask_flags & 32768u)!=0 && alpha>0.0;
+            bool isMarker=false;
+            [branch] if((mask_flags & 256u)!=0 && inMarkerBounds(i.pos.xy/size))
+                isMarker=any(marker_hud.Load(p)!=0);
+            if(isMarker) o.ui=0;
+            [branch] if((mask_flags & 8u)==0 && (underHUD || isMarker || (mask_flags & 4096u)!=0)) {
+                float2 screen=i.pos.xy/size;
+                float4 ray=float4(screen*float2(2,-2)+float2(-1,1),.99999,1);
+                float w=dot(ray,cleanW);
+                float2 uv=float2(dot(ray,cleanX),dot(ray,cleanY))/max(w,1e-6)*float2(.5,-.5)+.5;
+                bool repair=underHUD || isMarker;
+                // MFG may carry the old glyph with scene motion or blend
+                // the two UI endpoints. Only sample actual glyph coverage.
+                [branch] if(mask_flags & 4096u) {
+                    repair=repair || markerAt(uv);
+                    [branch] if(mask_flags & 8192u) {
+                        // Compose only: endpointX/Y hold the homography,
+                        // strength holds the generated frame fraction.
+                        float3 q=float3(ray.xy,1);
+                        float z=1+dot(ray.xy,float2(endpointX.w,endpointY.w));
+                        float2 xy=float2(dot(q,endpointX.xyz),dot(q,endpointY.xyz));
+                        float2 last=xy/max(z,1e-6)*float2(.5,-.5)+.5;
+                        repair=repair || markerAt(last) || markerAt(lerp(screen,last,strength));
+                    }
+                }
+                [branch] if(repair && w>0 && all(uv>=0) && all(uv<1))
+                    o.color.rgb=ui.SampleLevel(linear_clamp,uv,0).rgb;
+            }
+        }""")
+both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch] if (mask_flags & 8u) {
+        [branch] if(mask_count[mask_slot]<=max_hud_pixels) {
+        float2 mkClip=i.pos.xy/size*float2(2,-2)+float2(-1,1);
+        float4 src=mul(mul(float4(mkClip,.99999,1),to_drawn),marker_to_ink);
+        float2 uv=src.xy/max(src.w,1e-6)*float2(.5,-.5)+.5;
+        float4 item=0;
+        [branch] if(src.w>0 && inMarkerBounds(uv)) {
+            item=marker_hud.SampleLevel(linear_clamp,uv,0);
+        }
+        // Keep static HUD in front and preserve additive pixels with zero alpha.
+        if(any(item!=0)) {
+            float4 fixedHUD=ui.Load(p);
+            c.rgb+=item.rgb*(1-saturate(fixedHUD.a))-saturate(item.a)*(c.rgb-fixedHUD.rgb);
+        }
+        }
+    }
+    const float peak = max(1.0, max(c.r, max(c.g, c.b)));""")
+cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;","""    ComPtr<ID3D12Resource> markerHUD;
+    float markerBounds[4]{};
+    bool markerValid=false;
+    uint32_t markerToken=0;
+    camera::Pose markerPose{};
+    cp_engine::MarkerCamera markerUI{};
+    float markerYaw=0,markerPitch=0;""")
+cp_after("warp.cpp","        f.cp_active=cp_enabled;", "        f.markerValid=false;")
+cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0;")
+Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
+warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
+cp_after("warp.cpp","    const bool cp_frac = f.cp_active && f.cp_hud != nullptr;","""    float markerEnd[8]{};
+    if(p.cp_src) f.markerValid=false;
+    if(cp_frac && markerCam && p.by_index && !g_overlay_mode && !g_settings.debug_view &&
+       g_settings.cp_world_markers && cp_engine::markers_active()) {
+        if(p.cp_src && p.cam_match==2 && p.cam.index==p.present_index) captureMarkerHUD(p,f);
+        if(f.markerValid && f.markerToken==f.color_index && f.mask_index==f.color_index &&
+           (p.cp_src || (p.generated && p.present_index==f.markerToken+1)) &&
+           markerCamera(p.slot->matrix_ptr,*markerCam,f,p)) {
+            p.markerFlags=256u;
+            if(p.generated) {
+                p.markerFlags|=4096u;
+                if(markerEndpoint(markerEnd,f,p)) p.markerFlags|=8192u;
+            }
+            g_dev.dev->CreateShaderResourceView(f.mask_count.Get(), &count, cpu_at(p.base+kBlitSrv+3));
+        }
+    }
+    // Compose-only bits 16..22, never passed to the final marker draw.
+    unsigned hudFlags=cp_frac && markerCam && cp_engine::is_cyberpunk()
+        ? (unsigned(g_settings.cp_contours)<<16) : 0u;
+    if(cp_frac && p.generated && markerCam && p.by_index && f.color_index+1==p.present_index &&
+       f.mask_index==f.color_index && g_settings.cp_clean_hud && cp_engine::is_cyberpunk() &&
+       (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
+        hudFlags|=32768u;
+    write_srv(table+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);""")
+# When splitting markers, composite static HUD once in the final blit.
+warp("    in.ui = p.hud_used ? f.ui.Get() : nullptr;",
+     "    in.ui = p.hud_used && !p.markerFlags ? f.ui.Get() : nullptr;")
+# ps_main bit 3 selects the marker composite. Bits 8..31 encode reticle nits.
+both("        float4 hud = ui.Load(p);",
+     "        float4 hud = (mask_flags & 8u) ? float4(0,0,0,0) : ui.Load(p);")
+sight_call="    [branch] if ((mask_flags & 48u)!=0u) sight_over(c.rgb,p,i.pos.xy/size);"
+edit("shaders.h",sight_call,"")
+marker_start="    [branch] if (mask_flags & 8u) {"
+both(marker_start, """    // Fixed screen coordinates, premultiplied PQ including zero-alpha glow.
+    [branch] if(mask_flags & 8u) {
+        float4 stationary=ui.Load(p);
+        c.rgb=stationary.rgb+c.rgb*(1-saturate(stationary.a));
+    }
+"""+marker_start)
+# Only the sight variant contains sight_over. Draw the marker last in both variants.
+path=Path("src/shaders.h")
+plain,sight=path.read_text(encoding="utf-8").split("constexpr const char* kSightBlit =")
+assert sight.count(marker_start)==1
+path.write_text(plain+"constexpr const char* kSightBlit ="+sight.replace(marker_start,sight_call+"\n"+marker_start),encoding="utf-8")
+warp("in.backbuffer = (composed && f.cp_active && f.cp_hud)",
+     "in.backbuffer = (composed && f.cp_active && f.cp_hud && !p.markerFlags)")
+warp("cp_frac ? (4u | (p.cp_src ? 8u : 0u))", "cp_frac ? (4u | hudFlags | p.markerFlags | (p.cp_src ? 8u : 0u))")
+cp_after("warp.cpp","cp_frac ? (4u | hudFlags | p.markerFlags | (p.cp_src ? 8u : 0u)) : 0u);",
+         """    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,f.markerBounds,16);
+    if(p.markerFlags & 8192u) {
+        L->SetGraphicsRoot32BitConstants(0,8,markerEnd,8);
+        L->SetGraphicsRoot32BitConstants(0,1,&p.fg_t,4);
+    }""")
+cp_after("warp.cpp","    const bool sightOnly=!warped && sightFlags;", """
+    if(!warped || !composed) p.markerFlags=0;
+    write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);
+""")
+warp("                        true,0,false,false,sightFlags);",
+     "                        p.markerFlags?!f.native_ui:true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(p.markerFlags?8u:0u));")
+cp_after("warp.cpp","sightFlags|(p.markerFlags?8u:0u));",
+         "        if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,f.markerBounds,16);")
+# Stay below MSVC's limit per raw string literal.
+both("Composed ps_compose(V i)",')hlsl"\nR"hlsl(Composed ps_compose(V i)')
+
+# ps_main now reads the coverage count at t3. Static descriptor validation
+# checks its type even when the marker branch is off (including presenter).
+warp("        if ((i<kDepthBase && (i%kSlotDescriptors==kBlitSrv+7",
+"""        if ((i<kDepthBase && (i%kSlotDescriptors==kBlitSrv+3 || i%kSlotDescriptors==kComposeSrv+3)) ||
+            (i>=kPresBase && (i-kPresBase)%kPSlotDescriptors==3)) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC empty{};
+            empty.Format=DXGI_FORMAT_R32_UINT;
+            empty.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+            empty.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            empty.Buffer.NumElements=2;
+            dev->CreateShaderResourceView(nullptr,&empty,cpu_at(i));
+        } else if ((i<kDepthBase && (i%kSlotDescriptors==kBlitSrv+7""")
+
+# Use the very same horizontal basis and measured handedness as camera::motion_at.
+cp_after("camera.h","Pose pose_of(const FrameCam& c);",
+         "bool marker_delta(const Pose& a,const Pose& b,float& yaw,float& pitch);")
+edit("camera.cpp","Pose pose_of(const FrameCam& c) {","""bool marker_delta(const Pose& a,const Pose& b,float& yaw,float& pitch) {
+    if(!a.ok || !b.ok || a.ngx || b.ngx || a.axis!=b.axis || a.up_side!=b.up_side ||
+       b.t<a.t || b.t-a.t>qpc_freq()/10 || dot3(a.fwd,b.fwd)<.92f || dot3(a.right,b.right)<.92f)
+        return false;
+    Sample sample{};
+    std::memcpy(sample.fwd,b.fwd,sizeof(sample.fwd));
+    sample.pitch=b.pitch;
+    const float sign=g_sens_yaw_n.load()>=5 && g_sens_yaw.load()<0.f ? -1.f : 1.f;
+    const Rel r=relative(a,sample,sign,false,0);
+    yaw=r.yaw;
+    pitch=r.pitch;
+    return std::isfinite(yaw) && std::isfinite(pitch);
+}
+
+Pose pose_of(const FrameCam& c) {""")
+warp("ID3D12Resource* ui_target, D3D12_RESOURCE_STATES color_rest) {",
+     "ID3D12Resource* ui_target, D3D12_RESOURCE_STATES color_rest, const CamParams* markerCam=nullptr) {")
+warp("record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr)", "record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr, &cam)")
+
+# The previous split contains only stationary HUD at screen coordinates.
+# Read it before compose overwrites f.ui. Never use an unsplit UI as history.
+cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;")
+cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=p.markerFlags!=0 && ui_target==f.ui.Get();")
+cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool reuseStatic=g_fg.on && f.splitHistory && f.markerValid && f.ui &&
+        f.color_ok && f.last_ui_ok && f.markerToken==f.color_index &&
+        f.mask_index==f.color_index && f.color_index+1==p.present_index &&
+        g_settings.cp_world_markers && cp_engine::markers_active();
+    f.splitHistory=false;
+    write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
+    L->SetComputeRoot32BitConstant(0,reuseStatic?1u:0u,4);""")
+edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
+cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
+         "Texture2D<float4> previousHUD : register(t2);")
+edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // Sign tags ownership only in the private FP16 HUD. Coverage above
+    // stays unsigned. Never display historical colour or delay a new icon.
+    [branch] if(reuseStatic && alpha>.005) {
+        float4 oldHUD=previousHUD.Load(int3(id.xy,0));
+        float3 delta=abs(fin-oldHUD.rgb-(1-saturate(oldHUD.a))*rgb);
+        if(oldHUD.a>.025 && all(delta<.035)) alpha=-alpha;
+    }
+    hud_out[id.xy]=float4(hud_rgb,alpha);""")
+both("saturate(hud_layer.a)", "saturate(abs(hud_layer.a))")
+both("any(marker_hud.Load(p)!=0)", "hud_layer.a>=0 && any(marker_hud.Load(p)!=0)")
+both("any(stamp>0.0001)", "stamp.a>=0 && any(stamp>0.0001)")
+# Exclude static taps before interpolation to avoid dragging a coloured edge.
+both("bool markerAt(float2 uv) {","""float4 markerTap(int2 xy) {
+    float4 v=marker_hud.Load(int3(xy,0));
+    return v.a<0 ? 0 : v;
+}
+float4 markerSample(float2 uv) {
+    float2 xy=uv*size-.5;
+    int2 base=int2(floor(xy));
+    float2 t=frac(xy);
+    return lerp(lerp(markerTap(base),markerTap(base+int2(1,0)),t.x),
+                lerp(markerTap(base+int2(0,1)),markerTap(base+int2(1,1)),t.x),t.y);
+}
+bool markerAt(float2 uv) {""")
+both("item=marker_hud.SampleLevel(linear_clamp,uv,0);","item=markerSample(uv);")

@@ -549,8 +549,30 @@ bool is_cyberpunk() {
     return yes;
 }
 
+#include "cp_marker.inc"
+
+bool markers_active() { return marker::active(); }
+bool marker_regions(uint32_t token, MarkerList& out) {
+    std::lock_guard<std::mutex> l(marker::regionLock);
+    const auto& a=marker::regionRing[token%8];
+    if(a.token!=token || !a.count) return false;
+    out=a;
+    return true;
+}
 void poll() {
-    if (!is_cyberpunk() || !g_settings.cp_hud) return;
+    if (!is_cyberpunk()) return;
+    const bool requested=g_settings.cp_hud && g_settings.cp_world_markers &&
+                         g_settings.enabled && !g_settings.present_mode && g_settings.fg_support;
+    marker::enabled=requested;
+    if (!g_settings.cp_hud) return;
+    if (requested && marker::state==0) {
+        std::lock_guard<std::mutex> pending(g_poll_lock);
+        if(marker::state==0) {
+            const bool ok=marker::install();
+            marker::state=ok?2:-1;
+            if(!ok) logf(Log::warning,"CP world marker fix unavailable for this build or hook configuration");
+        }
+    }
     if (g_hooks_tried.load(std::memory_order_acquire)) return;
     std::lock_guard<std::mutex> lock(g_poll_lock);
     if (g_hooks_tried.load(std::memory_order_relaxed)) return;
@@ -558,7 +580,7 @@ void poll() {
     install_engine_hooks();
 }
 
-void shutdown() { restore_vtable_slots(); }
+void shutdown() { marker::enabled=false; restore_vtable_slots(); }
 
 bool match_streamline_camera(const float fwd[3], const float right[3], const float pos[3], bool pos_ok,
                              float& lead_yaw_right, float& lead_pitch_up, int64_t& handed_qpc, int& mode) {

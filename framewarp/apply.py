@@ -1051,6 +1051,11 @@ cp_after("main.cpp", "            hud::register_events();", "            cp_sigh
 cp_after("main.cpp", "            hud::unregister_events();", "            cp_sight::events(false);")
 cp_after("main.cpp", "    hud::on_present(g_warp.present_count());", "    cp_sight::tick();")
 cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
+                changed(ImGui::Checkbox("World marker fix", &s.cp_world_markers));
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Stabilize world icons and distance labels on Cyberpunk 2.51 with HDR10 and frame generation.");
+                changed(ImGui::Checkbox("Reproject clean scene under HUD", &s.cp_clean_hud));
+                changed(ImGui::SliderInt("Static HUD contour reduction", &s.cp_contours, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp));
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Higher values suppress contours. At 100% the scene behind translucent HUD elements updates at the real frame rate.");
                 changed(ImGui::Checkbox("Reticle fix", &s.cp_reticle));
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass using fixed HDR10 brightness. Shared scenery may also be affected.");
                 if(s.cp_reticle){
@@ -1111,3 +1116,5 @@ edit("main.cpp","    hud::on_present(g_warp.present_count());", """    static bo
 warp("turn exactly 360 degrees in the game, then press the key again",
      "Turn exactly 360 degrees in the game, then click Finish calibration in the overlay.")
 edit("warp.h","// F9 calibration:", "// Overlay calibration:")
+
+exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))

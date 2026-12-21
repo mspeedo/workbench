@@ -51,3 +51,20 @@ struct Status {
 Status status();
 
 }  // namespace r2w::cp_engine
+
+namespace r2w::cp_engine {
+struct MarkerRegion { float x0,y0,x1,y1; bool text; };
+struct MarkerCamera {
+    float axis[3][3]{};
+    float x=0,y=0,ox=0,oy=0;
+    uint64_t stamp=0;
+};
+struct MarkerList {
+    MarkerCamera ui;
+    uint32_t token=0, count=0;
+    float width=0, height=0;
+    MarkerRegion regions[256]{};
+};
+bool markers_active();
+bool marker_regions(uint32_t token, MarkerList& out);
+}
