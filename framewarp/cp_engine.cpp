@@ -563,7 +563,8 @@ void poll() {
     if (!is_cyberpunk()) return;
     const bool requested=g_settings.cp_hud && g_settings.cp_world_markers &&
                          g_settings.enabled && !g_settings.present_mode && g_settings.fg_support;
-    marker::enabled=requested;
+    const bool prev=marker::enabled.exchange(requested,std::memory_order_acq_rel);
+    if (requested && !prev && marker::state.load(std::memory_order_acquire)>=2) marker::reset();
     if (!g_settings.cp_hud) return;
     if (requested && marker::state==0) {
         std::lock_guard<std::mutex> pending(g_poll_lock);

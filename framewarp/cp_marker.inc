@@ -27,13 +27,18 @@ SOFTWARE.
 */
 namespace marker {
 using U = uint64_t;
-std::atomic<int> state{0}; // 0 idle, 2 installed, -1 unavailable
+std::atomic<int> state{0}; // 0 idle, 2 installed & active, 3 tripped (can re-arm via toggle), -1 install failed
 std::atomic<bool> enabled{false};
+std::atomic<unsigned> consecutiveFaults{0};
 bool active() {
     return enabled.load(std::memory_order_relaxed) && state.load(std::memory_order_acquire)==2;
 }
-void fail() {
-    state=-1;
+void onFault(const char* where) {
+    const unsigned n=consecutiveFaults.fetch_add(1,std::memory_order_relaxed)+1;
+    if(n==1 || n==64)
+        logf(Log::warning,"CP world marker SEH fault in %s (consecutive=%u%s)",
+             where,n,n>=64?", pausing until toggled":"");
+    if(n>=64) state.store(3,std::memory_order_release);
 }
 template<class T> T read(const void* p,size_t offset) {
     T value;
@@ -66,16 +71,21 @@ bool classify(void* c, Identity& id, bool& eligible) {
         for(int i=0;type && i<64;++i,type=read<void*>(type,0x10)) {
             const U name=read<U>(type,0x18);
             if(name==cname("gameuiBaseMinimapMappinController") ||
-               name==cname("gameuiBaseWorldMapMappinController")) return false;
+               name==cname("gameuiBaseWorldMapMappinController")) {
+                consecutiveFaults.store(0,std::memory_order_relaxed);
+                return false;
+            }
             if(name!=cname("gameuiMappinBaseController")) continue;
             bool presentation=read<uint8_t>(c,0x190)!=0;
             id=read<Identity>(c,presentation?0x170:0x40);
             if(!id.widget || !id.refs) return false;
             using Clamped=bool(*)(void*);
             eligible=!read<Clamped>(read<void*>(c,0),0x158)(c);
+            consecutiveFaults.store(0,std::memory_order_relaxed);
             return true;
         }
-    } __except(EXCEPTION_EXECUTE_HANDLER) { fail(); }
+        consecutiveFaults.store(0,std::memory_order_relaxed);
+    } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("classify"); }
     return false;
 }
 // CP 2.51 UI view layout from cyberpunk-vr-port world_markers.rs and
@@ -134,10 +144,12 @@ bool hud(void* w, Identity id) {
             auto layer=proxy?read<void*>(proxy,0x38):nullptr;
             if(layer) {
                 auto type=typeOf(layer);
+                consecutiveFaults.store(0,std::memory_order_relaxed);
                 return type && read<U>(type,0x18)==cname("inkHUDLayer");
             }
         }
-    } __except(EXCEPTION_EXECUTE_HANDLER) { fail(); }
+        consecutiveFaults.store(0,std::memory_order_relaxed);
+    } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("hud"); }
     return false;
 }
 void (*originalMappinUpdate)(void*,void*);
@@ -194,9 +206,9 @@ void Paint(void* w,void* ctx) {
     if(r.id.widget!=w || r.expires<=GetTickCount64()) return originalPaint(w,ctx);
     if(!hud(w,r.id)) return originalPaint(w,ctx);
     paintCamera=r.ui;
+    struct OwnedGuard { bool& f; ~OwnedGuard() { f=false; } } guard{owned};
     owned=true;
     originalPaint(w,ctx);
-    owned=false;
 }
 
 // Keep ownership by allocation index, since the pool can relocate before emission.
@@ -323,5 +335,24 @@ bool install() {
     for(auto& s:sites)
         if(!hooks::hook_function(base+s.rva,s.hook,s.original,s.label) || !*s.original) return false;
     return true;
+}
+void reset() {
+    consecutiveFaults.store(0,std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(rootLock);
+        std::memset(roots,0,sizeof(roots));
+        for(auto& c:candidates) c.store(nullptr,std::memory_order_relaxed);
+    }
+    {
+        std::lock_guard<std::mutex> lock(poolLock);
+        for(auto& p:pools) { p.owner=nullptr; p.base=0; p.stamp=0; p.count=0; p.ui={}; }
+    }
+    {
+        std::lock_guard<std::mutex> lock(regionLock);
+        for(auto& a:regionRing) a=MarkerList{};
+    }
+    int expected=3;
+    if(state.compare_exchange_strong(expected,2,std::memory_order_acq_rel))
+        logf(Log::info,"CP world marker fix re-armed after toggle");
 }
 } // namespace marker
