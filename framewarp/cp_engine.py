@@ -30,7 +30,8 @@ cp_after("settings.h", "    bool cp_hud = false;",
     int cp_glass_nits = 300;
     float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
-    bool cp_native_look = true;""")
+    bool cp_native_look = true;
+    int near_exclude_dilate = 0;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkReticleFix", s.cp_reticle);
     f("CyberpunkWorldMarkerFix", s.cp_world_markers);
@@ -40,12 +41,14 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkGlassNits", s.cp_glass_nits);
     f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
-    f("CyberpunkNativeLook", s.cp_native_look);""")
+    f("CyberpunkNativeLook", s.cp_native_look);
+    f("NearExclusionDilate", s.near_exclude_dilate);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
     s.cp_contours = std::clamp(s.cp_contours, 0, 100);
     s.cp_reticle_nits = std::clamp(s.cp_reticle_nits, 0, 2000);
-    s.cp_glass_nits = std::clamp(s.cp_glass_nits, 0, 2000);""")
+    s.cp_glass_nits = std::clamp(s.cp_glass_nits, 0, 2000);
+    s.near_exclude_dilate = std::clamp(s.near_exclude_dilate, 0, 8);""")
 
 # 3. Lifecycle and Game-specific -> Cyberpunk 2077 UI in main.cpp.
 cp_after("main.cpp", '#include "camera.h"', '#include "cp_engine.h"')
@@ -204,6 +207,13 @@ edit("main.cpp",
         ImGui::BeginDisabled(!s.weapon_mask);
         changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
         ImGui::EndDisabled();''')
+
+cp_after("main.cpp",
+         '        changed(ImGui::SliderFloat("First-person near exclusion", &s.near_exclude, 0.0f, 2.0f, s.near_exclude < 0.01f ? "off" : "%.2f units", 0));',
+"""        ImGui::BeginDisabled(s.near_exclude < 0.01f);
+        changed(ImGui::SliderInt("Near exclusion border (pixels)", &s.near_exclude_dilate, 0, 8, s.near_exclude_dilate ? "%d px" : "off", ImGuiSliderFlags_AlwaysClamp));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Expands the first-person weapon/hand exclusion mask outward to absorb upscaled depth and anti-aliased silhouette edges.");
+        ImGui::EndDisabled();""")
 
 # 4. Camera fields (cp_lead_yaw, cp_lead_pitch, cp_has_lead, cp_handed_qpc) & step/lerp updates.
 cp_after("camera.h", "    uint32_t batch_size = 0;  // generated pictures plus the original, if this camera was uniquely matched",
@@ -473,6 +483,64 @@ edit("shaders.h", """    if (gi == 0) g_count = 0;
             coverage[id.xy] = a;
         if (a > 0) InterlockedAdd(g_count, 1);
     }""")
+
+# Configurable 0-8 px separable shared-memory dilation in kNearMask (zero overhead when 0).
+warp("        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {0, 0, 0}};",
+     "        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {uint32_t(std::clamp(g_settings.near_exclude_dilate, 0, 8)), 0, 0}};")
+edit("shaders.h",
+"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint3 unused; };
+Texture2D<float> depth : register(t0);
+RWTexture2D<float> mask : register(u0);
+[RootSignature(RS)]
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= size.x || id.y >= size.y) return;
+    const float d = depth.Load(int3(id.xy, 0));
+    const float k = 1.0 - d * (far_o - near_o) / far_o;
+    const float w = k > 1e-6 ? near_o / k : far_o;
+    mask[id.xy] = w < limit ? 1.0 : 0.0;
+}""",
+"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; uint2 unused; };
+Texture2D<float> depth : register(t0);
+RWTexture2D<float> mask : register(u0);
+groupshared uint near_tile[32][32];
+groupshared uint near_horiz[32][16];
+[RootSignature(RS)]
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_GroupIndex)
+{
+    const uint r = min(radius, 8u);
+    if (r == 0u) {
+        if (any(id.xy >= size)) return;
+        const float d = depth.Load(int3(id.xy, 0));
+        const float k = 1.0 - d * (far_o - near_o) / far_o;
+        const float w = k > 1e-6 ? near_o / k : far_o;
+        mask[id.xy] = w < limit ? 1.0 : 0.0;
+        return;
+    }
+    const uint span = 16u + 2u * r;
+    const int2 hi = int2(size) - 1;
+    for (uint i = gi; i < span * span; i += 256u) {
+        const int2 k = int2(i % span, i / span);
+        const int2 p = clamp(int2(group.xy * 16) + k - int(r), int2(0, 0), hi);
+        const float d = depth.Load(int3(p, 0));
+        const float q = 1.0 - d * (far_o - near_o) / far_o;
+        const float w = q > 1e-6 ? near_o / q : far_o;
+        near_tile[k.y][k.x] = w < limit ? 1u : 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint row = tid.y; row < span; row += 16u) {
+        uint h = 0u;
+        for (uint dx = 0u; dx <= 2u * r; ++dx) h |= near_tile[row][tid.x + dx];
+        near_horiz[row][tid.x] = h;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(id.xy >= size)) return;
+    uint keep = 0u;
+    for (uint dy = 0u; dy <= 2u * r; ++dy) keep |= near_horiz[tid.y + dy][tid.x];
+    mask[id.xy] = keep ? 1.0 : 0.0;
+}""")
 
 # Fractional HUD compositing + generated-frame translucent background recovery in ps_compose.
 edit("shaders.h",
