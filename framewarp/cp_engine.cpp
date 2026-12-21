@@ -2,6 +2,7 @@
 // Engine byte patterns, REDengine camera offsets, and native 2.51 camera tracker
 // adapted from chasmlol/reflex2-framewarp-reshade (MIT License).
 #include "cp_engine.h"
+#include "cp_tracking.h"
 #include "cp_engine_math.h"
 #include "camera.h"
 #include "common.h"
@@ -558,21 +559,21 @@ std::atomic<uint64_t> g_marker_last_match_ms{0};
 
 bool markers_active() { return marker::active(); }
 bool marker_regions(uint32_t present_token, MarkerList& out) {
-    const uint64_t now = GetTickCount64();
-    static constexpr int kOffsets[] = {-1, 0, -2, 1};
     std::lock_guard<std::mutex> l(marker::regionLock);
-    for (int off : kOffsets) {
-        const uint32_t cand = present_token + uint32_t(off);
-        const auto& a = marker::regionRing[cand % 8];
-        if (a.token == cand && a.count && now - a.stamp < 120) {
-            out = a;
-            g_marker_last_count.store(a.count, std::memory_order_relaxed);
-            const int prev_off = g_marker_last_offset.exchange(off, std::memory_order_relaxed);
-            g_marker_last_match_ms.store(now, std::memory_order_relaxed);
-            if (prev_off != off)
-                logf(Log::info, "CP world marker token offset -> %+d (%u regions)", off, a.count);
-            return true;
-        }
+    const uint64_t now=GetTickCount64();
+    unsigned available=0;
+    for(int i=0;i<4;++i) {
+        const auto token=present_token+uint32_t(cp_tracking::Offset::offsets[i]);
+        const auto& a=marker::regionRing[token%8];
+        if(a.token==token && a.count && now-a.stamp<100) available|=1u<<i;
+    }
+    const int choice=marker::offset.select(present_token,available);
+    if(choice>=0) {
+        out=marker::regionRing[marker::offset.lastToken%8];
+        g_marker_last_count.store(out.count,std::memory_order_relaxed);
+        g_marker_last_offset.store(cp_tracking::Offset::offsets[choice],std::memory_order_relaxed);
+        g_marker_last_match_ms.store(now,std::memory_order_relaxed);
+        return true;
     }
     if (now - g_marker_last_match_ms.load(std::memory_order_relaxed) > 250)
         g_marker_last_count.store(0, std::memory_order_relaxed);

@@ -29,16 +29,20 @@ namespace marker {
 using U = uint64_t;
 std::atomic<int> state{0}; // 0 idle, 2 installed & active, 3 tripped (can re-arm via toggle), -1 install failed
 std::atomic<bool> enabled{false};
-std::atomic<unsigned> consecutiveFaults{0};
+std::mutex faultLock;
+cp_tracking::FaultWindow faults;
 bool active() {
     return enabled.load(std::memory_order_relaxed) && state.load(std::memory_order_acquire)==2;
 }
 void onFault(const char* where) {
-    const unsigned n=consecutiveFaults.fetch_add(1,std::memory_order_relaxed)+1;
-    if(n==1 || n==64)
-        logf(Log::warning,"CP world marker SEH fault in %s (consecutive=%u%s)",
-             where,n,n>=64?", pausing until toggled":"");
-    if(n>=64) state.store(3,std::memory_order_release);
+    std::lock_guard<std::mutex> guard(faultLock);
+    if(!active()) return;
+    if(faults.record(GetTickCount64())) {
+        state.store(3,std::memory_order_release);
+        logf(Log::warning,"CP world marker faults in %s: 64 in one second, pausing until toggled",where);
+    } else if(faults.count==1) {
+        logf(Log::warning,"CP world marker SEH fault in %s",where);
+    }
 }
 template<class T> T read(const void* p,size_t offset) {
     T value;
@@ -72,7 +76,6 @@ bool classify(void* c, Identity& id, bool& eligible) {
             const U name=read<U>(type,0x18);
             if(name==cname("gameuiBaseMinimapMappinController") ||
                name==cname("gameuiBaseWorldMapMappinController")) {
-                consecutiveFaults.store(0,std::memory_order_relaxed);
                 return false;
             }
             if(name!=cname("gameuiMappinBaseController")) continue;
@@ -81,10 +84,8 @@ bool classify(void* c, Identity& id, bool& eligible) {
             if(!id.widget || !id.refs) return false;
             using Clamped=bool(*)(void*);
             eligible=!read<Clamped>(read<void*>(c,0),0x158)(c);
-            consecutiveFaults.store(0,std::memory_order_relaxed);
             return true;
         }
-        consecutiveFaults.store(0,std::memory_order_relaxed);
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("classify"); }
     return false;
 }
@@ -121,7 +122,7 @@ MarkerCamera inkCamera(void* context) {
         }
         out.x=x;out.y=y;out.ox=ox;out.oy=oy;
         out.stamp=GetTickCount64();
-    } __except(EXCEPTION_EXECUTE_HANDLER) { return MarkerCamera{}; }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("inkCamera"); return MarkerCamera{}; }
     return out;
 }
 void collect(void* c,MarkerCamera ui={}) {
@@ -144,11 +145,9 @@ bool hud(void* w, Identity id) {
             auto layer=proxy?read<void*>(proxy,0x38):nullptr;
             if(layer) {
                 auto type=typeOf(layer);
-                consecutiveFaults.store(0,std::memory_order_relaxed);
                 return type && read<U>(type,0x18)==cname("inkHUDLayer");
             }
         }
-        consecutiveFaults.store(0,std::memory_order_relaxed);
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("hud"); }
     return false;
 }
@@ -162,6 +161,7 @@ thread_local MarkerCamera paintCamera;
 // the game has already started recording another frame before Present.
 std::mutex regionLock;
 MarkerList regionRing[8];
+cp_tracking::Offset offset;
 float canvasW=0,canvasH=0;
 void canvas(void* context) {
     if(!context) return;
@@ -339,7 +339,8 @@ bool install() {
     return true;
 }
 void reset() {
-    consecutiveFaults.store(0,std::memory_order_relaxed);
+    std::lock_guard<std::mutex> guard(faultLock);
+    faults={};
     {
         std::lock_guard<std::mutex> lock(rootLock);
         std::memset(roots,0,sizeof(roots));
@@ -351,6 +352,7 @@ void reset() {
     }
     {
         std::lock_guard<std::mutex> lock(regionLock);
+        offset={};
         for(auto& a:regionRing) a=MarkerList{};
     }
     int expected=3;

@@ -4,9 +4,32 @@
 #include "src/fresh_mouse.h"
 #include "src/input_fusion.h"
 #include "src/cp_encoding.h"
+#include "src/cp_tracking.h"
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
 int main() {
+    {
+        using namespace r2w::cp_tracking;
+        Offset o;
+        assert(o.select(100,1)==0 && o.lastToken==99);
+        assert(o.select(101,4)==-1); // already used
+        assert(o.select(102,10)==-1); // ambiguous
+        assert(o.select(103,2)==-1);
+        assert(o.select(103,2)==-1); // duplicate present
+        assert(o.select(104,3)==-1);
+        assert(o.select(105,3)==1 && o.lastToken==105);
+        assert(o.select(106,3)==1);
+        assert(o.select(121,1)==0); // discontinuity
+        assert(o.select(0xffffffffu,1)==0);
+        assert(o.select(0,1)==0 && o.lastToken==0xffffffffu);
+        assert(o.select(1,1)==0 && o.lastToken==0);
+        FaultWindow window;
+        for(unsigned i=0;i<64;++i) assert(!window.record(i*20));
+        for(unsigned i=0;i<63;++i) assert(!window.record(3000+i));
+        assert(window.record(3063));
+        window={};
+        assert(!window.record(3064));
+    }
     {
         using namespace r2w::cp_sight;
         constexpr Id size=(Id(3440)<<32)|1440;

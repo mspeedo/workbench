@@ -15,7 +15,7 @@ struct Layer {
     uint32_t index=0, w=0,h=0;
     int64_t stamp=0;
     uint64_t list=0;
-    bool submitted=false;
+    bool submitted=false, additive=false;
 };
 using Ref=std::shared_ptr<Layer>;
 inline std::mutex lock;
@@ -24,7 +24,6 @@ inline std::atomic<bool> enabled{false};
 inline std::atomic<uint64_t> outputSize{0};
 inline std::atomic<int64_t> heartbeat{0};
 inline std::atomic<unsigned> pending{0};
-inline std::atomic<bool> additive[2]{};
 inline std::atomic<unsigned> captured[2]{},shown[2]{},missed{0};
 inline bool live(){
     const auto t=heartbeat.load(std::memory_order_relaxed);
@@ -54,16 +53,18 @@ inline Ref pick(unsigned plane,uint32_t index){
     return {};
 }
 // Append only to the same open recording, camera frame and plane.
-inline Ref appendLayer(unsigned plane,uint32_t index,uint64_t list,unsigned w,unsigned h){
+inline Ref appendLayer(unsigned plane,uint32_t index,uint64_t list,unsigned w,unsigned h,bool additive=false){
     std::lock_guard<std::mutex> l(lock);
     for(auto& r:pool[plane])
         if(r && !r->submitted && r->index==index && r->list==list && r->w==w && r->h==h &&
            ms_since(r->stamp)<120.){
+            // Preserve coverage if any draw in this layer attenuates the scene.
+            r->additive=r->additive && additive;
             return r;
         }
     return {};
 }
-inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,unsigned h,uint64_t list){
+inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,unsigned h,uint64_t list,bool additive=false){
     std::lock_guard<std::mutex> l(lock);
     Ref* slot=nullptr;
     for(auto& r:pool[plane]){
@@ -95,7 +96,7 @@ inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,un
         *slot=r;
     }
     auto& r=**slot;
-    r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;
+    r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;r.additive=additive;
     ++pending;
     ++captured[plane];
     return *slot;

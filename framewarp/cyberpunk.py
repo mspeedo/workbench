@@ -42,9 +42,9 @@ warp("struct Frame {","""struct Frame {
 warp("struct Prep {","""struct Prep {
     bool cp_inferred_depth=false;
     ComPtr<ID3D12Resource> cp_src;""")
-warp("TagRing g_tags_hudless,", "std::atomic<bool> g_tags_cp_seen{false};\nTagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless,")
+warp("TagRing g_tags_hudless,", "std::atomic<int64_t> g_tags_cp_seen{0};\nTagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless,")
 warp("{&g_tags_hudless, &g_tags_draw", "{&g_tags_cp, &g_tags_cp_depth, &g_tags_hudless, &g_tags_draw")
-warp("        g_tags_hudless = TagRing{};", "        g_tags_cp_seen = false;\n        g_tags_cp = TagRing{};\n        g_tags_cp_depth = TagRing{};\n        g_tags_hudless = TagRing{};")
+warp("        g_tags_hudless = TagRing{};", "        g_tags_cp_seen = 0;\n        g_tags_cp = TagRing{};\n        g_tags_cp_depth = TagRing{};\n        g_tags_hudless = TagRing{};")
 warp("        copy = hud_copy(t.resource, t.extent);", """        if (&ring==&g_tags_cp) {
             const DXGI_FORMAT bb_fmt = typed_format(g_frame.format);
             if (format!=kWarpFormat || d.Width!=g_frame.w || d.Height!=g_frame.h ||
@@ -85,7 +85,7 @@ warp("        if (!g_settings.hud_enable || !g_settings.hud_streamline) return;"
                 logf(Log::info,"FP16 HUDless tag %u: index %u (%s), snapshot %s",seq,cp.index,
                      t.has_index?"explicit":paired?"camera":"missing",copied?"ok":"skipped");
             if (copied) {
-                g_tags_cp_seen.store(true, std::memory_order_relaxed);
+                g_tags_cp_seen.store(qpc_now(), std::memory_order_relaxed);
                 return;
             }
         }
@@ -112,19 +112,31 @@ warp("            const bool within = g_last_coverage <= g_settings.hud_max_cove
             if (cp_epoch) g_frame.cp_encoding.observe(cp_epoch,cp_result,within);""")
 warp("""    if (g_fg.on) {
         if (!p.by_index || !g_settings.hud_enable || !g_settings.hud_streamline ||""","""    const DXGI_FORMAT bb_fmt=typed_format(f.format);
-    const bool cp_enabled=g_fg.on && !g_overlay_mode && (
-        (g_settings.cp_hud && bb_fmt==DXGI_FORMAT_R10G10B10A2_UNORM) ||
-        (g_settings.hud_enable && g_settings.hud_streamline && bb_fmt!=kWarpFormat &&
-         g_tags_cp_seen.load(std::memory_order_relaxed)));
+    const bool forcedCP=g_settings.cp_hud && bb_fmt==DXGI_FORMAT_R10G10B10A2_UNORM;
+    const bool autoFP16=g_settings.hud_enable && g_settings.hud_streamline && bb_fmt!=kWarpFormat;
+    bool cp_enabled=false;
+    if(g_fg.on && !g_overlay_mode) {
+        if(forcedCP) cp_enabled=true;
+        else if(autoFP16 && p.by_index) {
+            // A recent copy is only a hint. Require an exact snapshot on each
+            // real frame and fall through to generic tags immediately on a miss.
+            if(g_fg.cadence.original()) {
+                const auto seen=g_tags_cp_seen.load(std::memory_order_relaxed);
+                if(seen && ms_since(seen)<100.0 && ensure_fg_snapshots()) cp_select(p,f);
+                cp_enabled=p.cp_src!=nullptr;
+            } else cp_enabled=f.cp_active && f.color_ok && ms_since(f.color_time)<100.0;
+        }
+    }
     if (f.cp_active!=cp_enabled) {
         if (f.cp_inferred_depth) f.depth_ok=f.character_ok=f.cp_inferred_depth=false;
         f.cp_active=cp_enabled;
+        f.cp_encoding=CpEncoding{};
         f.last_ui_ok=f.previous_ok=f.color_ok=false;
     }
     if (cp_enabled) {
         if (!p.by_index || (f.color_ok && ms_since(f.color_time)>100.0))
             f.last_ui_ok=f.previous_ok=f.color_ok=false;
-        if (p.by_index && ensure_fg_snapshots()) cp_select(p,f);
+        if (!p.cp_src && p.by_index && ensure_fg_snapshots()) cp_select(p,f);
     } else if (g_fg.on) {
         if (!p.by_index || !g_settings.hud_enable || !g_settings.hud_streamline ||""")
 warp("write_srv(base + kCovSrv + 1, p.hudless, view_format);","write_srv(base + kCovSrv + 1, p.hudless, f.cp_active ? kWarpFormat : view_format);")

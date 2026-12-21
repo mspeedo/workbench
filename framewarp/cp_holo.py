@@ -49,9 +49,10 @@ cp_after("../tools/check_shaders.cpp",'#include "../src/shaders.h"','#include ".
 cp_after("../tools/check_shaders.cpp","    ComPtr<ID3D12RootSignature> cs_rs, gfx_rs;",
 """    {
         namespace h=r2w::cp_holo;
-        auto batch=h::reserve(dev.Get(),0,97,128,128,7);
+        auto batch=h::reserve(dev.Get(),0,97,128,128,7,true);
+        if(!batch || !batch->additive || h::appendLayer(0,97,7,128,128,true)!=batch || !batch->additive)return 1;
         if(!batch || h::appendLayer(0,97,7,128,128)!=batch ||
-           h::appendLayer(0,97,8,128,128))return 1;
+           h::appendLayer(0,97,8,128,128) || batch->additive)return 1;
         auto pane=h::reserve(dev.Get(),1,97,48,24,7);
         if(!pane || h::appendLayer(1,97,7,48,24)!=pane ||
            h::appendLayer(1,97,7,64,32))return 1;
@@ -113,13 +114,12 @@ warp("    View submitted;\n    if (!big_ui && timed) {",'''    unsigned sightFla
             if(!i && (layer->w!=w || layer->h!=h)){layer.reset();continue;}
             write_srv(p.base+kBlitSrv+5+i,layer->texture.Get(),kWarpFormat);
             sightFlags|=16u<<i;
+            if(layer->additive)sightFlags|=1u<<(i?31:19);
         }
         if(sightFlags){
             // Bits 8..18 & 20..30 carry 11-bit nit scales (0..2000); bits 19 & 31 mark additive PSO blend mode.
             sightFlags|=unsigned(std::clamp(g_settings.cp_reticle_nits,0,2000))<<8;
             sightFlags|=unsigned(std::clamp(g_settings.cp_glass_nits,0,2000))<<20;
-            if(cp_holo::additive[0].load(std::memory_order_relaxed))sightFlags|=1u<<19;
-            if(cp_holo::additive[1].load(std::memory_order_relaxed))sightFlags|=1u<<31;
             if(p.hud_used)sightFlags|=64u;
             if(packSight(p,f,s,sightFlags))sightFlags|=128u;
         }

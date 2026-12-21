@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
+for name in ["cp_tracking.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")

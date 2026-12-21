@@ -8,7 +8,8 @@ using U=uint64_t;
 static bool installed=false;
 
 static std::mutex meta_lock;
-static std::unordered_map<U,U> pipes;
+struct PipelineInfo { U ps; bool additive; };
+static std::unordered_map<U,PipelineInfo> pipes;
 // Cheap negative lookup. Bits are never cleared on destroy so collisions or
 // handle reuse can only cause a metadata check, never a false shader match.
 static std::atomic<U> candidateBits[256]{};
@@ -35,12 +36,8 @@ static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subob
     }
     const int plane=shaderPlane(ps);
     if(plane<0)return;
-    if(blend){
-        const auto& b=*blend;
-        const bool isAdd=b.blend_enable[0] && b.color_blend_op[0]==blend_op::add &&
-                         b.dest_color_blend_factor[0]==blend_factor::one;
-        cp_holo::additive[plane].store(isAdd,std::memory_order_relaxed);
-    }
+    const bool additive=blend && blend->blend_enable[0] &&
+        blend->color_blend_op[0]==blend_op::add && blend->dest_color_blend_factor[0]==blend_factor::one;
     static std::atomic<bool> reported[2]{};
     if(blend && !reported[plane].exchange(true)){
         const auto& b=*blend;
@@ -56,7 +53,7 @@ static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subob
             unsigned(b.alpha_blend_op[0]),unsigned(b.render_target_write_mask[0]));
     }
     std::lock_guard<std::mutex> l(meta_lock);
-    pipes[pipe.handle]=ps;
+    pipes[pipe.handle]={ps,additive};
     const auto b=bucket(pipe.handle);
     candidateBits[b>>6].fetch_or(U(1)<<(b&63));
 }
@@ -71,7 +68,7 @@ struct Attachments {
     unsigned count=0,samples=0;
 };
 static bool redirect(reshade::api::command_list* cmd,const Group& group,const Attachments& saved,
-                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token){
+                     unsigned n,unsigned instances,unsigned first,int base,unsigned firstInstance, unsigned plane,uint32_t token,bool additive){
     if(!cp_holo::live() || !g_settings.cp_hud || !g_settings.enabled || g_settings.present_mode)
         return false;
 
@@ -80,9 +77,9 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
     auto* dev=reinterpret_cast<ID3D12Device*>(cmd->get_device()->get_native());
     auto* list=reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native());
     if(!dev || !list || list->GetType()!=D3D12_COMMAND_LIST_TYPE_DIRECT)return false;
-    auto layer=cp_holo::appendLayer(plane,token,cmd->get_native(),group.w,group.h);
+    auto layer=cp_holo::appendLayer(plane,token,cmd->get_native(),group.w,group.h,additive);
     const bool append=bool(layer);
-    if(!layer)layer=cp_holo::reserve(dev,plane,token,group.w,group.h,cmd->get_native());
+    if(!layer)layer=cp_holo::reserve(dev,plane,token,group.w,group.h,cmd->get_native(),additive);
     if(!layer)return false;
     auto out=saved;
     out.colors[0]=layer->heap->GetCPUDescriptorHandleForHeapStart();
@@ -110,6 +107,7 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
 // References into unordered_map survive rehash. Destroy invalidates TLS caches.
 struct Recording {
     Id ps=0;
+    bool additive=false;
     Attachments targets{};
     resource_view view{};
     unsigned mode=0;
@@ -154,7 +152,7 @@ static bool indexedWork(command_list* cmd,unsigned n,unsigned instances,unsigned
     saved.samples=desc.texture.samples;
     const int plane=shaderPlane(r.ps);
     if(plane<0)return false;
-    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token);
+    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token,r.additive);
 }
 
 static bool active(){return cp_holo::enabled.load(std::memory_order_relaxed) && !t_own_commands;}
@@ -166,7 +164,7 @@ static void bind(command_list* cmd,pipeline_stage stage,pipeline p){
     if(!(candidateBits[b>>6].load()&(U(1)<<(b&63))))return;
     std::lock_guard<std::mutex> l(meta_lock);
     auto it=pipes.find(p.handle);
-    if(it!=pipes.end()){r.ps=it->second;}
+    if(it!=pipes.end()){r.ps=it->second.ps;r.additive=it->second.additive;}
 }
 static void targets(command_list* cmd,uint32_t n,const resource_view* rt,resource_view ds){
     if(!active())return;
