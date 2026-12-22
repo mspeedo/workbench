@@ -266,6 +266,33 @@ uintptr_t MappinPosition(void* c,void* pos) {
     if(c!=updating) collect(c);
     return result;
 }
+void (*originalProjection)(void*,void*,void*,float);
+bool classifyProjection(void* proj, Identity& id) {
+    __try {
+        const auto owner=read<Identity>(proj,abi::projOwner);
+        if(!owner.widget || !owner.refs) return false;
+        auto type=typeOf(owner.widget);
+        bool isLogic=false;
+        for(int i=0;type && i<64;++i,type=read<void*>(type,abi::classParent)) {
+            if(read<U>(type,abi::className)==cname("inkIWidgetLogicController")) { isLogic=true; break; }
+        }
+        if(!isLogic) return false;
+        id=read<Identity>(owner.widget,abi::widget);
+        return id.widget && id.refs;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("projection"); }
+    return false;
+}
+void Projection(void* proj,void* view,void* size,float worldScale) {
+    originalProjection(proj,view,size,worldScale);
+    if(!active() || !proj) return;
+    Identity id{};
+    if(!classifyProjection(proj,id)) return;
+    const auto ui=view ? inkCamera(&view) : MarkerCamera{};
+    std::lock_guard<std::mutex> lock(rootLock);
+    const auto previous=roots.epoch;
+    roots.update(proj,id,true,ui,GetTickCount64());
+    if(previous!=roots.epoch)ownershipEpoch.store(roots.epoch,std::memory_order_relaxed);
+}
 void Paint(void* w,void* ctx) {
     if(!active() || owned!=Kind::None || !w) return originalPaint(w,ctx);
     Registry::Root r;
@@ -392,6 +419,9 @@ bool install() {
     }
     for(size_t i=0;i<7;++i)
         if(!hooks::hook_function(resolved[i],sites[i].hook,sites[i].original,sites[i].label) || !*sites[i].original) return false;
+    if(auto* proj=image.resolve(image.build->Projection))
+        hooks::hook_function(proj,reinterpret_cast<void*>(&Projection),
+                             reinterpret_cast<void**>(&originalProjection),"CP2077 marker Projection");
     return true;
 }
 // Caller has disabled collection and holds faultLock. Keep the live hooks.
