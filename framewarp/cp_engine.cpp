@@ -391,9 +391,11 @@ void* hk_set_frame_camera(void* frame, void* camera) {
         sens_ok = (!g_settings.sens_auto || camera::measured().yaw_ok) && std::fabs(sens_yaw_deg) > 1e-6f;
     }
 
-    const double share = (g_settings.enabled && !profile.pause() && profile.mode != CamDrive)
-                             ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f))
-                             : 0.0;
+    double share = (g_settings.enabled && !profile.pause() && profile.mode != CamDrive)
+                       ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f))
+                       : 0.0;
+    if (share > 0.0 && g_settings.fg_support && !g_settings.fg_fresh_mouse)
+        share *= std::clamp(double(g_settings.fg_advance_percent), 0.0, 100.0) * 0.01;
     const bool warp_active = ms_since(g_last_warp_qpc.load(std::memory_order_relaxed)) < 250.0;
     const double reach_sec = g_reach_us.load(std::memory_order_relaxed) * 1e-6;
 

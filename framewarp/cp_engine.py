@@ -125,13 +125,13 @@ edit("main.cpp",
                 ImGui::TextColored(kGood, "Recommended Cyberpunk 2077 settings applied and saved.");
             }
             {
-                float ahead_pct = s.cp_draw_ahead * 100.0f;
-                if (ImGui::SliderFloat("Draw Ahead (reduces blur behind gun)", &ahead_pct, 0.0f, 150.0f, ahead_pct < 0.5f ? "off" : "%.0f%%", 0)) {
-                    s.cp_draw_ahead = std::clamp(ahead_pct * 0.01f, 0.0f, 1.5f);
+                bool draw_ahead = s.cp_draw_ahead >= 0.005f;
+                if (ImGui::Checkbox("Draw Ahead (reduces blur behind gun)", &draw_ahead)) {
+                    s.cp_draw_ahead = draw_ahead ? 1.00f : 0.0f;
                     changed(true);
                 }
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Rotates Cyberpunk's world camera ahead before rendering so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges. 100% recommended (values above 100% can further compensate pipeline delay).");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Automatically rotates Cyberpunk's world camera ahead using measured pipeline reach (100%) so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges.");
             ImGui::BeginDisabled(s.cp_draw_ahead < 0.005f);
             changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering planes (plane 2 & plane 3) to the un-predicted game rotation so the gun, arms, and weapon attachments stay rock-steady while the world renders ahead.");
