@@ -40,12 +40,14 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         const float nx=((x+r)*.5f/w)*2.f-1.f;
         const float ny=((y+b)*.5f/h)*2.f-1.f;
         const float r2=std::min(2.f,nx*nx+ny*ny);
-        const float padX=2.f+w*.035f*(nx*nx);
-        const float padY=2.f+h*.030f*r2;
+        const float scale=h/1440.f;
+        const float padX=24.f*scale+w*.035f*(nx*nx);
+        const float padYTop=44.f*scale+h*.030f*r2;
+        const float padYBot=16.f*scale+h*.030f*r2;
         UINT l=UINT(std::floor(std::clamp(x-padX,0.f,w)));
-        UINT t=UINT(std::floor(std::clamp(y-padY,0.f,h)));
+        UINT t=UINT(std::floor(std::clamp(y-padYTop,0.f,h)));
         UINT rr=UINT(std::ceil(std::clamp(r+padX,0.f,w)));
-        UINT bb=UINT(std::ceil(std::clamp(b+padY,0.f,h)));
+        UINT bb=UINT(std::ceil(std::clamp(b+padYBot,0.f,h)));
         if(l>=rr || t>=bb) continue;
         left=std::min(left,l); top=std::min(top,t);
         right=std::max(right,rr); bottom=std::max(bottom,bb);
