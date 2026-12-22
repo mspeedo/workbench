@@ -13,7 +13,7 @@ struct Identity {
 // never proof of ownership. Engine pointers are opaque, never dereferenced.
 template<class Camera>
 struct Owners {
-    struct Root { Identity id; void* controller; uint64_t expires; Camera ui; bool painted; };
+    struct Root { Identity id; void* controller; uint64_t expires; Camera ui; bool painted; float world[3]{}; bool hasWorld=false; };
     static unsigned slot(void* w){return unsigned(((uintptr_t(w)>>4)*0x9e3779b9u>>20)&4095);}
     std::atomic<bool> occupied[4096]{};
     unsigned counts[4096]{};
@@ -30,7 +30,7 @@ struct Owners {
         auto k=slot(w);
         if(!--counts[k])occupied[k].store(false,std::memory_order_release);
     }
-    void update(void* c, Identity id,bool eligible,Camera ui,uint64_t now){
+    void update(void* c, Identity id,bool eligible,Camera ui,uint64_t now,const float* world=nullptr,bool hasWorld=false){
         if(now>=sweep){
             sweep=now+500;
             for(auto i=roots.begin();i!=roots.end();){
@@ -47,6 +47,7 @@ struct Owners {
             if(!ui.stamp && now-r.ui.stamp<30)ui=r.ui;
             r.expires=now+350;
             r.ui=ui;
+            if(hasWorld && world){r.world[0]=world[0];r.world[1]=world[1];r.world[2]=world[2];r.hasWorld=true;}
             return;
         }
         auto prev=current.find(c);
@@ -62,7 +63,9 @@ struct Owners {
         }
         const auto k=slot(id.widget);
         ++counts[k];
-        roots.emplace(id.widget,Root{id,c,now+350,ui,false});
+        Root nr{id,c,now+350,ui,false,{},false};
+        if(hasWorld && world){nr.world[0]=world[0];nr.world[1]=world[1];nr.world[2]=world[2];nr.hasWorld=true;}
+        roots.emplace(id.widget,nr);
         current.emplace(c,id.widget);
         occupied[k].store(true,std::memory_order_release);
     }

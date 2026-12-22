@@ -66,7 +66,8 @@ void* typeOf(void* obj) {
     using Fn=void*(*)(void*);
     return read<Fn>(read<void*>(obj,0),abi::getType)(obj);
 }
-bool classify(void* c, Identity& id, bool& eligible) {
+bool classify(void* c, Identity& id, bool& eligible, float world[3], bool& hasWorld) {
+    hasWorld=false;
     __try {
         auto type=typeOf(c);
         for(int i=0;type && i<64;++i,type=read<void*>(type,abi::classParent)) {
@@ -81,8 +82,20 @@ bool classify(void* c, Identity& id, bool& eligible) {
             if(presentation && (!id.widget || !id.refs))
                 id=read<Identity>(c,abi::widget);
             if(!id.widget || !id.refs) return true; // retire this controller only
+            auto vt=read<void*>(c,0);
             using Clamped=bool(*)(void*);
-            eligible=!read<Clamped>(read<void*>(c,0),abi::clamped)(c);
+            eligible=!read<Clamped>(vt,abi::clamped)(c);
+            if(eligible) {
+                using PointFn=const float*(*)(void*,float*);
+                float actual[4]{};
+                if(auto* pt=read<PointFn>(vt,abi::mappinWorldPos)(c,actual)) {
+                    if(std::isfinite(pt[0]) && std::isfinite(pt[1]) && std::isfinite(pt[2]) &&
+                       (pt[0]!=0.f || pt[1]!=0.f || pt[2]!=0.f)) {
+                        world[0]=pt[0]; world[1]=pt[1]; world[2]=pt[2];
+                        hasWorld=true;
+                    }
+                }
+            }
             return true;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("classify"); }
@@ -127,11 +140,12 @@ MarkerCamera inkCamera(void* context) {
 }
 void collect(void* c,MarkerCamera ui={}) {
     if(!active() || !c) return;
-    Identity id{}; bool eligible=false;
-    if(!classify(c,id,eligible)) return;
+    Identity id{}; bool eligible=false, hasWorld=false;
+    float world[3]{};
+    if(!classify(c,id,eligible,world,hasWorld)) return;
     std::lock_guard<std::mutex> lock(rootLock);
     const auto previous=roots.epoch;
-    roots.update(c,id,eligible,ui,GetTickCount64());
+    roots.update(c,id,eligible,ui,GetTickCount64(),world,hasWorld);
     if(previous!=roots.epoch)ownershipEpoch.store(roots.epoch,std::memory_order_relaxed);
 }
 void* hudLayer(void* w) {
@@ -219,6 +233,8 @@ void (*originalPaint)(void*,void*);
 thread_local void* updating=nullptr;
 thread_local Kind owned=Kind::None;
 thread_local MarkerCamera paintCamera;
+thread_local float paintWorld[3]{};
+thread_local bool paintHasWorld=false;
 // Streamline tokens associate ink geometry with the real HUD, including when
 // the game has already started recording another frame before Present.
 std::mutex regionLock;
@@ -238,7 +254,8 @@ void canvas(void* context) {
         if(w!=last.w || h!=last.h)canvasSize.store(Canvas{w,h},std::memory_order_relaxed);
     }
 }
-void region(float x,float y,float right,float bottom,bool text,const MarkerCamera& ui,Kind kind) {
+void region(float x,float y,float right,float bottom,bool text,const MarkerCamera& ui,Kind kind,
+            const float* world=nullptr,bool hasWorld=false) {
     if(!(std::isfinite(x) && std::isfinite(y) && std::isfinite(right) && std::isfinite(bottom))) return;
     uint32_t token=0;
     if(!camera::cp_frame(token))return;
@@ -251,7 +268,7 @@ void region(float x,float y,float right,float bottom,bool text,const MarkerCamer
     }
     a.stamp=now;
     if(ui.stamp>a.ui.stamp && now-ui.stamp<100) a.ui=ui;
-    a.append(x,y,right,bottom,text,kind);
+    a.append(x,y,right,bottom,text,kind,hasWorld?world[0]:0.f,hasWorld?world[1]:0.f,hasWorld?world[2]:0.f,hasWorld);
 }
 void MappinUpdate(void* c,void* context) {
     if(!active()) return originalMappinUpdate(c,context);
@@ -269,30 +286,45 @@ uintptr_t MappinPosition(void* c,void* pos) {
     return result;
 }
 void (*originalProjection)(void*,void*,void*,float);
-bool classifyProjection(void* proj, Identity& id) {
+bool classifyProjection(void* proj, void* view, float worldScale, Identity& id, float world[3], bool& hasWorld) {
+    hasWorld=false;
     __try {
         const auto owner=read<Identity>(proj,abi::projOwner);
         if(!owner.widget || !owner.refs) return false;
         auto type=typeOf(owner.widget);
-        bool isLogic=false;
+        bool isLogic=false, isPlate=false;
         for(int i=0;type && i<64;++i,type=read<void*>(type,abi::classParent)) {
-            if(read<U>(type,abi::className)==cname("inkIWidgetLogicController")) { isLogic=true; break; }
+            const U nm=read<U>(type,abi::className);
+            if(nm==cname("inkIWidgetLogicController")) { isLogic=true; break; }
+            if(cp_tracking::nameplate(nm)) { isPlate=true; break; }
         }
-        if(!isLogic) return false;
-        id=read<Identity>(owner.widget,abi::widget);
-        return id.widget && id.refs;
+        if(!isLogic && !isPlate) return false;
+        id=read<Identity>(owner.widget, isPlate ? abi::plateWidget : abi::widget);
+        if(!id.widget || !id.refs) return false;
+        const auto& image=engine_image();
+        if(image.build && image.build->projWorldPos && view) {
+            using WorldFn=float*(*)(void*,float*,void*,float);
+            float pt[3]{};
+            reinterpret_cast<WorldFn>(uintptr_t(image.base)+image.build->projWorldPos)(proj,pt,view,worldScale);
+            if(std::isfinite(pt[0]) && std::isfinite(pt[1]) && std::isfinite(pt[2]) &&
+               (pt[0]!=0.f || pt[1]!=0.f || pt[2]!=0.f)) {
+                world[0]=pt[0]; world[1]=pt[1]; world[2]=pt[2];
+                hasWorld=true;
+            }
+        }
+        return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("projection"); }
     return false;
 }
 void Projection(void* proj,void* view,void* size,float worldScale) {
     originalProjection(proj,view,size,worldScale);
     if(!active() || !proj) return;
-    Identity id{};
-    if(!classifyProjection(proj,id)) return;
+    Identity id{}; float world[3]{}; bool hasWorld=false;
+    if(!classifyProjection(proj,view,worldScale,id,world,hasWorld)) return;
     const auto ui=view ? inkCamera(&view) : MarkerCamera{};
     std::lock_guard<std::mutex> lock(rootLock);
     const auto previous=roots.epoch;
-    roots.update(proj,id,true,ui,GetTickCount64());
+    roots.update(proj,id,true,ui,GetTickCount64(),world,hasWorld);
     if(previous!=roots.epoch)ownershipEpoch.store(roots.epoch,std::memory_order_relaxed);
 }
 void Paint(void* w,void* ctx) {
@@ -305,25 +337,32 @@ void Paint(void* w,void* ctx) {
     }
     if(found && hud(w,r.id)){
         paintCamera=r.ui;
+        paintHasWorld=r.hasWorld;
+        if(r.hasWorld){paintWorld[0]=r.world[0];paintWorld[1]=r.world[1];paintWorld[2]=r.world[2];}
         owned=Kind::Mappin;
     }else{
         owned=projectedLabel(w);
         if(owned==Kind::None)return originalPaint(w,ctx);
         paintCamera={};
+        paintHasWorld=false;
     }
-    struct OwnedGuard { ~OwnedGuard(){owned=Kind::None;} } guard;
+    struct OwnedGuard { ~OwnedGuard(){owned=Kind::None;paintHasWorld=false;} } guard;
     originalPaint(w,ctx);
 }
 
 // Keep ownership by allocation index, since the pool can relocate before emission.
 // A missing, old or oversized entry is always treated as ordinary UI.
+struct WorldPos { float x, y, z; };
 struct Pool {
     void* owner;
     uintptr_t base;
     U stamp;
     size_t count;
     MarkerCamera ui;
+    uint8_t worldCount;
+    WorldPos worlds[128];
     uint8_t flags[16384];
+    uint8_t worldIdx[16384];
 };
 Pool pools[32]{};
 std::mutex poolLock;
@@ -349,23 +388,48 @@ void* Allocate(void* batch) {
         for(auto& q:pools) if(q.stamp<p->stamp) p=&q;
         p->count=0;
     }
-    if(now-p->stamp>350 || index==0) p->count=0;
+    if(now-p->stamp>350 || index==0) { p->count=0; p->worldCount=0; }
     p->owner=owner; p->base=base; p->stamp=now;
     if(index>=sizeof(p->flags)) return result;
-    if(!p->count) p->ui={};
+    if(!p->count) { p->ui={}; p->worldCount=0; }
     if(owned!=Kind::None && paintCamera.stamp>p->ui.stamp) p->ui=paintCamera;
-    if(index>p->count) std::memset(p->flags+p->count,0,index-p->count);
+    if(index>p->count) {
+        std::memset(p->flags+p->count,0,index-p->count);
+        std::memset(p->worldIdx+p->count,0,index-p->count);
+    }
     p->flags[index]=uint8_t(owned);
+    uint8_t widx=0;
+    if(owned!=Kind::None && paintHasWorld) {
+        if(p->worldCount>0) {
+            const auto& last=p->worlds[p->worldCount-1];
+            if(last.x==paintWorld[0] && last.y==paintWorld[1] && last.z==paintWorld[2])
+                widx=p->worldCount;
+        }
+        if(!widx && p->worldCount<128) {
+            p->worlds[p->worldCount]={paintWorld[0],paintWorld[1],paintWorld[2]};
+            widx=++p->worldCount;
+        }
+    }
+    p->worldIdx[index]=widx;
     p->count=index+1;
     return result;
 }
-bool tagged(void* record,MarkerCamera& ui,Kind& kind) {
+bool tagged(void* record,MarkerCamera& ui,Kind& kind,float world[3],bool& hasWorld) {
+    hasWorld=false;
     std::lock_guard<std::mutex> lock(poolLock);
     for(const auto& p:pools) {
         auto d=uintptr_t(record)-p.base;
         if(d<p.count*abi::recordStride && d%abi::recordStride==0 && GetTickCount64()-p.stamp<350) {
-            if(!p.flags[d/abi::recordStride]) return false;
-            kind=Kind(p.flags[d/abi::recordStride]); ui=p.ui;return true;
+            const auto idx=d/abi::recordStride;
+            if(!p.flags[idx]) return false;
+            kind=Kind(p.flags[idx]); ui=p.ui;
+            const uint8_t widx=p.worldIdx[idx];
+            if(widx>0 && widx<=p.worldCount) {
+                const auto& wp=p.worlds[widx-1];
+                world[0]=wp.x; world[1]=wp.y; world[2]=wp.z;
+                hasWorld=true;
+            }
+            return true;
         }
     }
     return false;
@@ -374,8 +438,8 @@ struct Stream { void* geometry; uint8_t* vertices; uint32_t count; };
 using Emit=void(*)(void*,void*,Stream*);
 Emit originalQuad{},originalTriangles{};
 void emit(Emit fn,void* ctx,void* record,Stream* stream) {
-    MarkerCamera ui{}; Kind kind{};
-    if(!active() || !stream || !tagged(record,ui,kind)) return fn(ctx,record,stream);
+    MarkerCamera ui{}; Kind kind{}; float world[3]{}; bool hasWorld=false;
+    if(!active() || !stream || !tagged(record,ui,kind,world,hasWorld)) return fn(ctx,record,stream);
     auto first=stream->count;
     fn(ctx,record,stream);
     if(!stream->vertices || stream->count<=first || stream->count-first>65536) return;
@@ -387,17 +451,17 @@ void emit(Emit fn,void* ctx,void* record,Stream* stream) {
             x=std::min(x,vx); y=std::min(y,vy);
             right=std::max(right,vx); bottom=std::max(bottom,vy);
         }
-        if(right>x && bottom>y) region(x,y,right,bottom,false,ui,kind);
+        if(right>x && bottom>y) region(x,y,right,bottom,false,ui,kind,world,hasWorld);
     }
 }
 void Quad(void* ctx,void* r,Stream* s) { emit(originalQuad,ctx,r,s); }
 void Triangles(void* ctx,void* r,Stream* s) { emit(originalTriangles,ctx,r,s); }
 void (*originalText)(void*,void*,void*);
 void Text(void* r,void* ctx,void* data) {
-    MarkerCamera ui{}; Kind kind{};
-    if(active() && r && tagged(r,ui,kind)) {
+    MarkerCamera ui{}; Kind kind{}; float world[3]{}; bool hasWorld=false;
+    if(active() && r && tagged(r,ui,kind,world,hasWorld)) {
         float x=read<float>(r,abi::textX),y=read<float>(r,abi::textY);
-        region(x,y,x,y,true,ui,kind);
+        region(x,y,x,y,true,ui,kind,world,hasWorld);
     }
     originalText(r,ctx,data);
 }

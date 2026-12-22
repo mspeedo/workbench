@@ -20,7 +20,12 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         logf(Log::info,"CP world marker canvas %.0fx%.0f -> output %.0fx%.0f (scale %.4f, %.4f, %s)",
              list.width,list.height,w,h,sx,sy,valid?"matched":"unscaled");
     }
-    D3D12_BOX boxes[256];
+    struct TaggedBox {
+        D3D12_BOX box;
+        float wx,wy,wz;
+        bool hasWorld;
+    };
+    TaggedBox boxes[256];
     unsigned used=0;
     UINT left=p.w,top=p.h,right=0,bottom=0;
     // Text records supply the baseline/translation but no glyph extents.
@@ -51,7 +56,27 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         if(l>=rr || t>=bb) continue;
         left=std::min(left,l); top=std::min(top,t);
         right=std::max(right,rr); bottom=std::max(bottom,bb);
-        cp_tracking::appendCopy(boxes,used,D3D12_BOX{l,t,0,rr,bb,1});
+        TaggedBox next{D3D12_BOX{l,t,0,rr,bb,1},a.wx,a.wy,a.wz,a.hasWorld};
+        auto contains=[](const D3D12_BOX& outer,const D3D12_BOX& inner) {
+            return outer.left<=inner.left && outer.right>=inner.right &&
+                   outer.top<=inner.top && outer.bottom>=inner.bottom;
+        };
+        const unsigned start=used>8 ? used-8 : 0;
+        bool dropped=false;
+        for(unsigned j=used;j>start;) {
+            auto& old=boxes[--j];
+            if(contains(old.box,next.box)) {
+                if(!old.hasWorld && next.hasWorld) { old.wx=next.wx; old.wy=next.wy; old.wz=next.wz; old.hasWorld=true; }
+                dropped=true;
+                break;
+            }
+            if(contains(next.box,old.box)) {
+                if(!next.hasWorld && old.hasWorld) { next.wx=old.wx; next.wy=old.wy; next.wz=old.wz; next.hasWorld=true; }
+                --used;
+                if(j!=used) old=boxes[used];
+            }
+        }
+        if(!dropped && used<256) boxes[used++]=next;
     }
     if(!used) return false;
     p.markerBoxes=used;
@@ -79,9 +104,14 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
     D3D12_TEXTURE_COPY_LOCATION to{},from{};
     to.pResource=dst;from.pResource=src;
     to.Type=from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    f.markerBoxCount=std::min(used,64u);
     for(unsigned i=0;i<used;++i) {
-        const auto& box=boxes[i];
+        const auto& box=boxes[i].box;
         L->CopyTextureRegion(&to,box.left,box.top,0,&from,&box);
+        if(i<64u) {
+            f.markerBoxes[i]={box.left/w,box.top/h,box.right/w,box.bottom/h,
+                              boxes[i].wx,boxes[i].wy,boxes[i].wz,boxes[i].hasWorld};
+        }
     }
     barrier(L,src,D3D12_RESOURCE_STATE_COPY_SOURCE,kAllSrv);
     barrier(L,dst,D3D12_RESOURCE_STATE_COPY_DEST,kAllSrv);
@@ -204,4 +234,70 @@ static bool staticHudCamera(float* buffer,const CamParams& cam) {
     }
     _mm_sfence();
     return true;
+}
+
+// Compute per-marker 6-DoF translational parallax UV shifts between the real HUD capture eye
+// and the current generated frame's interpolated eye (plus next real frame's eye for endpoint repair).
+// Writes boxCount=0 when standing still or on real frames so the shader stays on its 1-tap fast path.
+static void uploadMarkerParallax(float* boxPtr,float outBounds[4],const CamParams& cam,const Frame& f,const Prep& p) {
+    for(int i=0;i<4;++i) outBounds[i]=f.markerBounds[i];
+    if(!boxPtr) return;
+    boxPtr[0]=boxPtr[1]=boxPtr[2]=boxPtr[3]=0.f;
+    if(!p.generated || !f.markerBoxCount || !f.markerPose.ok || !f.markerPose.pos_ok ||
+       !cam.base.ok || !cam.base.pos_ok || !(cam.vfov>0.05f && cam.aspect>0.1f)) {
+        _mm_sfence();
+        return;
+    }
+    const float* e0=f.markerPose.pos;
+    const float* e1=cam.base.pos;
+    const bool hasEnd=g_fg.current_ok && g_fg.current.base.ok && g_fg.current.base.pos_ok;
+    const float* e2=hasEnd ? g_fg.current.base.pos : e1;
+    const float d1sq=(e1[0]-e0[0])*(e1[0]-e0[0])+(e1[1]-e0[1])*(e1[1]-e0[1])+(e1[2]-e0[2])*(e1[2]-e0[2]);
+    const float d2sq=(e2[0]-e0[0])*(e2[0]-e0[0])+(e2[1]-e0[1])*(e2[1]-e0[1])+(e2[2]-e0[2])*(e2[2]-e0[2]);
+    if(d1sq<1e-8f && d2sq<1e-8f) {
+        _mm_sfence();
+        return;
+    }
+    const float* r=f.markerPose.right;
+    const float* fv=f.markerPose.fwd;
+    // REDengine Z-up: right cross forward points up.
+    const float u[3]={r[1]*fv[2]-r[2]*fv[1],r[2]*fv[0]-r[0]*fv[2],r[0]*fv[1]-r[1]*fv[0]};
+    const float sy=std::tan(cam.vfov*.5f), sx=sy*cam.aspect;
+    if(!(sx>1e-4f && sy>1e-4f)) { _mm_sfence(); return; }
+    auto shiftFor=[&](const float wp[3],const float e[3],float& du,float& dv) {
+        const float d0[3]={wp[0]-e0[0],wp[1]-e0[1],wp[2]-e0[2]};
+        const float d1[3]={wp[0]-e[0], wp[1]-e[1], wp[2]-e[2]};
+        const float z0=d0[0]*fv[0]+d0[1]*fv[1]+d0[2]*fv[2];
+        const float z1=d1[0]*fv[0]+d1[1]*fv[1]+d1[2]*fv[2];
+        if(!(z0>.25f && z1>.25f)) { du=dv=0.f; return; }
+        const float x0=d0[0]*r[0]+d0[1]*r[1]+d0[2]*r[2];
+        const float y0=d0[0]*u[0]+d0[1]*u[1]+d0[2]*u[2];
+        const float x1=d1[0]*r[0]+d1[1]*r[1]+d1[2]*r[2];
+        const float y1=d1[0]*u[0]+d1[1]*u[1]+d1[2]*u[2];
+        du=std::clamp(.5f*(x1/z1-x0/z0)/sx,-.15f,.15f);
+        dv=std::clamp(-.5f*(y1/z1-y0/z0)/sy,-.15f,.15f);
+        if(!std::isfinite(du) || !std::isfinite(dv)) du=dv=0.f;
+    };
+    const unsigned n=std::min(f.markerBoxCount,64u);
+    bool anyShift=false;
+    for(unsigned i=0;i<n;++i) {
+        const auto& b=f.markerBoxes[i];
+        float su=0.f,sv=0.f,eu=0.f,ev=0.f;
+        if(b.hasWorld) {
+            const float wp[3]={b.wx,b.wy,b.wz};
+            shiftFor(wp,e1,su,sv);
+            shiftFor(wp,e2,eu,ev);
+            if(std::abs(su)>1e-5f || std::abs(sv)>1e-5f || std::abs(eu)>1e-5f || std::abs(ev)>1e-5f)
+                anyShift=true;
+        }
+        float* dst=boxPtr+4u+i*8u;
+        dst[0]=b.u0; dst[1]=b.v0; dst[2]=b.u1; dst[3]=b.v1;
+        dst[4]=su;   dst[5]=sv;   dst[6]=eu;   dst[7]=ev;
+        outBounds[0]=std::max(0.f,std::min({outBounds[0],b.u0+su,b.u0+eu}));
+        outBounds[1]=std::max(0.f,std::min({outBounds[1],b.v0+sv,b.v0+ev}));
+        outBounds[2]=std::min(1.f,std::max({outBounds[2],b.u1+su,b.u1+eu}));
+        outBounds[3]=std::min(1.f,std::max({outBounds[3],b.v1+sv,b.v1+ev}));
+    }
+    boxPtr[0]=anyShift ? float(n) : 0.f;
+    _mm_sfence();
 }
