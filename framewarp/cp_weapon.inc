@@ -116,25 +116,13 @@ std::atomic<bool> g_last_holstered{false};
 std::atomic<bool> g_last_active{false};
 float g_last_box[4]{0.0f, 0.0f, 1.0f, 1.0f};
 
-std::atomic<uint64_t> g_diag_calls{0};
-std::atomic<uint32_t> g_diag_max_n{0};
-std::atomic<uint32_t> g_diag_cam_hits{0};
-std::atomic<uint32_t> g_diag_rh_hits{0};
-std::atomic<uint32_t> g_diag_pose_ok{0};
-std::atomic<uint32_t> g_diag_pose_fail{0};
-std::atomic<int> g_diag_fail_reason{0};
-std::atomic<int64_t> g_diag_start_qpc{0};
-std::atomic<bool> g_diag_logged{false};
-
 // Classify an unseen rig pointer inside SEH (no C++ destructors in frame).
 // Returns: 0 = ignore, 1 = player rig, 2 = weapon rig.
-int classify_rig_seh(const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* out_weapon,
-                     uint32_t* out_n, bool* out_has_cam, bool* out_has_rh) {
+int classify_rig_seh(const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* out_weapon) {
     __try {
         const uint32_t n = *reinterpret_cast<const uint32_t*>(rig + abi::rigBoneCount);
         const uint64_t* names = *reinterpret_cast<const uint64_t* const*>(rig + abi::rigBoneNames);
         if (!names || n < 2 || n > 2048) return 0;
-        *out_n = n;
 
         if (n >= 16) {
             int cam_ctrl = -1, cam_aim = -1, head = -1;
@@ -151,8 +139,6 @@ int classify_rig_seh(const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* 
                 else if (h == kBoneWeaponR) rw = int(i);
                 else if (h == kBoneWeaponL) lw = int(i);
             }
-            if (cam_ctrl >= 0 || cam_aim >= 0) *out_has_cam = true;
-            if (rh >= 0) *out_has_rh = true;
             const int cam = cam_ctrl >= 0 ? cam_ctrl : (cam_aim >= 0 ? cam_aim : head);
             if (cam >= 0 && rh >= 0 && (cam_ctrl >= 0 || cam_aim >= 0)) {
                 const int16_t* parents = *reinterpret_cast<const int16_t* const*>(rig + abi::rigParents);
@@ -360,7 +346,6 @@ const uint8_t* read_rig_ptr_seh(void* a1) {
 void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
     void* const res = g_orig_anim_pose(a1, a2, a3, a4);
     if (!g_enabled.load(std::memory_order_relaxed) || !a1 || !a2) return res;
-    g_diag_calls.fetch_add(1, std::memory_order_relaxed);
 
     const uint8_t* rig = read_rig_ptr_seh(a1);
     const uintptr_t rig_addr = uintptr_t(rig);
@@ -379,12 +364,9 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
         }
         LivePose pose{};
         if (read_player_pose_seh(a2, a4, pr_copy, &pose)) {
-            g_diag_pose_ok.fetch_add(1, std::memory_order_relaxed);
             pose.qpc = qpc_now();
             std::lock_guard<std::mutex> lk(g_lock);
             g_live_pose = pose;
-        } else {
-            g_diag_pose_fail.fetch_add(1, std::memory_order_relaxed);
         }
         return res;
     }
@@ -402,13 +384,7 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
 
     PlayerRig pr{};
     WeaponRigEntry we{};
-    uint32_t seen_n = 0;
-    bool has_cam = false, has_rh = false;
-    const int kind = classify_rig_seh(rig, &pr, &we, &seen_n, &has_cam, &has_rh);
-    uint32_t prev_max = g_diag_max_n.load(std::memory_order_relaxed);
-    while (seen_n > prev_max && !g_diag_max_n.compare_exchange_weak(prev_max, seen_n, std::memory_order_relaxed)) {}
-    if (has_cam) g_diag_cam_hits.fetch_add(1, std::memory_order_relaxed);
-    if (has_rh) g_diag_rh_hits.fetch_add(1, std::memory_order_relaxed);
+    const int kind = classify_rig_seh(rig, &pr, &we);
     if (kind == 0) {
         g_ignored[rig_slot(rig_addr)].store(rig_addr, std::memory_order_relaxed);
         return res;
@@ -422,12 +398,9 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
         logf(Log::info, "CP2077 weapon bounds: locked player rig (%u bones, %d chain bones)", pr.num_bones, pr.chain_count);
         LivePose pose{};
         if (read_player_pose_seh(a2, a4, pr, &pose)) {
-            g_diag_pose_ok.fetch_add(1, std::memory_order_relaxed);
             pose.qpc = qpc_now();
             std::lock_guard<std::mutex> lk(g_lock);
             g_live_pose = pose;
-        } else {
-            g_diag_pose_fail.fetch_add(1, std::memory_order_relaxed);
         }
     } else if (kind == 2) {
         std::lock_guard<std::mutex> lk(g_lock);
@@ -444,8 +417,6 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
         if (!found) {
             const int idx = g_weapon_cache_count < 32 ? g_weapon_cache_count++ : (int(rig_slot(rig_addr)) & 31);
             g_weapon_cache[idx] = we;
-            logf(Log::info, "CP2077 weapon bounds: cached weapon rig (len %.2fm, aabb [%.2f..%.2f, %.2f..%.2f, %.2f..%.2f])",
-                 we.length, we.bmin.x, we.bmax.x, we.bmin.y, we.bmax.y, we.bmin.z, we.bmax.z);
         }
     }
     return res;
@@ -498,11 +469,6 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         g_last_active.store(false, std::memory_order_relaxed);
         return false;
     }
-    int64_t start = g_diag_start_qpc.load(std::memory_order_relaxed);
-    if (start == 0) {
-        start = qpc_now();
-        g_diag_start_qpc.store(start, std::memory_order_relaxed);
-    }
 
     LivePose pose{};
     WeaponRigEntry aw{};
@@ -520,13 +486,6 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         }
     }
     if (pose.qpc == 0 || ms_since(pose.qpc) > 250.0) {
-        if (!g_diag_logged.load(std::memory_order_relaxed) && ms_since(start) > 4000.0 &&
-            !g_diag_logged.exchange(true, std::memory_order_relaxed)) {
-            logf(Log::info, "CP2077 weapon bounds diag: calls=%llu max_n=%u cam_hits=%u rh_hits=%u pose_ok=%u pose_fail=%u player_rig=%p",
-                 (unsigned long long)g_diag_calls.load(), g_diag_max_n.load(), g_diag_cam_hits.load(),
-                 g_diag_rh_hits.load(), g_diag_pose_ok.load(), g_diag_pose_fail.load(),
-                 reinterpret_cast<void*>(g_player_rig_addr.load()));
-        }
         g_last_active.store(false, std::memory_order_relaxed);
         return false;
     }
