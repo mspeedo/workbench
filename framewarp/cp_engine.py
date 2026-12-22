@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_tracking.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
+for name in ["cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -142,24 +142,25 @@ edit("main.cpp",
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
+                if (!cs.native_build) ImGui::TextWrapped("Unverified game build. Native camera, look and marker hooks disabled. See ReShade.log.");
                 ImGui::TextColored(cs.frame_cam_hooked ? kGood : kWarn,
-                    "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | 2.51 Cam %s",
+                    "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | Cam %s",
                     cs.frame_cam_hooked ? "OK" : "off",
                     (cs.planes_hooked && cs.gun_update_found) ? "OK" : "off",
                     cs.look_hooked ? "OK" : "off",
-                    cs.native_cam_ready ? cs.cam_mode : "FP fallback");
+                    cs.native_cam_ready ? cs.cam_mode : (cs.frame_cam_hooked ? "FP fallback" : "off"));
                 if (cs.frame_cam_hooked) {
                     ImGui::TextDisabled("Reach %.1f ms | Ahead frames %llu | Gun stabilized %llu | Zoom %.2fx",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
                         static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
                 }
-                ImGui::TextDisabled("World markers: %s | Regions %u | Token offset %+d",
+                ImGui::TextDisabled("World markers: %s | Regions %u",
                     cs.marker_state == 2 ? (s.cp_world_markers ? "OK" : "off") :
                     cs.marker_state == 3 ? "cooldown (automatic retry)" :
                     cs.marker_state == 4 ? "safety stop (toggle to re-arm)" :
                     cs.marker_state == 5 ? "paused in vehicle" :
                     cs.marker_state < 0 ? "unavailable" : "idle",
-                    cs.marker_last_count, cs.marker_last_offset);
+                    cs.marker_last_count);
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }
@@ -172,7 +173,7 @@ edit("main.cpp",
 '''        if (s.sens_auto) {
             ImGui::TextWrapped("Measured from the game's camera as you turn with the mouse. Saved for the next start.");
         } else {''',
-'''        if (s.cp_hud && s.cp_native_look && cp_engine::is_cyberpunk())
+'''        if (s.cp_hud && s.cp_native_look && cp_engine::status().look_hooked)
             ImGui::TextDisabled("(overridden by Cyberpunk live look & ADS zoom sensitivity; used as fallback only)");
         if (s.sens_auto) {
             ImGui::TextWrapped("Measured from the game's camera as you turn with the mouse. Saved for the next start.");
@@ -311,16 +312,6 @@ warp('    p->Set("Latewarp.Backbuffer", static_cast<ID3D12Resource*>(nullptr));'
      '    p->Set("Latewarp.Backbuffer", in.backbuffer);')
 warp('    set_subrect(p, "Latewarp.Backbuffer", 0u, 0u);',
      '    set_subrect(p, "Latewarp.Backbuffer", in.backbuffer ? in.w : 0u, in.backbuffer ? in.h : 0u);')
-
-# Allocate f.cp_hud alongside f.cp_color inside ensure_cp_scene (resting in kAllSrv).
-warp("""    if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                        D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
-    return f.cp_color && f.cp_mode;""",
-"""    if (!f.cp_hud) f.cp_hud=make_texture(f.w,f.h,kWarpFormat,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                         kAllSrv,L"Extracted HUD layer");
-    if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                        D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
-    return f.cp_color && f.cp_hud && f.cp_mode;""")
 
 # Bind f.cp_hud at u2 (kCpUav + 2) and pass hud_threshold into kCPScene.
 warp("""    write_uav(p.base+kCpUav,f.cp_color.Get(),kWarpFormat);

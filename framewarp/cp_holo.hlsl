@@ -22,7 +22,12 @@ void sight_over(inout float3 picture, int3 p, float2 uv) {
             // Allocation failure or overflow: preserve every pixel of the live layers.
             float4 glass=0, outline=0;
             if(mask_flags & 32u)glass=sight_glass.SampleLevel(linear_clamp,uv,0);
-            if(mask_flags & 16u)outline=sight_outline.Load(p);
+            [branch] if(mask_flags & 16u){
+                uint ow,oh;
+                sight_outline.GetDimensions(ow,oh);
+                [branch] if(all(uint2(ow,oh)==uint2(size)))outline=sight_outline.Load(p);
+                else outline=sight_outline.SampleLevel(linear_clamp,uv,0);
+            }
             const bool lineAdd=((mask_flags>>19)&1u)!=0u;
             const bool glassAdd=(mask_flags>>31)!=0u;
             const float aCov=lineAdd?0.0:saturate(outline.a);

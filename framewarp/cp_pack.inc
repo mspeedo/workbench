@@ -37,9 +37,10 @@ bool packSight(Prep& p,Frame& f,Slot& s,unsigned flags){
     L->SetComputeRootDescriptorTable(2,gpu_at(p.base+kSightUav));
     L->SetPipelineState(g_dev.sight_pso.Get());
     L->SetComputeRootDescriptorTable(1,gpu_at(p.base+kSightSrv));
-    UINT packArgs[6]={p.w,p.h,flags,capacity,0,0};
+    UINT packArgs[8]={p.w,p.h,flags,capacity,0,0,0,0};
+    if(s.holo[0]){packArgs[6]=s.holo[0]->w;packArgs[7]=s.holo[0]->h;}
     if(s.holo[1]){packArgs[4]=s.holo[1]->w;packArgs[5]=s.holo[1]->h;}
-    L->SetComputeRoot32BitConstants(0,6,packArgs,0);
+    L->SetComputeRoot32BitConstants(0,8,packArgs,0);
     L->Dispatch(gx,gy,1);
     barrier(L,out,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     return true;

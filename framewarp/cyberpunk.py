@@ -28,7 +28,7 @@ warp("struct Dev {","""struct Dev {
     bool cp_failed=false;""")
 warp("    g_dev.pso_coverage.Reset();","    g_dev.cp_pso.Reset(); g_dev.cp_failed=false;\n    g_dev.pso_coverage.Reset();")
 warp("    ComPtr<ID3D12Resource> stats, readback;","""    ComPtr<ID3D12Resource> cp_readback;
-    bool cp_pending=false;
+    bool cp_pending=false,stats_scope=false;
     uint64_t cp_epoch=0;
     ComPtr<ID3D12Resource> stats, readback;""")
 warp("        s.readback.Reset();","        s.cp_readback.Reset(); s.cp_pending=false; s.cp_epoch=0;\n        s.readback.Reset();")
@@ -37,9 +37,12 @@ warp('#include "warp.h"', '#include "warp.h"\n#include "cp_encoding.h"')
 warp("struct Frame {","""struct Frame {
     ComPtr<ID3D12Resource> cp_color,cp_mode;
     CpEncoding cp_encoding;
+    bool scopeMask=false,cp_direct=false;
+    uint32_t scopeIndex=0;
     bool cp_inferred_depth=false;
     bool cp_active=false;""")
 warp("struct Prep {","""struct Prep {
+    bool cp_direct=false,scopeCoverage=false;
     bool cp_inferred_depth=false;
     ComPtr<ID3D12Resource> cp_src;""")
 warp("TagRing g_tags_hudless,", "std::atomic<int64_t> g_tags_cp_seen{0};\nTagRing g_tags_cp, g_tags_cp_depth, g_tags_hudless,")
@@ -92,9 +95,13 @@ warp("        if (!g_settings.hud_enable || !g_settings.hud_streamline) return;"
         if (!g_settings.hud_enable || !g_settings.hud_streamline) return;""")
 warp("bool begin_frame(Prep& p, WarpStatus& st) {",insert("cyberpunk.inc")+"\nbool begin_frame(Prep& p, WarpStatus& st) {")
 warp("    read_depth_probes(slot_index, done);","""    read_depth_probes(slot_index, done);
-    const uint64_t cp_epoch=s.cp_epoch;
+    p.cp_direct=CpEncoding::directPQ(cp_engine::is_cyberpunk(),g_settings.cp_hud,
+        typed_format(g_frame.format)==DXGI_FORMAT_R10G10B10A2_UNORM);
+    // Drop any delayed generic probe when switching to direct PQ.
+    if(p.cp_direct)s.cp_pending=false;
+    const uint64_t cp_epoch=p.cp_direct ? 0 : s.cp_epoch;
     s.cp_epoch=0;
-    unsigned cp_result=512;
+    unsigned cp_result=p.cp_direct ? 0u : 512u;
     if (s.cp_pending) {
         s.cp_pending=false;
         cp_result=255;
@@ -108,15 +115,21 @@ warp("    read_depth_probes(slot_index, done);","""    read_depth_probes(slot_in
                 logf(Log::info,"FP16 HUDless real frame %u: conversion %u (255 = rejected)",s.stats_index,cp_result&255u);
         }
     }""")
-warp("            const bool within = g_last_coverage <= g_settings.hud_max_coverage;", """            const bool within = g_last_coverage <= g_settings.hud_max_coverage;
+# Keep the delayed stats verdict tied to the measured slot, even after leaving ADS.
+warp("float g_last_coverage = -1.0f;", "float g_last_coverage = -1.0f;\nbool g_last_scope_coverage=false;")
+warp("        g_last_coverage = -1.0f;", "        g_last_coverage = -1.0f;\n        g_last_scope_coverage=false;")
+warp("        s.stats_pixels = p.w * p.h;", "        s.stats_pixels = p.w * p.h;\n        s.stats_scope=mode==4u && f.scopeMask && f.scopeIndex==p.present_index;")
+warp("st.hud_trusted = g_fg.on ? g_last_coverage <= g_settings.hud_max_coverage",
+     "st.hud_trusted = g_fg.on ? (g_last_scope_coverage || g_last_coverage <= g_settings.hud_max_coverage)")
+warp("            const bool within = g_last_coverage <= g_settings.hud_max_coverage;", """            g_last_scope_coverage=s.stats_scope;
+            const bool within = s.stats_scope || g_last_coverage <= g_settings.hud_max_coverage;
             if (cp_epoch) g_frame.cp_encoding.observe(cp_epoch,cp_result,within);""")
 warp("""    if (g_fg.on) {
         if (!p.by_index || !g_settings.hud_enable || !g_settings.hud_streamline ||""","""    const DXGI_FORMAT bb_fmt=typed_format(f.format);
-    const bool forcedCP=g_settings.cp_hud && bb_fmt==DXGI_FORMAT_R10G10B10A2_UNORM;
     const bool autoFP16=g_settings.hud_enable && g_settings.hud_streamline && bb_fmt!=kWarpFormat;
     bool cp_enabled=false;
     if(g_fg.on && !g_overlay_mode) {
-        if(forcedCP) cp_enabled=true;
+        if(p.cp_direct) cp_enabled=true;
         else if(autoFP16 && p.by_index) {
             // A recent copy is only a hint. Require an exact snapshot on each
             // real frame and fall through to generic tags immediately on a miss.
@@ -127,7 +140,11 @@ warp("""    if (g_fg.on) {
             } else cp_enabled=f.cp_active && f.color_ok && ms_since(f.color_time)<100.0;
         }
     }
-    if (f.cp_active!=cp_enabled) {
+    if (f.cp_active!=cp_enabled || f.cp_direct!=p.cp_direct) {
+        f.cp_direct=p.cp_direct;
+        f.scopeMask=false;
+        if(cp_enabled && p.cp_direct)
+            logf(Log::info,"CP2077 HDR10: direct PQ mode 0, encoding probe and mode readback disabled");
         if (f.cp_inferred_depth) f.depth_ok=f.character_ok=f.cp_inferred_depth=false;
         f.cp_active=cp_enabled;
         f.cp_encoding=CpEncoding{};

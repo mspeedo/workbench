@@ -5,36 +5,99 @@
 #include "src/input_fusion.h"
 #include "src/cp_encoding.h"
 #include "src/cp_tracking.h"
+#include "src/cp_owners.h"
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
+#include "src/cp_profile.h"
 int main() {
     {
+        using namespace r2w::cp_profile;
+        static_assert(lookup(0x6B0DCF48,0x06BBF000)==&pc251);
+        static_assert(!lookup(pc251.timestamp+1,pc251.imageSize));
+        static_assert(!lookup(pc251.timestamp,pc251.imageSize-1));
+        static_assert(fits(256,252,4) && !fits(256,253,4) && !fits(256,0xffffffff,4));
+        static_assert(pc251.frame.gap==4 && pc251.frame.width()==31);
+        constexpr auto pattern=site("test",8,"\x48\x00",2,"\xff");
+        const uint8_t bytes[]={0,0x48,0,9,8,0xff,0x48,0,7,6,0xff};
+        Matches hits;
+        hits.scan(pattern,bytes,5,7);
+        assert(!hits.count);
+        hits.scan(pattern,bytes,6,7);
+        assert(hits.count==1 && hits.first==8);
+        hits.scan(pattern,bytes+6,5,13);
+        assert(hits.count==2);
+        Matches duplicate;
+        duplicate.scan(pattern,bytes,sizeof(bytes),7);
+        assert(duplicate.count==2 && duplicate.first==8);
+    }
+    {
         using namespace r2w::cp_tracking;
-        Offset o;
-        assert(o.select(100,1)==0 && o.lastToken==99);
-        assert(o.select(101,4)==-1); // already used
-        assert(o.select(102,0)==-1); // no fresh geometry
-        assert(o.select(103,2)==-1);
-        assert(o.select(103,2)==-1); // duplicate present
-        assert(o.select(104,3)==-1);
-        assert(o.select(105,3)==1 && o.lastToken==105);
-        assert(o.select(106,3)==1);
-        assert(o.select(121,3)==1); // stutter retains the learned offset
-        o.resume(); // vehicle exit with a restarted token sequence
-        assert(o.select(2,3)==1 && o.lastToken==2);
-        // Old ring entries coexist with the normal offset after driving.
-        assert(o.select(10,5)==-1);
-        assert(o.select(11,5)==-1);
-        assert(o.select(12,5)==0 && o.lastToken==11);
-        o.resume();
-        assert(o.select(20,10)==-1 && o.select(21,10)==-1);
-        o.resume(); // discard partial votes
-        assert(o.select(22,10)==-1 && o.select(23,10)==-1);
-        assert(o.select(24,10)==1);
-        o={};
-        assert(o.select(0xffffffffu,1)==0);
-        assert(o.select(0,1)==0 && o.lastToken==0xffffffffu);
-        assert(o.select(1,1)==0 && o.lastToken==0);
+        struct Cam {uint64_t stamp;};
+        Owners<Cam> owners;
+        Owners<Cam>::Root hit{};
+        int controllers[3]{},refs[3]{};
+        Identity a{reinterpret_cast<void*>(uintptr_t(0x10000)),refs};
+        Identity b{reinterpret_cast<void*>(uintptr_t(0x1000010000ull)),refs+1};
+        assert(owners.slot(a.widget)==owners.slot(b.widget));
+        owners.update(controllers,a,true,{10},10);
+        owners.update(controllers+1,b,true,{12},12);
+        assert(owners.roots.size()==2 && owners.find(a.widget,13,hit) && hit.id.same(a));
+        owners.update(controllers+1,b,false,{},14);
+        assert(owners.possible(a.widget) && owners.find(a.widget,14,hit) && !owners.find(b.widget,14,hit));
+        owners.update(controllers,a,true,{},15);
+        assert(owners.find(a.widget,16,hit) && hit.ui.stamp==10);
+        owners.update(controllers,b,true,{17},17);
+        assert(!owners.find(a.widget,18,hit) && owners.find(b.widget,18,hit) && owners.epoch==1);
+        Identity recycled{b.widget,refs+2};
+        owners.update(controllers+2,recycled,true,{19},19);
+        owners.update(controllers,b,false,{},20);
+        assert(owners.find(b.widget,20,hit) && hit.id.same(recycled));
+        assert(!owners.find(b.widget,369,hit));
+        owners.clear();
+        assert(!owners.possible(a.widget) && owners.current.empty());
+        static_assert(logicKind(cname("DamageDigitLogicController"))==Kind::Damage);
+        static_assert(logicKind(cname("AccumulatedDamageDigitLogicController"))==Kind::Total);
+        static_assert(logicKind(cname("ChatterLineLogicController"))==Kind::Chatter);
+        static_assert(logicKind(cname("SubtitlesGameController"))==Kind::None);
+        static_assert(logicKind(cname("gameuiBaseMinimapMappinController"))==Kind::None);
+        static_assert(nameplate(cname("gameuiNpcNameplateGameController")));
+        static_assert(!nameplate(cname("gameuiProjectedHUDGameController")));
+        InkPair pair;
+        assert(pair.take(13202,3));
+        for(unsigned n=13203;n<13215;++n)assert(!pair.take(n,2));
+        for(unsigned n=13215;n<13435;++n)assert(pair.take(n,3));
+        assert(!pair.take(13435,14));
+        assert(pair.take(13436,3) && !pair.take(13436,3));
+        assert(pair.take(0xffffffffu,1) && pair.take(0,1));
+        pair={};
+        assert(!pair.take(0,0) && pair.take(0,1));
+        Regions batch;
+        for(int i=0;i<1000;++i)batch.append(float(i),1,2,3,true,Kind::Damage);
+        assert(batch.count==64 && batch.extras==64);
+        for(int i=0;i<255;++i)batch.append(float(i),2,3,4,false,Kind::Mappin);
+        assert(batch.count==256 && batch.extras==1);
+        batch.append(0,1,2,3,false,Kind::Plate);
+        assert(batch.count==256 && batch.extras==0);
+        for(auto& region:batch.regions)assert(!region.extra);
+        batch={};
+        for(int i=0;i<8;++i)batch.append(1,2,3,4,true,Kind::Chatter);
+        assert(batch.count==1 && batch.extras==1 && batch.regions[0].chatter);
+        // Identical and nested copies collapse. Overlapping and disjoint
+        // boxes keep the original union without copying static pixels in gaps.
+        struct Box {unsigned left,top,right,bottom;};
+        Box boxes[8];
+        unsigned used=0;
+        appendCopy(boxes,used,Box{1,1,4,4});
+        appendCopy(boxes,used,Box{8,8,11,11});
+        appendCopy(boxes,used,Box{2,2,3,3});
+        appendCopy(boxes,used,Box{1,1,4,4});
+        assert(used==2);
+        appendCopy(boxes,used,Box{3,3,6,6});
+        assert(used==3);
+        appendCopy(boxes,used,Box{0,0,7,7});
+        assert(used==2);
+        appendCopy(boxes,used,Box{0,0,11,11});
+        assert(used==1 && boxes[0].right==11);
         Recovery r;
         assert(r.trip(1000) && !r.ready(2499) && r.ready(2500));
         r.resumed(2500);
@@ -55,15 +118,45 @@ int main() {
     {
         using namespace r2w::cp_sight;
         constexpr Id size=(Id(3440)<<32)|1440;
-        assert(shaderPlane(sightPS)==0 && shaderPlane(glassPS)==1 && shaderPlane(0)==-1);
-        assert(shaderTarget({sightPS,Indexed,3440,1440,10},1,size));
-        assert(shaderTarget({glassPS,Draw,2293,960,10},1,size));
-        assert(!shaderTarget({0,Draw,3440,1440,10},1,size));
-        assert(!shaderTarget({sightPS,Draw,2293,960,10},1,size));
-        assert(!shaderTarget({glassPS,Indexed,2293,960,10},4,size));
-        assert(!shaderTarget({sightPS,Draw,3440,1440,24},1,size));
+        using namespace r2w::cp_profile;
+        for(auto ps:{sightPS,sightDiscardPS,glassPS,glassDiscardPS,glassBonePS,glassBoneDiscardPS}){
+            const auto o=classify(ps);
+            assert(o!=Optic::None);
+            assert(shaderPlane(o)==((ps==sightPS || ps==sightDiscardPS)?0u:1u));
+            assert(shaderTarget({o,Indexed,3440,1440,10},1,size));
+            assert(shaderTarget({o,Draw,2293,960,10},1,size)==(ps!=sightPS));
+            assert(!shaderTarget({o,Indexed,3440,1440,10},4,size));
+            assert(!shaderTarget({o,Draw,3440,1440,24},1,size));
+            assert(!shaderTarget({o,Draw,0,1440,10},1,size));
+        }
+        for(auto ps:{0ull,0xe1adfd9d43a5c977ull,0x549085667c6003e4ull,
+                     0x6e00894ef6d5fb18ull,0x89a4f158793ad15full}){
+            assert(classify(ps)==Optic::None);
+            assert(!shaderTarget({classify(ps),Draw,3440,1440,10},1,size));
+        }
+        assert(!shaderTarget({Optic::LineDiscard,Draw,1024,1024,10},1,size));
+        assert(!shaderTarget({Optic::LineDiscard,Draw,6880,2880,10},1,size));
+        assert(!shaderTarget({Optic::LineDiscard,Draw,2293,960,10},1,0));
     }
     {
+        for(unsigned bits=0;bits<8;++bits)
+            assert(r2w::CpEncoding::directPQ((bits&1)!=0,(bits&2)!=0,(bits&4)!=0)==(bits==7));
+        using r2w::CpEncoding;
+        assert(CpEncoding::fullscreenScope(true,true,true,2,.21572f));
+        assert(!CpEncoding::fullscreenScope(true,false,true,2,.21572f));
+        assert(!CpEncoding::fullscreenScope(false,true,true,2,.21572f));
+        assert(!CpEncoding::fullscreenScope(true,true,false,2,.21572f));
+        assert(!CpEncoding::fullscreenScope(true,true,true,1,.21572f));
+        assert(!CpEncoding::fullscreenScope(true,true,true,2,.05f));
+        assert(!CpEncoding::fullscreenScope(true,true,true,2,.35f));
+        assert(CpEncoding::scopeCoverage(true,42,42,42,42,false));
+        assert(CpEncoding::scopeCoverage(true,42,42,42,43,true));
+        assert(!CpEncoding::scopeCoverage(false,42,42,42,42,false));
+        assert(!CpEncoding::scopeCoverage(true,42,41,42,42,false));
+        assert(!CpEncoding::scopeCoverage(true,42,42,41,43,true));
+        assert(!CpEncoding::scopeCoverage(true,42,42,42,44,true));
+        assert(!CpEncoding::scopeCoverage(true,42,42,42,43,false));
+        assert(CpEncoding::scopeCoverage(true,UINT32_MAX,UINT32_MAX,UINT32_MAX,0,true));
         r2w::CpEncoding c;
         assert(c.begin(1,false)==255);
         c.observe(1,2,true);

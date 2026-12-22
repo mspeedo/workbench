@@ -24,13 +24,11 @@ inline std::atomic<bool> enabled{false};
 inline std::atomic<uint64_t> outputSize{0};
 inline std::atomic<int64_t> heartbeat{0};
 inline std::atomic<unsigned> pending{0};
-inline std::atomic<unsigned> captured[2]{},shown[2]{},missed{0};
 inline bool live(){
     const auto t=heartbeat.load(std::memory_order_relaxed);
     return enabled.load(std::memory_order_relaxed) && t && ms_since(t)<100.;
 }
 inline void release(){
-
     heartbeat=0;
     std::lock_guard<std::mutex> l(lock);
     for(auto& set:pool) for(auto& entry:set) entry.reset();
@@ -44,13 +42,18 @@ inline void submitted(uint64_t list){
 }
 // A real picture owns both layers. Interpolated pictures use its preceding real token.
 // The slot keeps the lease until its GPU fence completes.
-inline Ref pick(unsigned plane,uint32_t index){
+inline void pick(uint32_t index,Ref (&layers)[2]){
+    // Snapshot both planes under one lock, including on generated frames.
     std::lock_guard<std::mutex> l(lock);
-    for(auto& r:pool[plane])
-        if(r && r->index==index && r->submitted && ms_since(r->stamp)<120.){
-            ++shown[plane]; return r;
+    for(unsigned plane=0;plane<2;++plane){
+        layers[plane].reset();
+        for(const auto& r:pool[plane]){
+            if(r && r->index==index && r->submitted && ms_since(r->stamp)<120.){
+                layers[plane]=r;
+                break;
+            }
         }
-    return {};
+    }
 }
 // Append only to the same open recording, camera frame and plane.
 inline Ref appendLayer(unsigned plane,uint32_t index,uint64_t list,unsigned w,unsigned h,bool additive=false){
@@ -98,7 +101,6 @@ inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,un
     auto& r=**slot;
     r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;r.additive=additive;
     ++pending;
-    ++captured[plane];
     return *slot;
 }
 }

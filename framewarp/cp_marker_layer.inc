@@ -6,7 +6,11 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
     cp_engine::MarkerList list;
     // ink paint records the latest Streamline index while preparing UI.
     // Offset geometry and its projection together, never the displayed scene.
-    if(!cp_engine::marker_regions(p.present_index,list)) return false;
+    p.markerStage=2;
+    if(!cp_engine::marker_regions(p.present_index,list,p.markerAvailable)) return false;
+    p.markerStage=3;
+    p.markerSource=list.token;
+    p.markerCandidates=list.count;
     const float w=float(p.w),h=float(p.h);
     const bool valid=list.width>0 && list.height>0 && std::abs(list.width*h/(list.height*w)-1.f)<.03f;
     const float sx=valid?w/list.width:1.f,sy=valid?h/list.height:1.f;
@@ -16,7 +20,7 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         logf(Log::info,"CP world marker canvas %.0fx%.0f -> output %.0fx%.0f (scale %.4f, %.4f, %s)",
              list.width,list.height,w,h,sx,sy,valid?"matched":"unscaled");
     }
-    D3D12_BOX boxes[256]{};
+    D3D12_BOX boxes[256];
     unsigned used=0;
     UINT left=p.w,top=p.h,right=0,bottom=0;
     // Text records supply the baseline/translation but no glyph extents.
@@ -26,7 +30,7 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         float x=a.x0*sx,y=a.y0*sy,r=a.x1*sx,b=a.y1*sy;
         if(a.text) {
             float scale=h/1440.f;
-            x-=58*scale; r+=110*scale;
+            x-=(a.chatter?155:58)*scale; r+=(a.chatter?260:110)*scale;
             y-=32*scale; b+=42*scale;
         }
         if(!(r>x && b>y && r-x<w*.18f && b-y<h*.22f)) continue;
@@ -43,14 +47,13 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         UINT rr=UINT(std::ceil(std::clamp(r+padX,0.f,w)));
         UINT bb=UINT(std::ceil(std::clamp(b+padY,0.f,h)));
         if(l>=rr || t>=bb) continue;
-        // Repeated glyphs in a batch can share identical ink bounds.
-        if(used && boxes[used-1].left==l && boxes[used-1].top==t &&
-           boxes[used-1].right==rr && boxes[used-1].bottom==bb) continue;
         left=std::min(left,l); top=std::min(top,t);
         right=std::max(right,rr); bottom=std::max(bottom,bb);
-        boxes[used++]={l,t,0,rr,bb,1};
+        cp_tracking::appendCopy(boxes,used,D3D12_BOX{l,t,0,rr,bb,1});
     }
     if(!used) return false;
+    p.markerBoxes=used;
+    p.markerStage=4;
     if(!f.markerHUD) f.markerHUD=make_texture(p.w,p.h,kWarpFormat,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                               kAllSrv,L"CP2077 world marker HUD");
     if(!f.markerHUD) return false;

@@ -1,7 +1,7 @@
-# Reticle capture and composition for the two confirmed shaders.
+# Reticle capture and composition for the two optical layers.
 for name in ("cp_holo.h", "cp_holo.inc", "cp_optic.h"):
     Path("src",name).write_text(insert(name),encoding="utf-8")
-cp_after("warp.cpp", '#include "cp_engine.h"', '#include "cp_holo.h"')
+cp_after("warp.cpp", '#include "cp_engine.h"', '#include "cp_holo.h"\n#include "cp_optic.h"')
 cp_after("warp.cpp", "struct Slot {", "    cp_holo::Ref holo[2];")
 cp_after("warp.cpp","        s.cp_readback.Reset(); s.cp_pending=false; s.cp_epoch=0;",
          "        for (auto& layer:s.holo) layer.reset();")
@@ -57,24 +57,32 @@ cp_after("../tools/check_shaders.cpp","    ComPtr<ID3D12RootSignature> cs_rs, gf
         if(!pane || h::appendLayer(1,97,7,48,24)!=pane ||
            h::appendLayer(1,97,7,64,32))return 1;
         h::submitted(7);
-        if(h::pending.load() || h::pick(0,97)!=batch || h::pick(1,97)!=pane)return 1;
+        h::Ref picked[2];
+        h::pick(97,picked);
+        if(h::pending.load() || picked[0]!=batch || picked[1]!=pane)return 1;
         h::release();
         auto a=h::reserve(dev.Get(),0,101,64,32,1);
         auto b=h::reserve(dev.Get(),1,101,48,24,2);
-        if(!a || !b || h::pick(0,101) || h::pick(1,101)) return 1;
+        h::pick(101,picked);
+        if(!a || !b || picked[0] || picked[1]) return 1;
         if(h::appendLayer(1,101,2,48,24)!=b || h::appendLayer(1,101,1,48,24))return 1;
         if(h::appendLayer(0,101,1,64,32)!=a || h::appendLayer(1,101,1,64,32))return 1;
 
         h::submitted(1);
         if(h::appendLayer(0,101,1,64,32))return 1;
-        if(h::pick(0,101)!=a || h::pick(1,101) || h::pick(0,100)) return 1;
+        h::pick(101,picked);
+        if(picked[0]!=a || picked[1]) return 1;
+        h::pick(100,picked);
+        if(picked[0] || picked[1])return 1;
         h::submitted(2);
         if(h::appendLayer(1,101,2,48,24))return 1;
-        if(h::pick(1,101)!=b || h::reserve(dev.Get(),1,101,48,24,2)) return 1;
+        h::pick(101,picked);
+        if(picked[0]!=a || picked[1]!=b || h::reserve(dev.Get(),1,101,48,24,2)) return 1;
         auto next=h::reserve(dev.Get(),0,104,64,32,3);
         if(!next || next==a) return 1;
         h::release();
-        if(h::pick(0,101)) return 1;
+        h::pick(101,picked);
+        if(picked[0] || picked[1]) return 1;
         std::puts("Holo FP16 targets, pairing and lease checks passed");
     }""")
 
@@ -107,11 +115,11 @@ warp("    View submitted;\n    if (!big_ui && timed) {",'''    unsigned sightFla
     const bool sightAvailable=sightOn && f.cp_active && p.by_index && !big_ui && ensureSightPipeline(bbd.Format);
     if(sightAvailable){
         const uint32_t token=p.present_index-(p.generated?1u:0u);
+        cp_holo::pick(token,s.holo);
         for(unsigned i=0;i<2;++i){
             auto& layer=s.holo[i];
-            layer=cp_holo::pick(i,token);
             if(!layer)continue;
-            if(!i && (layer->w!=w || layer->h!=h)){layer.reset();continue;}
+            if(!i && !cp_sight::compatibleOutline(layer->w,layer->h,w,h)){layer.reset();continue;}
             write_srv(p.base+kBlitSrv+5+i,layer->texture.Get(),kWarpFormat);
             sightFlags|=16u<<i;
             if(layer->additive)sightFlags|=1u<<(i?31:19);

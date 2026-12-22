@@ -11,6 +11,7 @@
 //
 // Camera profile / REDengine quaternion math adapted from chasmlol/reflex2-framewarp-reshade (MIT).
 #pragma once
+#include "cp_profile.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -121,7 +122,7 @@ inline bool translate_eye(const CamPose& pose, const Axes& from, const Axes& to,
     const double offsets[3] = {d.x, d.y, d.z};
     int32_t out[3];
     for (int k = 0; k < 3; ++k) {
-        const double n = std::round(double(xyz[k]) + offsets[k] * 131072.0);
+        const double n = std::round(double(xyz[k]) + offsets[k] * cp_profile::abi251::fixedScale);
         if (!(n >= double(INT32_MIN) && n <= double(INT32_MAX))) return false;
         out[k] = static_cast<int32_t>(n);
     }

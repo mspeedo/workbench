@@ -5,12 +5,18 @@ Texture2D<float4> glassTex : register(t1);
 RWByteAddressBuffer packet : register(u0);
 cbuffer Prep : register(b0) {
     uint2 dims; uint flags; uint capacity;
-    uint2 glassSize;
+    uint2 glassSize,outlineSize;
 };
 groupshared uint occupied;
 groupshared uint address;
-float4 glassAt(int2 p){
-    return glassTex.Load(int3(clamp(p,int2(0,0),int2(glassSize)-1),0));
+float4 scaledAt(Texture2D<float4> tex,uint2 pixel,uint2 src){
+    float2 uv=(float2(pixel)+0.5)*float2(src)/float2(dims)-0.5;
+    int2 p=int2(floor(uv)),hi=int2(src)-1;
+    int2 lo=clamp(p,int2(0,0),hi);
+    hi=clamp(p+1,int2(0,0),hi);
+    float2 f=frac(uv);
+    return lerp(lerp(tex.Load(int3(lo,0)),tex.Load(int3(hi.x,lo.y,0)),f.x),
+                lerp(tex.Load(int3(lo.x,hi.y,0)),tex.Load(int3(hi,0)),f.x),f.y);
 }
 [RootSignature(RS)]
 [numthreads(16,16,1)]
@@ -19,14 +25,11 @@ void main(uint3 id:SV_DispatchThreadID, uint3 tile:SV_GroupID, uint lane:SV_Grou
     GroupMemoryBarrierWithGroupSync();
     float4 a=0,b=0;
     if(all(id.xy<dims)){
-        [branch] if(flags & 16u)a=outlineTex.Load(int3(id.xy,0));
-        [branch] if(flags & 32u){
-            float2 uv=(float2(id.xy)+0.5)*float2(glassSize)/float2(dims)-0.5;
-            int2 p=int2(floor(uv));
-            float2 f=frac(uv);
-            b=lerp(lerp(glassAt(p),glassAt(p+int2(1,0)),f.x),
-                   lerp(glassAt(p+int2(0,1)),glassAt(p+1),f.x),f.y);
+        [branch] if(flags & 16u){
+            [branch] if(all(outlineSize==dims))a=outlineTex.Load(int3(id.xy,0));
+            else a=scaledAt(outlineTex,id.xy,outlineSize);
         }
+        [branch] if(flags & 32u)b=scaledAt(glassTex,id.xy,glassSize);
     }
     if(any(a)||any(b))InterlockedOr(occupied,1u);
     GroupMemoryBarrierWithGroupSync();

@@ -59,12 +59,15 @@ Angles are in radians. Mouse counts are relative to the start, sampled at the fr
 
 Under **Game-specific**, enable **Cyberpunk 2077 enhancements** (`Cyberpunk2077HUD`, default off) for Cyberpunk 2077. All engine hooks are gated to `Cyberpunk2077.exe` with zero hooks or overhead in other games. Engine signatures and native 2.51 camera tracking are adapted from [chasmlol/reflex2-framewarp-reshade](https://github.com/chasmlol/reflex2-framewarp-reshade) (MIT License).
 
+Native hooks require a verified executable profile. On an unknown build, the addon logs the PE timestamp, image size and signature candidates once when enhancements are enabled. Draw Ahead, weapon plane correction, live look, camera tracking and world marker capture stay off. Generic FrameWarp, MFG, HDR HUD composition and shader-based reticle matching remain independent.
+
 * **Draw Ahead** (`CyberpunkDrawAhead`, `0%–150%`, default `1.00` = `100%`): Rotates Cyberpunk's world render camera ahead before rendering using live 1000 Hz mouse counts and short-window velocity, so the engine itself renders the turn ahead. The applied lead is matched against Streamline constants and cancelled identically in Fresh Mouse Sampling, `mouse_view`, and `camera::step()`, shrinking Latewarp's remaining warp and dramatically reducing disocclusion blur behind the gun and at screen edges with zero double-rotation or sudden-stop overshoot.
 * **Keep weapon steady during Draw Ahead** (`CyberpunkGunStill`, default on): Restores REDengine's weapon rendering planes (`ERenderingPlane` cameras 2 and 3) back to the un-predicted game rotation while the world renders ahead, keeping the first-person weapon and arms rock-steady.
 * **Live look & ADS zoom sensitivity** (`CyberpunkNativeLook`, default on): Reads exact per-count sensitivity and live ADS zoom directly from Cyberpunk's look code so hip-fire and zoomed aim stay calibrated immediately without waiting for multi-frame camera stretches.
-* **Native 2.51 camera mode tracking**: On Cyberpunk 2077 PC 2.51, tracks First Person, Third Person, Driving, and Transition cameras so Draw Ahead pauses cleanly during cutscenes/transitions and orbits third-person/vehicle cameras around their anchor (gracefully falls back to First Person on other patches).
-* **World marker fix** (`CyberpunkWorldMarkerFix`, default on) tracks world icons and distance labels on Cyberpunk 2077 PC 2.51 with HDR10, frame generation and in-game presentation. The addon normally pairs the previous ink geometry and camera with the real HUD. It switches token offsets after three consecutive advancing matches, cleans generated marker copies and redraws markers after Latewarp. Only a successful split from the adjacent real frame can identify stationary HUD pixels. Vehicle pause suspends marker collection. Resuming clears stale captures and retains the learned token offset. After 64 caught marker faults within one second, capture retries after 1.5 seconds and then 5 seconds. A third burst triggers a safety stop until you toggle the fix off and on. A minute of uninterrupted operation restores the retry budget. It checks the executable and hook signatures before installation. Turn off and restart to skip installation entirely.
-* **Reproject clean scene under HUD** (`CyberpunkCleanHUD`, default on) uses camera rotation to align the last real HUDless scene with the generated view behind translucent HUD pixels. Independently moving objects can still differ from the generated scene.
+* **Native 2.51 camera mode tracking**: On Cyberpunk 2077 PC 2.51, tracks First Person, Third Person, Driving, and Transition cameras so Draw Ahead pauses cleanly during cutscenes/transitions and orbits third-person/vehicle cameras around their anchor (falls back to First Person if the tracker fails validation on a supported build).
+* **World marker fix** (`CyberpunkWorldMarkerFix`, default on) tracks world icons, distances, projected NPC nameplates, damage numbers and overhead chatter on Cyberpunk 2077 PC 2.51 with HDR10, frame generation and in-game presentation. Real HUD N uses fresh ink geometry and its camera from token N−1 only. A missing match skips the marker split for that group without waiting. The add-on cleans generated copies and redraws markers after Latewarp. Vehicle pause clears stale captures on resume. A change of painted widget ownership invalidates stationary HUD history. Damage and chatter use up to 64 of 256 regions and yield to icons and nameplates. Text bounds are approximate, especially for long lines. After 64 caught marker faults within one second, capture retries after 1.5 seconds and then 5 seconds. A third burst triggers a safety stop until you toggle the fix off and on. A minute of uninterrupted operation restores the retry budget. It checks the executable and hook signatures before installation. Turn off and restart to skip installation entirely.
+* **Reproject clean scene under HUD** (`CyberpunkCleanHUD`, default on) uses camera rotation to align the last real HUDless scene with the generated view behind translucent HUD pixels. On Cyberpunk HDR10, pixels covered by the first-person near-exclusion mask keep the ordinary generated-frame reconstruction. Rotated samples touching the weapon also use that fallback. This leaves marker cleanup independent. Independently moving objects can still differ from the generated scene.
+* **Cyberpunk HDR10** uses the FP16 HUDless scene directly as PQ (mode 0) when enhancements are enabled in Cyberpunk2077.exe. This skips encoding discovery and its mode readback. Generic FP16 matching still uses automatic discovery. The separate HUD coverage measurement remains active.
 * **Static HUD contour reduction** (`CyberpunkHUDContours`, default 85%) limits high-contrast edges caused by approximate HUD opacity. Lower values retain more background motion. At 100%, covered pixels show the real-frame image and scenery behind translucent panels may lag. Both HUD settings use the existing HDR10 composition passes without DXIL modification.
 * **Apply recommended Cyberpunk 2077 settings** button: One-click preset under **Game-specific → Cyberpunk 2077 enhancements** that sets every option to the recommended Cyberpunk 2077 HDR10 + MFG configuration (including Draw Ahead `100%`), turns OFF generic HUD/weapon switches overridden by the Cyberpunk fixes (avoiding generic HUD scan overhead), and immediately saves `Reflex2Warp.ini`.
 
@@ -73,7 +76,16 @@ For a quick verification, enable **Advanced → Debug → Tint the HUD (magenta)
 When enabled, Cyberpunk depth recovery can use a camera sample up to 10 ms old for unindexed depth tags. Explicit game tags take priority. Inferred tags require a matching camera timestamp and frame index and stay within their MFG group. The extended DLSS fallback window requires a matched camera and the active Cyberpunk fix. Near exclusion border expands the mask by 0–8 pixels. The recommended preset selects 4 pixels.
 
 
-**Reticle fix** is on by default inside Cyberpunk 2077 enhancements. Use HDR10, MFG and in-game presentation. The addon captures compatible direct draws for pixel shaders `2bc195f5914f892b` and `4e06662ffd634267`. It prepares sparse tiles before Latewarp and reuses them on generated frames. The world stays free to move behind the optic.
+**Reticle fix** is on by default inside Cyberpunk 2077 enhancements. Use HDR10, MFG and in-game presentation. At high zoom, Reticle fix automatically accepts full-screen HUD coverage on the matching real frame and its generated frames. Per-pixel transparency stays active. Turning Reticle fix off restores the normal coverage limit.
+
+The addon captures compatible direct draws for six Cyberpunk 2.51 pixel shaders. It prepares sparse tiles before Latewarp and reuses them on generated frames. The world stays free to move behind the optic.
+
+| Layer | Original shader | Additional variants from the 2.51 cache |
+| --- | --- | --- |
+| Reticle | `2bc195f5914f892b` | `03e43535a2ca72c0` |
+| Skinned glass | `4e06662ffd634267` | `fa8298f841c60fcb`, `a88f2632731fc3a9`, `a057acdaca3e1533` |
+
+The original reticle requires output resolution. The discard variant can also use a smaller target with the same aspect ratio. Each layer accepts one target size per frame. Incompatible draws remain native. Static glass meshes and physical `glass_scope` draws are excluded. Coverage depends on the shaders used by each optic.
 
 **Reticle brightness** and **Glass brightness** control emission in the nonlinear HDR blend. Both default to 300 nits for unit white over black and range from 0 to 2000. Actual luminance depends on shader output. The captured layer preserves coverage if any contributing draw uses non-additive blending. The preset resets both values to 300. Settings persist as `CyberpunkReticleNits` and `CyberpunkGlassNits`.
 
@@ -85,3 +97,20 @@ Turning the checkbox off stops new captures and reticle composition. Submitted r
 In Advanced > Frame generation and artefacts, choose Black side bars. Off is the default. Manual sets the same pixel width on both sides. Auto estimates the maximum horizontal exposure for FG rotation using the field of view, output aspect ratio and angle limits. It rounds up in eight-pixel steps and leaves two pixels for filtering. It does not follow individual mouse movements. Changes in FOV, resolution or warp settings may change Auto width. Manual stays fixed, subject to the 25% per-side safety cap. With edge blur off, manual bars enable the wider horizontal turn limit only when their width covers the automatic estimate. Bars alone never raise the vertical turn limit.
 
 The addon clears the strips to opaque black and restricts the final draw to the center without rescaling. HUD pixels under the bars are hidden. The bars apply while FrameWarp is presenting and can disappear when paused or in menus. They do not address top/bottom artifacts, translation, or all non-FG warps. Use Manual if necessary. INI keys are SideBars (0 off, 1 manual, 2 auto) and SideBarPixels (default 160 per side).
+
+### World marker trace
+
+The optional CSV records collection state in `wm_active`. The last CPU stage
+in `wm_stage` is 0 outside the path, 1 awaiting capture, 2 seeking geometry,
+3 filtering regions, 4 preparing a texture, 5 checking continuity or 6 ready
+to redraw. `wm_flags` includes 256 for the split, 4096 for generated cleanup
+and 8192 for endpoint repair. A GPU coverage check can still reject the draw.
+On real capture attempts `wm_source` identifies the selected ink token,
+`wm_regions` and `wm_boxes` count inputs and copy boxes, and `wm_available`
+uses bits 1, 2, 4 and 8 for offsets −1, 0, −2 and +1. Only −1 is eligible.
+
+### Supporting a new Cyberpunk executable
+
+Start with the CP2077 entries in ReShade.log. Check each candidate against the new executable, including function prototypes, object layouts, camera vtable targets and both ink tables. Add the verified fingerprint and addresses to `cp_profile.h` and register the profile in `lookup`. Reuse `abi251` only for compatible layouts. Verify reticle shader IDs separately if the game changes its shaders.
+
+On a recognized build the addon checks the expected addresses first. Only the four long camera and look signatures can relocate automatically, and only on a unique match without a detected entry jump. Vehicle and marker hooks require exact addresses. Validate fast turns with markers entering view, static HUD overlap, ADS, vehicle entry and exit, and switching FrameWarp back on with MFG running.

@@ -92,22 +92,32 @@ both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch]
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;","""    ComPtr<ID3D12Resource> markerHUD;
     float markerBounds[4]{};
     bool markerValid=false;
+    unsigned splitEpoch=0;
     uint32_t markerToken=0;
     camera::Pose markerPose{};
     cp_engine::MarkerCamera markerUI{};
     float markerYaw=0,markerPitch=0;""")
 cp_after("warp.cpp","        f.cp_active=cp_enabled;", "        f.markerValid=false;")
-cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0;")
+cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0,markerCandidates=0,markerBoxes=0,markerStage=0,markerSource=0,markerAvailable=0;")
+# Prep is local to this presentation. Never borrow a previous mask or a
+# generic character mask when the first-person depth pass did not run.
+cp_after("warp.cpp","    unsigned markerFlags=0,markerCandidates=0,markerBoxes=0,markerStage=0,markerSource=0,markerAvailable=0;",
+         "    ID3D12Resource* nearExclusion=nullptr;")
+cp_after("warp.cpp","        L->SetPipelineState(g_dev.pso_near_mask.Get());",
+         "        p.nearExclusion=mask_target;")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
 cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && !g_settings.debug_view &&
        g_settings.cp_world_markers && cp_engine::markers_active()) {
+        p.markerStage=1;
         if(p.cp_src && p.cam_match==2 && p.cam.index==p.present_index) captureMarkerHUD(p,f);
+        if(f.markerValid)p.markerStage=5;
         if(f.markerValid && f.markerToken==f.color_index && f.mask_index==f.color_index &&
            (p.cp_src || (p.generated && p.present_index==f.markerToken+1)) &&
            markerCamera(p.slot->matrix_ptr,*markerCam,f,p)) {
+            p.markerStage=6;
             p.markerFlags=256u;
             if(p.generated) {
                 p.markerFlags|=4096u;
@@ -116,6 +126,9 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    
             g_dev.dev->CreateShaderResourceView(f.mask_count.Get(), &count, cpu_at(p.base+kBlitSrv+3));
         }
     }
+    // Apply the same coverage decision to extraction and final marker redraw.
+    p.scopeCoverage=CpEncoding::scopeCoverage(cp_frac && f.scopeMask && g_settings.cp_reticle && p.by_index,
+        f.scopeIndex,f.mask_index,f.color_index,p.present_index,p.generated);
     // Compose-only bits 16..22, never passed to the final marker draw.
     unsigned hudFlags=frac_hud && markerCam
         ? (unsigned(g_settings.cp_contours)<<16) : 0u;
@@ -123,6 +136,10 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    
        f.mask_index==f.color_index && g_settings.cp_clean_hud &&
        (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
         hudFlags|=32768u;
+    // Compose t5 and final blit t5 live in separate descriptor tables.
+    auto* exclusion=(hudFlags & 32768u) && p.cp_direct ? p.nearExclusion : nullptr;
+    if(exclusion)hudFlags|=16384u;
+    write_srv(table+5,exclusion,kMaskFormat);
     write_srv(table+8, p.markerFlags ? f.markerHUD.Get() : (frac_hud && previous ? f.previous_ui.Get() : nullptr),
               p.markerFlags ? kWarpFormat : kMaskFormat);""")
 # When splitting markers, composite static HUD once in the final blit.
@@ -143,10 +160,26 @@ both(marker_start, """    // Fixed screen coordinates, premultiplied PQ includin
 # Only the sight variant contains sight_over. Draw the marker last in both variants.
 path=Path("src/shaders.h")
 plain,sight=path.read_text(encoding="utf-8").split("constexpr const char* kSightBlit =")
+# Only kBlit compiles ps_compose. Keep the sight variant's t5 for its outline.
+decl="Texture2D<float4> marker_hud : register(t8);"
+repair="                bool repair=underHUD || isMarker;"
+assert plain.count(decl)==plain.count(repair)==1
+plain=plain.replace(decl,decl+"\nTexture2D<float> clean_exclusion : register(t5);")
+plain=plain.replace(repair,"""                // Keep the ordinary generated-frame reconstruction at the
+                // weapon and wherever the rotated sample would copy it into
+                // the world. The independent marker repairs below still run.
+                [branch] if(underHUD && !isMarker && (mask_flags & 16384u)!=0) {
+                    underHUD=clean_exclusion.Load(p)<0.5;
+                    [branch] if(underHUD && w>0 && all(uv>=0) && all(uv<1))
+                        underHUD=clean_exclusion.SampleLevel(linear_clamp,uv,0)==0;
+                }
+"""+repair)
 assert sight.count(marker_start)==1
 path.write_text(plain+"constexpr const char* kSightBlit ="+sight.replace(marker_start,sight_call+"\n"+marker_start),encoding="utf-8")
 warp("in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud)",
      "in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud && !p.markerFlags)")
+warp("gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode,",
+     "gpu_at(table), !f.native_ui && !p.scopeCoverage, f.mask_slot, previous, g_overlay_mode,")
 warp("frac_hud ? (4u | (real_hudless ? 8u : 0u))", "frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u))")
 cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u)) : 0u);",
          """    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,f.markerBounds,16);
@@ -159,7 +192,7 @@ cp_after("warp.cpp","    const bool sightOnly=!warped && sightFlags;", """
     write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);
 """)
 warp("                        true,0,false,false,sightFlags);",
-     "                        p.markerFlags?!f.native_ui:true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(p.markerFlags?8u:0u));")
+     "                        p.markerFlags?(!f.native_ui && !p.scopeCoverage):true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(p.markerFlags?8u:0u));")
 cp_after("warp.cpp","sightFlags|(p.markerFlags?8u:0u));",
          "        if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,f.markerBounds,16);")
 # Stay below MSVC's limit per raw string literal.
@@ -204,10 +237,12 @@ warp("record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr)", "record_compose(p, f.g
 # Read it before compose overwrites f.ui. Never use an unsplit UI as history.
 cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;")
 cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_settings.cp_world_markers && cp_engine::markers_active() && p.markerFlags!=0 && ui_target==f.ui.Get();")
-cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool reuseStatic=g_fg.on && f.splitHistory && f.markerValid && f.markerToken==f.color_index && f.ui &&
+cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=cp_engine::marker_epoch();
+    const bool reuseStatic=ownerEpoch==f.splitEpoch && g_fg.on && f.splitHistory && f.markerValid && f.markerToken==f.color_index && f.ui &&
         f.color_ok && f.last_ui_ok && f.mask_index==f.color_index &&
         p.present_index==f.color_index+1u && ms_since(f.color_time)<100.0 &&
         g_settings.cp_world_markers && cp_engine::markers_active();
+    f.splitEpoch=ownerEpoch;
     f.splitHistory=false;
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
     L->SetComputeRoot32BitConstant(0,reuseStatic?1u:0u,4);""")

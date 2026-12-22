@@ -652,6 +652,13 @@ warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """  
         trace->route=int(in.route);trace->warped=warped;
         trace->fresh=warped && submitted.fresh;
         trace->hud=p.hud_used;
+        trace->wmActive=cp_engine::markers_active();
+        trace->wmStage=p.markerStage;
+        trace->wmFlags=p.markerFlags;
+        trace->wmSource=p.markerSource;
+        trace->wmRegions=p.markerCandidates;
+        trace->wmBoxes=p.markerBoxes;
+        trace->wmAvailable=p.markerAvailable;
         trace->yaw=submitted.yaw;trace->pitch=submitted.pitch;
         trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
         if (submitted.fresh) {
@@ -1054,9 +1061,9 @@ cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
                 const bool markerChanged=ImGui::Checkbox("World marker fix", &s.cp_world_markers);
                 if(markerChanged && s.cp_world_markers) cp_engine::request_marker_reset();
                 changed(markerChanged);
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Stabilize world icons and distance labels on Cyberpunk 2.51 with HDR10 and frame generation.");
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Stabilize world icons, distances, nameplates, damage numbers and overhead chatter on Cyberpunk 2.51 with HDR10 and frame generation.");
                 changed(ImGui::Checkbox("Reticle fix", &s.cp_reticle));
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass using fixed HDR10 brightness. Shared scenery may also be affected.");
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass and protects full-screen scopes at high zoom. Shared scenery may also be affected.");
                 if(s.cp_reticle){
                     changed(ImGui::SliderInt("Reticle brightness", &s.cp_reticle_nits, 0, 2000, "%d nits", ImGuiSliderFlags_AlwaysClamp));
                     changed(ImGui::SliderInt("Glass brightness", &s.cp_glass_nits, 0, 2000, "%d nits", ImGuiSliderFlags_AlwaysClamp));

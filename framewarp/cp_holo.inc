@@ -8,7 +8,7 @@ using U=uint64_t;
 static bool installed=false;
 
 static std::mutex meta_lock;
-struct PipelineInfo { U ps; bool additive; };
+struct PipelineInfo { Optic optic; bool additive; };
 static std::unordered_map<U,PipelineInfo> pipes;
 // Cheap negative lookup. Bits are never cleared on destroy so collisions or
 // handle reuse can only cause a metadata check, never a false shader match.
@@ -34,26 +34,12 @@ static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subob
         if(s.type==pipeline_subobject_type::pixel_shader)ps=hash_bytes(sh->code,sh->code_size);
         if(s.type==pipeline_subobject_type::blend_state)blend=static_cast<const blend_desc*>(s.data);
     }
-    const int plane=shaderPlane(ps);
-    if(plane<0)return;
+    const auto optic=classify(ps);
+    if(optic==Optic::None)return;
     const bool additive=blend && blend->blend_enable[0] &&
         blend->color_blend_op[0]==blend_op::add && blend->dest_color_blend_factor[0]==blend_factor::one;
-    static std::atomic<bool> reported[2]{};
-    if(blend && !reported[plane].exchange(true)){
-        const auto& b=*blend;
-        const char* mode=!b.blend_enable[0]?"disabled":
-            b.color_blend_op[0]!=blend_op::add?"other op":
-            b.dest_color_blend_factor[0]==blend_factor::one_minus_source_alpha ?
-            (b.source_color_blend_factor[0]==blend_factor::one?"premultiplied":
-             b.source_color_blend_factor[0]==blend_factor::source_alpha?"straight":"other"):
-            b.dest_color_blend_factor[0]==blend_factor::one?"additive":"other";
-        logf(Log::info,"CP sight PS %016llx %s | RGB src/dst/op %u/%u/%u alpha %u/%u/%u mask %u",
-            ps,mode,unsigned(b.source_color_blend_factor[0]),unsigned(b.dest_color_blend_factor[0]),
-            unsigned(b.color_blend_op[0]),unsigned(b.source_alpha_blend_factor[0]),unsigned(b.dest_alpha_blend_factor[0]),
-            unsigned(b.alpha_blend_op[0]),unsigned(b.render_target_write_mask[0]));
-    }
     std::lock_guard<std::mutex> l(meta_lock);
-    pipes[pipe.handle]={ps,additive};
+    pipes[pipe.handle]={optic,additive};
     const auto b=bucket(pipe.handle);
     candidateBits[b>>6].fetch_or(U(1)<<(b&63));
 }
@@ -106,7 +92,7 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
 // state on the recording without a shared lock per draw.
 // References into unordered_map survive rehash. Destroy invalidates TLS caches.
 struct Recording {
-    Id ps=0;
+    Optic optic=Optic::None;
     bool additive=false;
     Attachments targets{};
     resource_view view{};
@@ -138,11 +124,11 @@ static bool indexedWork(command_list* cmd,unsigned n,unsigned instances,unsigned
     if(t_own_commands)return false;
     if(!cp_holo::enabled.load(std::memory_order_relaxed))return false;
     const auto& r=recording(cmd);
-    if(!r.ps || !r.targets.count || !cp_holo::live())return false;
+    if(r.optic==Optic::None || !r.targets.count || !cp_holo::live())return false;
     uint32_t token=0;
     if(!camera::cp_frame(token))return false;
     Group g{};
-    g.ps=r.ps;g.kind=kind;
+    g.optic=r.optic;g.kind=kind;
     Attachments saved=r.targets;
     auto* device=cmd->get_device();
     auto target=device->get_resource_from_view(r.view);
@@ -150,21 +136,19 @@ static bool indexedWork(command_list* cmd,unsigned n,unsigned instances,unsigned
     const auto desc=device->get_resource_desc(target);
     g.w=desc.texture.width;g.h=desc.texture.height;g.format=unsigned(desc.texture.format);
     saved.samples=desc.texture.samples;
-    const int plane=shaderPlane(r.ps);
-    if(plane<0)return false;
-    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,unsigned(plane),token,r.additive);
+    return redirect(cmd,g,saved,n,instances,first,base,firstInstance,shaderPlane(r.optic),token,r.additive);
 }
 
 static bool active(){return cp_holo::enabled.load(std::memory_order_relaxed) && !t_own_commands;}
 static void bind(command_list* cmd,pipeline_stage stage,pipeline p){
     if(!(unsigned(stage)&0x100088) || !active())return;
     auto& r=recording(cmd);
-    r.ps=0;
+    r.optic=Optic::None;
     const auto b=bucket(p.handle);
     if(!(candidateBits[b>>6].load()&(U(1)<<(b&63))))return;
     std::lock_guard<std::mutex> l(meta_lock);
     auto it=pipes.find(p.handle);
-    if(it!=pipes.end()){r.ps=it->second.ps;r.additive=it->second.additive;}
+    if(it!=pipes.end()){r.optic=it->second.optic;r.additive=it->second.additive;}
 }
 static void targets(command_list* cmd,uint32_t n,const resource_view* rt,resource_view ds){
     if(!active())return;

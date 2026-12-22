@@ -1,5 +1,5 @@
 // Only allocate and compile after a matching FP16 tag in the opt-in path.
-bool ensure_cp_scene(Frame& f) {
+bool ensure_cp_scene(Frame& f,bool directPQ) {
     if (!g_dev.cp_pso) {
         if (g_dev.cp_failed) return false;
         g_dev.cp_failed=true;
@@ -24,9 +24,11 @@ bool ensure_cp_scene(Frame& f) {
     }
     if (!f.cp_color) f.cp_color=make_texture(f.w,f.h,kWarpFormat,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                              kNpsr,L"CP2077 encoded HUD-less scene");
-    if (!f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    if (!f.cp_hud) f.cp_hud=make_texture(f.w,f.h,kWarpFormat,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                         kAllSrv,L"Extracted HUD layer");
+    if (!directPQ && !f.cp_mode) f.cp_mode=make_buffer(4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                         D3D12_RESOURCE_STATE_COMMON,L"CP2077 colour match");
-    return f.cp_color && f.cp_mode;
+    return f.cp_color && f.cp_hud && (directPQ || f.cp_mode);
 }
 
 void cp_select(Prep& p,Frame& f) {
@@ -37,7 +39,7 @@ void cp_select(Prep& p,Frame& f) {
         auto got=pick_fg_tag(g_tags_cp,p.present_index,g_fg.cadence.place,tag);
         if ((got==FgTag::found || got==FgTag::late) && tag.snapshot &&
             tag.res->GetDesc().Width==p.w && tag.res->GetDesc().Height==p.h &&
-            ms_since(tag.qpc)<100.0 && ensure_cp_scene(f)) {
+            ms_since(tag.qpc)<100.0 && ensure_cp_scene(f,p.cp_direct)) {
             p.cp_src=tag.res;
             p.hudless=f.cp_color.Get();
             p.hud_match=2;
@@ -59,8 +61,13 @@ void cp_select(Prep& p,Frame& f) {
 void cp_convert(Prep& p,Frame& f,Slot& s) {
     auto* L=p.L;
     static uint64_t serial=0;
-    const unsigned cached=f.cp_encoding.begin(++serial,f.color_ok && f.color_index+1==p.present_index);
-    s.cp_epoch=f.cp_encoding.epoch;
+    // A scope changes the allowed HUD area, never the scene encoding.
+    f.scopeMask=CpEncoding::fullscreenScope(p.cp_direct,g_settings.cp_reticle,
+                                            p.by_index,p.cam_match,p.cam.vfov);
+    f.scopeIndex=p.present_index;
+    const unsigned cached=p.cp_direct ? 0u :
+        f.cp_encoding.begin(++serial,f.color_ok && f.color_index+1==p.present_index);
+    s.cp_epoch=p.cp_direct ? 0 : f.cp_encoding.epoch;
     const bool probe=cached>=CpEncoding::kVariants;
     s.held[0]=p.cp_src;
     write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);
@@ -73,7 +80,7 @@ void cp_convert(Prep& p,Frame& f,Slot& s) {
     L->SetComputeRootDescriptorTable(1,gpu_at(p.base+kCpSrv));
     L->SetComputeRootDescriptorTable(2,gpu_at(p.base+kCpUav));
     UINT args[4]={p.w,p.h,1,0};
-    // 1 selects an encoding, 0 consumes the GPU result, 2..9 supply a cached mode.
+    // 1 selects an encoding, 0 consumes the GPU result, 2..9 supply a fixed or cached mode.
     if (!probe) args[2]=cached+2;
     L->SetComputeRoot32BitConstants(0,4,args,0);
     if (probe) {
