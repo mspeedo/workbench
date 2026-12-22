@@ -66,23 +66,58 @@ void* typeOf(void* obj) {
     using Fn=void*(*)(void*);
     return read<Fn>(read<void*>(obj,0),abi::getType)(obj);
 }
+std::atomic<uint64_t> dumpUntilMs{0};
+struct DumpKey { uint8_t tag; uint8_t flags; U name; U parent; };
+std::mutex dumpLock;
+DumpKey dumpSeen[128]{};
+unsigned dumpSeenCount = 0;
+__declspec(noinline) void noteClass(uint8_t tag, uint8_t flags, U name, U parent) {
+    if (!name || GetTickCount64() >= dumpUntilMs.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> lk(dumpLock);
+    for (unsigned i = 0; i < dumpSeenCount; ++i) {
+        if (dumpSeen[i].tag == tag && dumpSeen[i].flags == flags &&
+            dumpSeen[i].name == name && dumpSeen[i].parent == parent) return;
+    }
+    if (dumpSeenCount >= 128) return;
+    dumpSeen[dumpSeenCount++] = {tag, flags, name, parent};
+    const char* kind = tag == 1 ? "Mappin" : tag == 2 ? "HUDLayerEntry" : tag == 3 ? "PaintLogic" : "Projection";
+    logf(Log::info, "CP2077 marker class [%s] flags=0x%02X name=0x%016llX parent=0x%016llX",
+         kind, unsigned(flags), (unsigned long long)name, (unsigned long long)parent);
+}
+void readClassHashes(void* obj, U& outName, U& outParent) {
+    outName = outParent = 0;
+    auto type = typeOf(obj);
+    if (!type) return;
+    outName = read<U>(type, abi::className);
+    auto p = read<void*>(type, abi::classParent);
+    if (p) outParent = read<U>(p, abi::className);
+}
 bool classify(void* c, Identity& id, bool& eligible) {
     __try {
+        U leafName = 0, leafParent = 0;
+        const bool dumping = GetTickCount64() < dumpUntilMs.load(std::memory_order_relaxed);
+        if (dumping) readClassHashes(c, leafName, leafParent);
         auto type=typeOf(c);
         for(int i=0;type && i<64;++i,type=read<void*>(type,abi::classParent)) {
             const U name=read<U>(type,abi::className);
             if(name==cname("gameuiBaseMinimapMappinController") ||
                name==cname("gameuiBaseWorldMapMappinController")) {
+                if (dumping) noteClass(1, 0x80, leafName, leafParent);
                 return false;
             }
             if(name!=cname("gameuiMappinBaseController")) continue;
             bool presentation=read<uint8_t>(c,abi::presentation)!=0;
             id=read<Identity>(c,presentation?abi::cacheRoot:abi::widget);
-            if(!id.widget || !id.refs) return true; // retire this controller only
+            if(!id.widget || !id.refs) {
+                if (dumping) noteClass(1, uint8_t(0x40 | (presentation ? 1 : 0)), leafName, leafParent);
+                return true; // retire this controller only
+            }
             using Clamped=bool(*)(void*);
             eligible=!read<Clamped>(read<void*>(c,0),abi::clamped)(c);
+            if (dumping) noteClass(1, uint8_t((presentation ? 1 : 0) | (eligible ? 2 : 4)), leafName, leafParent);
             return true;
         }
+        if (dumping) noteClass(1, 0x20, leafName, leafParent);
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("classify"); }
     return false;
 }
@@ -162,13 +197,19 @@ Identity plateIn(void* layer) {
         auto entries=read<uint8_t*>(layer,abi::entries);
         auto n=read<uint32_t>(layer,abi::entryCount);
         if(entries && n<=512 && n<=read<uint32_t>(layer,abi::capacity)) {
+            const bool dumping = GetTickCount64() < dumpUntilMs.load(std::memory_order_relaxed);
             for(unsigned i=0;i<n;++i) {
                 auto controller=read<void*>(entries,i*abi::entryStride+abi::entryController);
                 if(!controller) continue;
                 auto type=typeOf(controller);
-                if(type && cp_tracking::nameplate(read<U>(type,abi::className))) {
+                if(dumping && type) {
+                    U nm=0, pr=0;
+                    readClassHashes(controller, nm, pr);
+                    noteClass(2, 0, nm, pr);
+                }
+                if(!result.widget && type && cp_tracking::nameplate(read<U>(type,abi::className))) {
                     result=read<Identity>(controller,abi::plateWidget);
-                    break;
+                    if(!dumping) break;
                 }
             }
         }
@@ -185,7 +226,8 @@ Kind projectedLabel(void* w) {
     if(extraFault.load(std::memory_order_relaxed))return Kind::None;
     __try {
         const auto now=GetTickCount64();
-        if(now>=refresh){
+        const bool dumping = now < dumpUntilMs.load(std::memory_order_relaxed);
+        if(now>=refresh || dumping){
             refresh=now+16;
             auto layer=hudLayer(w);
             if(layer){
@@ -200,10 +242,18 @@ Kind projectedLabel(void* w) {
         const auto ctrl=read<Identity>(w,abi::logic);
         if(!ctrl.widget || !ctrl.refs)return Kind::None;
         auto& miss=cache[Registry::slot(ctrl.widget)&1023];
-        if(miss.id.same(ctrl) && now<miss.until)return Kind::None;
+        if(!dumping && miss.id.same(ctrl) && now<miss.until)return Kind::None;
         auto type=typeOf(ctrl.widget);
         auto kind=type?cp_tracking::logicKind(read<U>(type,abi::className)):Kind::None;
-        if(kind==Kind::None){miss={ctrl,now+200};return Kind::None;}
+        if(kind==Kind::None){
+            if(dumping && type && hudLayer(w)) {
+                U nm=0, pr=0;
+                readClassHashes(ctrl.widget, nm, pr);
+                noteClass(3, 0, nm, pr);
+            }
+            miss={ctrl,now+200};
+            return Kind::None;
+        }
         const auto bound=read<Identity>(ctrl.widget,abi::widget);
         if(bound.widget==w && bound.refs && hud(w,bound))return kind;
     } __except(EXCEPTION_EXECUTE_HANDLER) {
@@ -271,14 +321,22 @@ bool classifyProjection(void* proj, Identity& id) {
     __try {
         const auto owner=read<Identity>(proj,abi::projOwner);
         if(!owner.widget || !owner.refs) return false;
+        const bool dumping = GetTickCount64() < dumpUntilMs.load(std::memory_order_relaxed);
+        U nm=0, pr=0;
+        if(dumping) readClassHashes(owner.widget, nm, pr);
         auto type=typeOf(owner.widget);
         bool isLogic=false;
         for(int i=0;type && i<64;++i,type=read<void*>(type,abi::classParent)) {
             if(read<U>(type,abi::className)==cname("inkIWidgetLogicController")) { isLogic=true; break; }
         }
-        if(!isLogic) return false;
+        if(!isLogic) {
+            if(dumping) noteClass(4, 0, nm, pr);
+            return false;
+        }
         id=read<Identity>(owner.widget,abi::widget);
-        return id.widget && id.refs;
+        const bool ok = id.widget && id.refs;
+        if(dumping) noteClass(4, uint8_t(1 | (ok ? 2 : 0)), nm, pr);
+        return ok;
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("projection"); }
     return false;
 }

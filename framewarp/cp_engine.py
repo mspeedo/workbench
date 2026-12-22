@@ -179,6 +179,11 @@ edit("main.cpp",
                     cs.marker_state == 5 ? "paused in vehicle" :
                     cs.marker_state < 0 ? "unavailable" : "idle",
                     cs.marker_last_count);
+                if (cs.marker_state == 2 && s.cp_world_markers) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Log marker classes")) cp_engine::request_marker_class_dump();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Logs active Mappin, HUDLayer, and untracked Paint logic controller hashes to ReShade.log for 250 ms.");
+                }
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }

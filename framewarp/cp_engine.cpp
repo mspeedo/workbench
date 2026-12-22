@@ -595,6 +595,14 @@ bool marker_regions(uint32_t present_token, MarkerList& out,unsigned& available)
 }
 static std::atomic<bool> resetRequested{false};
 void request_marker_reset() { resetRequested.store(true,std::memory_order_release); }
+void request_marker_class_dump() {
+    {
+        std::lock_guard<std::mutex> lk(marker::dumpLock);
+        marker::dumpSeenCount = 0;
+    }
+    marker::dumpUntilMs.store(GetTickCount64() + 250, std::memory_order_release);
+    logf(Log::info, "CP2077 marker class dump armed (250 ms)...");
+}
 
 bool update_marker_capture(bool driving) {
     if(!is_cyberpunk()) return false;
