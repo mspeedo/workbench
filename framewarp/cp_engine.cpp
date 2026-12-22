@@ -576,7 +576,6 @@ bool marker_regions(uint32_t present_token, MarkerList& out,unsigned& available)
     if(marker::pairing.take(present_token,available)){
         out=marker::regionRing[(present_token-1u)%8];
         g_marker_last_count.store(out.count,std::memory_order_relaxed);
-        g_marker_last_offset.store(cp_tracking::Offset::offsets[choice],std::memory_order_relaxed);
         g_marker_last_match_ms.store(now,std::memory_order_relaxed);
         return true;
     }
