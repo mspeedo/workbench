@@ -137,7 +137,7 @@ static bool markerCamera(float* buffer,const CamParams& cam,const Frame& f,const
     source.extra_yaw=0;
     source.orbit=0;
     source.pitch0=f.markerPose.ok ? f.markerPose.pitch : cam.pitch0;
-    float clean[32],ink[32];
+    float clean[32]{},ink[32]{};
     build_matrix(clean,source,phase);
     if(!nativeInk(ink,cam,f.markerUI)) {
         source.pitch0-=f.markerPitch;
@@ -173,7 +173,7 @@ static bool markerEndpoint(float* h,const Frame& f,const Prep& p) {
     CamParams source=g_fg.current;
     source.pitch0=f.markerPose.pitch-f.markerPitch;
     source.orbit=source.extra_yaw=0;
-    float m[32];
+    float m[32]{};
     build_matrix(m,source,delta);
     const float w=m[11]+m[15];
     if(!finite_matrix(m) || !(w>.85f)) return false;
@@ -192,7 +192,7 @@ static bool staticHudCamera(float* buffer,const CamParams& cam) {
     CamParams source=cam;
     source.pitch0=base.pitch;
     source.orbit=source.extra_yaw=0;
-    float clean[32];
+    float clean[32]{};
     build_matrix(clean,source,phase);
     if(!finite_matrix(clean)) return false;
     for(unsigned row=0;row<4;++row) {
