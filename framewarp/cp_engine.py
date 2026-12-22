@@ -27,7 +27,6 @@ cp_after("settings.h", "    bool cp_hud = false;",
     bool cp_clean_hud = true;
     int cp_contours = 85;
     int cp_reticle_nits = 300;
-    int cp_glass_nits = 300;
     float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
     bool cp_native_look = true;
@@ -40,7 +39,6 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkCleanHUD", s.cp_clean_hud);
     f("CyberpunkHUDContours", s.cp_contours);
     f("CyberpunkReticleNits", s.cp_reticle_nits);
-    f("CyberpunkGlassNits", s.cp_glass_nits);
     f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);
@@ -51,7 +49,6 @@ cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
     s.cp_contours = std::clamp(s.cp_contours, 0, 100);
     s.cp_reticle_nits = std::clamp(s.cp_reticle_nits, 0, 2000);
-    s.cp_glass_nits = std::clamp(s.cp_glass_nits, 0, 2000);
     s.near_exclude_dilate = std::clamp(s.near_exclude_dilate, 0, 8);""")
 
 # 3. Lifecycle and Game-specific -> Cyberpunk 2077 UI in main.cpp.
@@ -85,7 +82,7 @@ edit("main.cpp",
                 s.cp_reticle = true;
                 s.cp_world_markers = s.cp_clean_hud = true;
                 s.cp_contours = 85;
-                s.cp_reticle_nits = s.cp_glass_nits = 300;
+                s.cp_reticle_nits = 300;
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
                 s.cp_native_look = true;

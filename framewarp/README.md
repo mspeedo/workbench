@@ -87,7 +87,7 @@ The addon captures compatible direct draws for six Cyberpunk 2.51 pixel shaders.
 
 The original reticle requires output resolution. The discard variant can also use a smaller target with the same aspect ratio. Each layer accepts one target size per frame. Incompatible draws remain native. Static glass meshes and physical `glass_scope` draws are excluded. Coverage depends on the shaders used by each optic.
 
-**Reticle brightness** and **Glass brightness** control emission in the nonlinear HDR blend. Both default to 300 nits for unit white over black and range from 0 to 2000. Actual luminance depends on shader output. The captured layer preserves coverage if any contributing draw uses non-additive blending. The preset resets both values to 300. Settings persist as `CyberpunkReticleNits` and `CyberpunkGlassNits`.
+**Reticle brightness** controls both reticle and sight-glass emission in the nonlinear HDR blend. It defaults to 300 nits for unit white over black and ranges from 0 to 2000. Actual luminance depends on shader output. The captured layer preserves coverage if any contributing draw uses non-additive blending. The preset resets it to 300. The setting persists as `CyberpunkReticleNits`.
 
 Turning the checkbox off stops new captures and reticle composition. Submitted resources retire behind the presentation fence. ReShade callback registration stays fixed while rendering threads are active. Restart with `CyberpunkReticleFix=0` saved to skip all reticle callbacks and shader identification. After such a launch, enabling the checkbox requires one restart. The overlay displays the applicable restart hint. The production addon has no D3D12 recorder or shader browser.
 

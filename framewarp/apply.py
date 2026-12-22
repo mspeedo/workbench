@@ -1071,8 +1071,7 @@ cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass and protects full-screen scopes at high zoom. Shared scenery may also be affected.");
                 if(s.cp_reticle){
                     changed(ImGui::SliderInt("Reticle brightness", &s.cp_reticle_nits, 0, 2000, "%d nits", ImGuiSliderFlags_AlwaysClamp));
-                    changed(ImGui::SliderInt("Glass brightness", &s.cp_glass_nits, 0, 2000, "%d nits", ImGuiSliderFlags_AlwaysClamp));
-                    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Adjusts glass brightness while preserving its original opacity.");
+                    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Adjusts reticle and sight-glass brightness while preserving original opacity.");
                 }
                 if(s.cp_reticle && !cp_sight::installed)
                     ImGui::TextWrapped("Restart the game to enable Reticle fix.");

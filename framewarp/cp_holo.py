@@ -126,8 +126,8 @@ warp("    View submitted;\n    if (!big_ui && timed) {",'''    unsigned sightFla
         }
         if(sightFlags){
             // Bits 8..18 & 20..30 carry 11-bit nit scales (0..2000); bits 19 & 31 mark additive PSO blend mode.
-            sightFlags|=unsigned(std::clamp(g_settings.cp_reticle_nits,0,2000))<<8;
-            sightFlags|=unsigned(std::clamp(g_settings.cp_glass_nits,0,2000))<<20;
+            const unsigned nits=unsigned(std::clamp(g_settings.cp_reticle_nits,0,2000));
+            sightFlags|=(nits<<8)|(nits<<20);
             if(p.hud_used)sightFlags|=64u;
             if(packSight(p,f,s,sightFlags))sightFlags|=128u;
         }
