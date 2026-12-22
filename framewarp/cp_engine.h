@@ -41,7 +41,6 @@ bool weapon_bounds(float vfov_rad, float aspect, float max_limit,
 // Called on the present thread, including skipped vehicle frames.
 bool update_marker_capture(bool driving);
 void request_marker_reset();
-void request_marker_class_dump();
 
 struct Status {
     bool is_cyberpunk = false;
