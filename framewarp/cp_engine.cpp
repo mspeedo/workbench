@@ -2,6 +2,8 @@
 // Engine byte patterns, REDengine camera offsets, and native 2.51 camera tracker
 // adapted from chasmlol/reflex2-framewarp-reshade (MIT License).
 #include "cp_engine.h"
+#include "cp_profile.h"
+#include <iterator>
 #include "cp_owners.h"
 #include <intrin.h>
 #include "cp_engine_math.h"
@@ -42,32 +44,79 @@ bool check_cyberpunk_exe() {
 // Executable code scanner
 // ----------------------------------------------------------------------------------------------------
 
-uint8_t* find_code_pattern(const uint8_t* first, size_t first_len,
-                           size_t wild_len, const uint8_t* after, size_t after_len, int& found) {
-    found = 0;
-    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if (!base) return nullptr;
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    const size_t total = first_len + wild_len + after_len;
-    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-    uint8_t* target = nullptr;
-    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
-        if ((sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 || sec->Misc.VirtualSize < total) continue;
-        uint8_t* const begin = base + sec->VirtualAddress;
-        uint8_t* const end = begin + sec->Misc.VirtualSize - total;
-        for (uint8_t* at = begin; at <= end; ++at) {
-            at = static_cast<uint8_t*>(std::memchr(at, first[0], size_t(end - at) + 1));
-            if (!at) break;
-            if (std::memcmp(at, first, first_len) == 0 &&
-                (after_len == 0 || std::memcmp(at + first_len + wild_len, after, after_len) == 0)) {
-                target = at;
-                ++found;
+namespace abi = cp_profile::abi251;
+
+struct EngineImage {
+    uint8_t* base = nullptr;
+    const IMAGE_NT_HEADERS* nt = nullptr;
+    const cp_profile::Profile* build = nullptr;
+
+    // Only scan readable executable sections of the loaded game image.
+    bool code(uint32_t rva, size_t width, cp_profile::Matches* hits = nullptr,
+              const cp_profile::Site* site = nullptr) const {
+        auto section = IMAGE_FIRST_SECTION(nt);
+        constexpr DWORD flags = IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;
+        for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+            const auto start = section->VirtualAddress, size = section->Misc.VirtualSize;
+            if ((section->Characteristics & flags) != flags ||
+                !cp_profile::fits(nt->OptionalHeader.SizeOfImage, start, size)) continue;
+            if (!hits) {
+                if (rva >= start && cp_profile::fits(size, rva - start, width)) return true;
+                continue;
             }
+            hits->scan(*site, base + start, size, start);
+        }
+        return false;
+    }
+
+    uint8_t* resolve(const cp_profile::Site& site, bool relocate = false) const {
+        // A signature alone cannot establish that object layouts are compatible.
+        __try {
+            bool redirected = false;
+            if (build && code(site.rva, site.width())) {
+                auto p = base + site.rva;
+                if (site.matches(p)) return p;
+                redirected = p[0] == 0xe9 || (p[0] == 0xff && p[1] == 0x25);
+            }
+            cp_profile::Matches hits;
+            code(0, 0, &hits, &site);
+            const bool use = build && relocate && !redirected && hits.count == 1;
+            logf(Log::warning, "CP2077 %s expected +0x%X%s, scan %s (first +0x%X), %s",
+                 site.name, site.rva, redirected ? " already redirected" : "",
+                 hits.count == 1 ? "unique" : hits.count ? "ambiguous" : "no match",
+                 hits.first, use ? "using relocated site" : "skipped");
+            return use ? base + hits.first : nullptr;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            logf(Log::warning, "CP2077 %s unreadable, skipped", site.name);
+            return nullptr;
         }
     }
-    return target;
+};
+
+const EngineImage& engine_image() {
+    static const EngineImage image = []() -> EngineImage {
+        auto base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+        auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return {};
+        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+            nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return {};
+        return {base, nt, cp_profile::lookup(nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage)};
+    }();
+    return image;
+}
+
+void report_unknown_build(const EngineImage& image) {
+    if (!image.nt) {
+        logf(Log::warning, "CP2077 invalid PE headers, native hooks disabled");
+        return;
+    }
+    const auto& p = cp_profile::pc251;
+    logf(Log::warning, "CP2077 unknown build timestamp 0x%lX size 0x%lX, native hooks disabled. Scanning %s signatures for diagnostics only",
+         image.nt->FileHeader.TimeDateStamp, image.nt->OptionalHeader.SizeOfImage, p.version);
+    for (auto site : {&p.frame, &p.look, &p.planes, &p.update, &p.vehicle, &p.MappinUpdate,
+                      &p.MappinPosition, &p.Paint, &p.Allocate, &p.Quad, &p.Triangles, &p.Text})
+        image.resolve(*site);
 }
 
 uint64_t now_us() { return uint64_t(std::max(0.0, qpc_ms(qpc_now()) * 1000.0)); }
@@ -97,6 +146,7 @@ std::atomic<CamMode> g_active_mode{CamFirst};
 struct PatchedVtableSlot {
     void** slot = nullptr;
     void* original = nullptr;
+    void* replacement = nullptr;
 };
 PatchedVtableSlot g_vtable_slots[5]{};
 int g_vtable_slot_count = 0;
@@ -104,7 +154,7 @@ int g_vtable_slot_count = 0;
 Vec3 read_fixed_pos(const uint8_t* where) {
     int32_t p[3];
     std::memcpy(p, where, sizeof(p));
-    return {double(p[0]) / 131072.0, double(p[1]) / 131072.0, double(p[2]) / 131072.0};
+    return {double(p[0]) / abi::fixedScale, double(p[1]) / abi::fixedScale, double(p[2]) / abi::fixedScale};
 }
 
 Vec3 read_float3(const uint8_t* where) {
@@ -117,16 +167,17 @@ uintptr_t hk_foot_matrix(uint8_t* obj, uint8_t* out) {
     const uintptr_t res = g_foot_matrix(obj, out);
     if (!g_native_ready.load(std::memory_order_relaxed) || !g_settings.cp_hud) return res;
     std::lock_guard<std::mutex> lock(g_native_lock);
-    g_stages[0] = {uintptr_t(obj), now_us(), read_float3(out + 48), 0.0};
+    g_stages[0] = {uintptr_t(obj), now_us(), read_float3(out + abi::footPivot), 0.0};
     return res;
 }
 
 uintptr_t hk_vehicle_solve(uint8_t* obj, uint8_t* args) {
-    const Vec3 anchor = read_float3(args + 0x30);
+    if (!g_native_ready.load(std::memory_order_acquire) || !g_settings.cp_hud) return g_vehicle_solve(obj, args);
+    const Vec3 anchor = read_float3(args + abi::vehiclePivot);
     const uintptr_t res = g_vehicle_solve(obj, args);
     if (!g_native_ready.load(std::memory_order_relaxed) || !g_settings.cp_hud) return res;
     float length = 0.0f;
-    std::memcpy(&length, obj + 0x4d4, 4);
+    std::memcpy(&length, obj + abi::armLength, 4);
     std::lock_guard<std::mutex> lock(g_native_lock);
     g_stages[1] = {uintptr_t(obj), now_us(), anchor, double(length)};
     return res;
@@ -136,9 +187,9 @@ template <CamMode mode>
 uintptr_t hk_read_pose(uint8_t* iface, uint8_t* out) {
     const uintptr_t res = g_native_orig[mode](iface, out);
     if (!g_native_ready.load(std::memory_order_relaxed) || !g_settings.cp_hud) return res;
-    const uintptr_t identity = uintptr_t(iface) - 0x120;
+    const uintptr_t identity = uintptr_t(iface) - abi::poseInterface;
     float q[4];
-    std::memcpy(q, out + 16, sizeof(q));
+    std::memcpy(q, out + abi::poseRotation, sizeof(q));
     const double rot[4] = {q[0], q[1], q[2], q[3]};
     const Axes axes = axes_from_quat(rot);
     const Vec3 eye = read_fixed_pos(out);
@@ -152,8 +203,8 @@ uintptr_t hk_read_pose(uint8_t* iface, uint8_t* out) {
                 pose.arm = local(axes, sub(eye, s.pivot));
                 pose.valid = std::fabs(norm(pose.arm) - s.distance) <= 0.003;
             } else {
-                const Axes basis{read_float3(iface + 0x280), read_float3(iface + 0x2a0), read_float3(iface + 0x290)};
-                const Vec3 relative = sub(read_float3(iface + 0x2b0), s.pivot);
+                const Axes basis{read_float3(iface + abi::basisRight), read_float3(iface + abi::basisUp), read_float3(iface + abi::basisForward)};
+                const Vec3 relative = sub(read_float3(iface + abi::basisEye), s.pivot);
                 pose.arm = local(basis, relative);
                 pose.valid = norm(sub(world(basis, pose.arm), relative)) < 0.001 &&
                              std::fabs(norm(basis.right) - 1.0) < 0.001 &&
@@ -173,55 +224,51 @@ CamPose resolve_native_pose(const Axes& axes, const uint8_t* pos_bytes, uint64_t
     return g_matcher.select(axes, read_fixed_pos(pos_bytes), t);
 }
 
+void restore_vtable_slots();
+
 void install_native_cameras() {
-    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if (!base) return;
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != 0x6b0dcf48 || nt->OptionalHeader.SizeOfImage != 0x6bbf000) {
-        logf(Log::info, "CP2077 engine: native 2.51 camera tracking skipped (build timestamp 0x%08X); keeping first-person profile",
-             unsigned(nt->FileHeader.TimeDateStamp));
-        return;
-    }
+    const auto& image = engine_image();
+    if (!image.build) return;
+    auto base = image.base;
+    const auto& b = *image.build;
     struct Entry {
-        unsigned slot, rva;
         NativeGetter* saved;
         NativeGetter detour;
     };
     const Entry entries[5] = {
-        {0x47971c0 + 0x370, 0x2029650, &g_foot_matrix, &hk_foot_matrix},
-        {0x47ae358 + 0x20, 0x187d290, &g_native_orig[CamFirst], &hk_read_pose<CamFirst>},
-        {0x4797120 + 0x20, 0x2026eb0, &g_native_orig[CamFoot], &hk_read_pose<CamFoot>},
-        {0x482abc8 + 0x20, 0x26577b0, &g_native_orig[CamDrive], &hk_read_pose<CamDrive>},
-        {0x4829a70 + 0x20, 0x26577b0, &g_native_orig[CamHold], &hk_read_pose<CamHold>},
+        {&g_foot_matrix, &hk_foot_matrix},
+        {&g_native_orig[CamFirst], &hk_read_pose<CamFirst>},
+        {&g_native_orig[CamFoot], &hk_read_pose<CamFoot>},
+        {&g_native_orig[CamDrive], &hk_read_pose<CamDrive>},
+        {&g_native_orig[CamHold], &hk_read_pose<CamHold>},
     };
-    for (const auto& e : entries) {
-        if (*reinterpret_cast<uintptr_t*>(base + e.slot) != uintptr_t(base + e.rva)) {
-            logf(Log::info, "CP2077 engine: 2.51 vtable slot mismatch; keeping first-person profile");
+    static_assert(std::size(entries) == std::size(cp_profile::pc251.cameras));
+    for (size_t i = 0; i < std::size(entries); ++i) {
+        const auto& slot = b.cameras[i];
+        if (!cp_profile::fits(b.imageSize, slot.address, sizeof(void*)) ||
+            !image.code(slot.target, 1) ||
+            *reinterpret_cast<void**>(base + slot.address) != base + slot.target) {
+            logf(Log::warning, "CP2077 camera slot +0x%X mismatch, keeping FP fallback", slot.address);
             return;
         }
     }
-    static const uint8_t vehicle_start[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x20,
-                                            0x55, 0x56, 0x57, 0x48, 0x8d, 0x68, 0xc8};
-    if (std::memcmp(base + 0x265f770, vehicle_start, sizeof(vehicle_start)) != 0) {
-        logf(Log::info, "CP2077 engine: 2.51 vehicle solver signature mismatch; keeping first-person profile");
-        return;
-    }
-    if (!hooks::hook_function(base + 0x265f770, reinterpret_cast<void*>(&hk_vehicle_solve),
+    auto vehicle = image.resolve(b.vehicle);
+    if (!vehicle) return;
+    if (!hooks::hook_function(vehicle, reinterpret_cast<void*>(&hk_vehicle_solve),
                               reinterpret_cast<void**>(&g_vehicle_solve), "CP2077 vehicle_solve")) {
         return;
     }
-    for (const auto& e : entries) {
-        auto** slot = reinterpret_cast<void**>(base + e.slot);
-        *e.saved = reinterpret_cast<NativeGetter>(base + e.rva);
+    for (size_t i = 0; i < std::size(entries); ++i) {
+        const auto& e = entries[i];
+        auto** slot = reinterpret_cast<void**>(base + b.cameras[i].address);
+        *e.saved = reinterpret_cast<NativeGetter>(base + b.cameras[i].target);
         DWORD old_prot = 0, ignored = 0;
-        if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_prot)) return;
+        if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_prot)) { restore_vtable_slots(); return; }
         void* expected = reinterpret_cast<void*>(*e.saved);
         void* prev = InterlockedCompareExchangePointer(slot, reinterpret_cast<void*>(e.detour), expected);
         VirtualProtect(slot, sizeof(void*), old_prot, &ignored);
-        if (prev != expected) return;
-        g_vtable_slots[g_vtable_slot_count++] = {slot, expected};
+        if (prev != expected) { restore_vtable_slots(); return; }
+        g_vtable_slots[g_vtable_slot_count++] = {slot, expected, reinterpret_cast<void*>(e.detour)};
     }
     g_native_ready.store(true, std::memory_order_release);
     logf(Log::info, "CP2077 engine: 2.51 native camera tracker active (FP / TPP / Driving / Transition)");
@@ -232,7 +279,7 @@ void restore_vtable_slots() {
     for (int i = 0; i < g_vtable_slot_count; ++i) {
         DWORD old_prot = 0, ignored = 0;
         if (g_vtable_slots[i].slot && VirtualProtect(g_vtable_slots[i].slot, sizeof(void*), PAGE_READWRITE, &old_prot)) {
-            InterlockedExchangePointer(g_vtable_slots[i].slot, g_vtable_slots[i].original);
+            InterlockedCompareExchangePointer(g_vtable_slots[i].slot, g_vtable_slots[i].original, g_vtable_slots[i].replacement);
             VirtualProtect(g_vtable_slots[i].slot, sizeof(void*), old_prot, &ignored);
         }
     }
@@ -271,26 +318,19 @@ std::atomic<uint64_t> g_gun_held{0};
 void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* something, void* actions) {
     void* const res = g_orig_look_turn(self, out, step, zoom, something, actions);
     if (!g_settings.cp_hud || !out) return res;
-    // Cyberpunk action name hashes: CameraMouseX, CameraMouseY, CameraX, CameraY.
-    static constexpr uint64_t kNames[4] = {
-        0xCEA226A8E3DE8737ull,
-        0xCEA225A8E3DE8584ull,
-        0x88360689A2878182ull,
-        0x88360789A2878335ull,
-    };
     double said[4] = {};
     if (actions) {
         const uint8_t* at = nullptr;
         uint32_t count = 0;
-        std::memcpy(&at, static_cast<const uint8_t*>(actions) + 8, sizeof(at));
-        std::memcpy(&count, static_cast<const uint8_t*>(actions) + 0x14, sizeof(count));
-        for (uint32_t i = 0; at && i < count && i < 1024; ++i, at += 0x30) {
+        std::memcpy(&at, static_cast<const uint8_t*>(actions) + abi::actionsData, sizeof(at));
+        std::memcpy(&count, static_cast<const uint8_t*>(actions) + abi::actionsCount, sizeof(count));
+        for (uint32_t i = 0; at && i < count && i < 1024; ++i, at += abi::actionStride) {
             uint64_t name = 0;
             float value = 0.0f;
             std::memcpy(&name, at, sizeof(name));
-            std::memcpy(&value, at + 0xC, sizeof(value));
+            std::memcpy(&value, at + abi::actionValue, sizeof(value));
             for (int n = 0; n < 4; ++n)
-                if (name == kNames[n]) said[n] = double(value);
+                if (name == abi::kNames[n]) said[n] = double(value);
         }
     }
     int64_t raw_x = 0, raw_y = 0;
@@ -300,7 +340,7 @@ void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* somet
     const double cur_zoom = zoom ? double(*zoom) : 1.0;
     const bool stick_active = (said[2] != 0.0 || said[3] != 0.0);
     std::lock_guard<std::mutex> lock(g_look_lock);
-    g_look.on_look(double(out[2]), double(out[1]), said[0], said[1], stick_active, dt_sec, cur_zoom, qpc, raw_x, raw_y);
+    g_look.on_look(double(out[abi::lookYaw]), double(out[abi::lookPitch]), said[0], said[1], stick_active, dt_sec, cur_zoom, qpc, raw_x, raw_y);
     return res;
 }
 
@@ -309,7 +349,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     if (!g_settings.cp_hud || !frame) return res;
 
     auto* const base_ptr = static_cast<uint8_t*>(frame);
-    auto* const stored = reinterpret_cast<float*>(base_ptr + 0x340);
+    auto* const stored = reinterpret_cast<float*>(base_ptr + abi::frameRotation);
     const double q[4] = {stored[0], stored[1], stored[2], stored[3]};
     const double len2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
     if (!(std::fabs(len2 - 1.0) < 0.01)) return res;
@@ -322,7 +362,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     const bool level = std::fabs(own.right.z) < 0.02 && std::fabs(pitch) < kSteepest;
 
     static bool last_level = false;
-    uint8_t* const eye = base_ptr + 0x330;
+    uint8_t* const eye = base_ptr + abi::frameEye;
     CamPose profile = resolve_native_pose(own, eye, now_u);
     const CamMode prev_mode = g_active_mode.exchange(profile.mode, std::memory_order_relaxed);
     if (prev_mode != profile.mode) {
@@ -411,7 +451,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     entry.handed_qpc = now_qpc;
     int32_t pos_fixed[3];
     std::memcpy(pos_fixed, eye, sizeof(pos_fixed));
-    for (int i = 0; i < 3; ++i) entry.pos[i] = double(pos_fixed[i]) / 131072.0;
+    for (int i = 0; i < 3; ++i) entry.pos[i] = double(pos_fixed[i]) / abi::fixedScale;
 
     if (lead_yaw != 0.0 || lead_pitch != 0.0) {
         double whole[4];
@@ -435,9 +475,9 @@ void* hk_plane_cameras(void* a, void* b, void* frame) {
     if (!g_settings.cp_hud || !frame || !g_settings.cp_gun_still || !g_camera_update) return res;
 
     auto* const at = static_cast<uint8_t*>(frame);
-    const uint8_t* const scene = at + 224;
+    const uint8_t* const scene = at + abi::planeStart;
     float sq[4];
-    std::memcpy(sq, scene + 0x10, sizeof(sq));
+    std::memcpy(sq, scene + abi::planeRotation, sizeof(sq));
     const double q[4] = {sq[0], sq[1], sq[2], sq[3]};
     const Axes scene_axes = axes_from_quat(q);
 
@@ -452,11 +492,11 @@ void* hk_plane_cameras(void* a, void* b, void* frame) {
 
     const float back[4] = {float(own_q[0]), float(own_q[1]), float(own_q[2]), float(own_q[3])};
     bool held = false;
-    for (int p = 2; p <= 3; ++p) {
-        uint8_t* const plane = at + 224 + 992 * p;
-        if (std::memcmp(scene + 0x10, plane + 0x10, 16) != 0) continue;
-        if ((plane[921] & 1) != 0) continue;
-        std::memcpy(plane + 0x10, back, sizeof(back));
+    for (unsigned p = abi::weaponFirst; p <= abi::weaponLast; ++p) {
+        uint8_t* const plane = at + abi::planeStart + abi::planeStride * p;
+        if (std::memcmp(scene + abi::planeRotation, plane + abi::planeRotation, 16) != 0) continue;
+        if ((plane[abi::planeFlags] & 1) != 0) continue;
+        std::memcpy(plane + abi::planeRotation, back, sizeof(back));
         g_camera_update(plane);
         held = true;
     }
@@ -465,77 +505,29 @@ void* hk_plane_cameras(void* a, void* b, void* frame) {
 }
 
 void install_engine_hooks() {
-    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if (!base) return;
-
-    // 1. Frame camera handoff (Draw Ahead)
-    {
-        static const uint8_t first[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8B, 0xD9,
-                                        0x48, 0x81, 0xC1, 0x30, 0x03, 0x00, 0x00, 0xE8};
-        static const uint8_t after[] = {0x48, 0x8B, 0x93, 0xB8, 0x06, 0x00, 0x00, 0x48, 0x85, 0xD2};
-        int found = 0;
-        uint8_t* target = find_code_pattern(first, sizeof(first), 4, after, sizeof(after), found);
-        if (found == 1 && target &&
-            hooks::hook_function(target, reinterpret_cast<void*>(&hk_set_frame_camera),
-                                 reinterpret_cast<void**>(&g_orig_set_frame_camera), "CP2077 set_frame_camera")) {
-            g_frame_cam_hooked.store(true, std::memory_order_release);
-            logf(Log::info, "CP2077 engine: Draw Ahead hooked at +0x%llX",
-                 static_cast<unsigned long long>(target - base));
-        } else {
-            logf(Log::warning, "CP2077 engine: frame camera handoff not hooked (matches=%d)", found);
-        }
+    const auto& image = engine_image();
+    if (!image.build) return;
+    const auto& b = *image.build;
+    logf(Log::info, "CP2077 native profile %s", b.version);
+    auto frame = image.resolve(b.frame, true);
+    auto look = image.resolve(b.look, true);
+    if (look && hooks::hook_function(look, reinterpret_cast<void*>(&hk_look_turn),
+                                     reinterpret_cast<void**>(&g_orig_look_turn), "CP2077 look_turn"))
+        g_look_hooked.store(true, std::memory_order_release);
+    if (!frame || !hooks::hook_function(frame, reinterpret_cast<void*>(&hk_set_frame_camera),
+                                         reinterpret_cast<void**>(&g_orig_set_frame_camera), "CP2077 set_frame_camera"))
+        return;
+    g_frame_cam_hooked.store(true, std::memory_order_release);
+    auto planes = image.resolve(b.planes, true);
+    auto update = image.resolve(b.update, true);
+    if (planes && update) {
+        g_camera_update = reinterpret_cast<CameraUpdateFn>(update);
+        if (hooks::hook_function(planes, reinterpret_cast<void*>(&hk_plane_cameras),
+                                 reinterpret_cast<void**>(&g_orig_plane_cameras), "CP2077 plane_cameras"))
+            g_planes_hooked.store(true, std::memory_order_release);
+        else g_camera_update = nullptr;
     }
-
-    // 2. Look turn function (live sensitivity + ADS zoom + menu pause)
-    {
-        static const uint8_t first[] = {
-            0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x41, 0x54, 0x41, 0x55, 0x41,
-            0x56, 0x41, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0x98, 0x48, 0x81, 0xEC, 0x68, 0x01, 0x00, 0x00, 0x44, 0x0F,
-            0x29, 0x9C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x4C, 0x8B, 0xE2, 0x44, 0x0F, 0x29, 0xA4, 0x24, 0xF0, 0x00,
-            0x00, 0x00, 0x48, 0x8B, 0xF1, 0x44, 0x0F, 0x29, 0xAC, 0x24, 0xE0, 0x00, 0x00, 0x00, 0xE8};
-        int found = 0;
-        uint8_t* target = find_code_pattern(first, sizeof(first), 0, nullptr, 0, found);
-        if (found == 1 && target &&
-            hooks::hook_function(target, reinterpret_cast<void*>(&hk_look_turn),
-                                 reinterpret_cast<void**>(&g_orig_look_turn), "CP2077 look_turn")) {
-            g_look_hooked.store(true, std::memory_order_release);
-            logf(Log::info, "CP2077 engine: live look & ADS zoom sensitivity hooked at +0x%llX",
-                 static_cast<unsigned long long>(target - base));
-        } else {
-            logf(Log::warning, "CP2077 engine: look turn not hooked (matches=%d)", found);
-        }
-    }
-
-    // 3. Rendering planes camera maker + camera update (keep weapon steady during Draw Ahead)
-    {
-        static const uint8_t maker[] = {
-            0x48, 0x8B, 0xC4, 0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x56, 0x57, 0x41,
-            0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0xF8, 0xF6, 0xFF, 0xFF, 0x48, 0x81,
-            0xEC, 0xC8, 0x09, 0x00, 0x00, 0x0F, 0x29, 0x70, 0xA8, 0x4D, 0x8D, 0xA0, 0xE0, 0x00, 0x00, 0x00};
-        static const uint8_t update[] = {
-            0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x10, 0x57, 0x48, 0x81, 0xEC, 0xF0, 0x00, 0x00, 0x00, 0x41,
-            0x0F, 0x29, 0x73, 0xE8, 0x4C, 0x8D, 0x49, 0x40, 0x41, 0x0F, 0x29, 0x7B, 0xD8, 0x4C, 0x8D, 0x41,
-            0x44, 0x45, 0x0F, 0x29, 0x43, 0xC8, 0x49, 0x8D, 0x43, 0x08, 0x45, 0x0F, 0x29, 0x4B, 0xB8, 0x48};
-        int found_maker = 0, found_update = 0;
-        uint8_t* maker_ptr = find_code_pattern(maker, sizeof(maker), 0, nullptr, 0, found_maker);
-        uint8_t* update_ptr = find_code_pattern(update, sizeof(update), 0, nullptr, 0, found_update);
-        if (found_maker == 1 && maker_ptr) {
-            if (found_update == 1 && update_ptr) g_camera_update = reinterpret_cast<CameraUpdateFn>(update_ptr);
-            if (hooks::hook_function(maker_ptr, reinterpret_cast<void*>(&hk_plane_cameras),
-                                     reinterpret_cast<void**>(&g_orig_plane_cameras), "CP2077 plane_cameras")) {
-                g_planes_hooked.store(true, std::memory_order_release);
-                logf(Log::info, "CP2077 engine: weapon plane camera hooked at +0x%llX (update %s)",
-                     static_cast<unsigned long long>(maker_ptr - base), g_camera_update ? "found" : "missing");
-            } else {
-                g_camera_update = nullptr;
-            }
-        } else {
-            logf(Log::warning, "CP2077 engine: plane camera maker not hooked (matches=%d)", found_maker);
-        }
-    }
-
-    // 4. Native 2.51 camera mode tracker (gracefully falls back to FP on other patches)
-    if (g_frame_cam_hooked.load(std::memory_order_relaxed)) install_native_cameras();
+    install_native_cameras();
 }
 
 std::atomic<bool> g_hooks_tried{false};
@@ -634,6 +626,13 @@ void poll() {
     const bool requested=g_settings.cp_hud && g_settings.cp_world_markers &&
                          g_settings.enabled && !g_settings.present_mode && g_settings.fg_support;
     if (!g_settings.cp_hud) return;
+    if (!engine_image().build) {
+        if (!g_hooks_tried.load(std::memory_order_acquire) && !g_hooks_tried.exchange(true)) {
+            marker::state = -1;
+            report_unknown_build(engine_image());
+        }
+        return;
+    }
     if (requested && marker::state==0) {
         std::lock_guard<std::mutex> pending(g_poll_lock);
         if(marker::state==0) {
@@ -689,6 +688,7 @@ bool is_driving() {
 Status status() {
     Status st;
     st.is_cyberpunk = is_cyberpunk();
+    st.native_build = st.is_cyberpunk && engine_image().build;
     st.frame_cam_hooked = g_frame_cam_hooked.load(std::memory_order_relaxed);
     st.look_hooked = g_look_hooked.load(std::memory_order_relaxed);
     st.planes_hooked = g_planes_hooked.load(std::memory_order_relaxed);

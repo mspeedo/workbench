@@ -1,9 +1,11 @@
 #pragma once
 #include <cstdint>
+#include "cp_profile.h"
 
 namespace r2w::cp_sight {
 using Id=uint64_t;
-constexpr Id sightPS=0x2bc195f5914f892bull,glassPS=0x4e06662ffd634267ull;
+using cp_profile::sightPS;
+using cp_profile::glassPS;
 enum Kind { Draw,Indexed };
 struct Group { Id ps;Kind kind;unsigned w,h,format; };
 inline int shaderPlane(Id ps){

@@ -64,23 +64,23 @@ std::mutex rootLock;
 std::atomic<unsigned> ownershipEpoch{};
 void* typeOf(void* obj) {
     using Fn=void*(*)(void*);
-    return read<Fn>(read<void*>(obj,0),8)(obj);
+    return read<Fn>(read<void*>(obj,0),abi::getType)(obj);
 }
 bool classify(void* c, Identity& id, bool& eligible) {
     __try {
         auto type=typeOf(c);
-        for(int i=0;type && i<64;++i,type=read<void*>(type,0x10)) {
-            const U name=read<U>(type,0x18);
+        for(int i=0;type && i<64;++i,type=read<void*>(type,abi::classParent)) {
+            const U name=read<U>(type,abi::className);
             if(name==cname("gameuiBaseMinimapMappinController") ||
                name==cname("gameuiBaseWorldMapMappinController")) {
                 return false;
             }
             if(name!=cname("gameuiMappinBaseController")) continue;
-            bool presentation=read<uint8_t>(c,0x190)!=0;
-            id=read<Identity>(c,presentation?0x170:0x40);
+            bool presentation=read<uint8_t>(c,abi::presentation)!=0;
+            id=read<Identity>(c,presentation?abi::cacheRoot:abi::widget);
             if(!id.widget || !id.refs) return true; // retire this controller only
             using Clamped=bool(*)(void*);
-            eligible=!read<Clamped>(read<void*>(c,0),0x158)(c);
+            eligible=!read<Clamped>(read<void*>(c,0),abi::clamped)(c);
             return true;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("classify"); }
@@ -92,19 +92,20 @@ MarkerCamera inkCamera(void* context) {
     MarkerCamera out{};
     if(!context) return out;
     __try {
-        const auto exe=uintptr_t(GetModuleHandleW(nullptr));
+        const auto& image=engine_image();
+        const auto exe=uintptr_t(image.base);
         const auto view=read<void*>(context,0);
-        if(!view || read<uintptr_t>(view,0)!=exe+0x46D82F8) return out;
-        const auto system=read<void*>(view,8);
-        if(!system || read<uintptr_t>(system,0)!=exe+0x47FCB18) return out;
-        const auto c=static_cast<const uint8_t*>(system)+0x60;
+        if(!view || read<uintptr_t>(view,0)!=exe+image.build->viewTable) return out;
+        const auto system=read<void*>(view,abi::viewSystem);
+        if(!system || read<uintptr_t>(system,0)!=exe+image.build->systemTable) return out;
+        const auto c=static_cast<const uint8_t*>(system)+abi::uiCamera;
         double q[4]{},length=0;
         for(unsigned i=0;i<4;++i) {
-            q[i]=read<float>(c,0x10+4*i);
+            q[i]=read<float>(c,abi::uiRotation+4*i);
             length+=q[i]*q[i];
         }
         if(!(length>.99 && length<1.01)) return out;
-        const auto p=c+0x190;
+        const auto p=c+abi::projection;
         float x=read<float>(p,0),y=read<float>(p,20);
         float ox=read<float>(p,32),oy=read<float>(p,36);
         if(!(x>.05f && x<100 && y>.05f && y<100 &&
@@ -132,19 +133,19 @@ void collect(void* c,MarkerCamera ui={}) {
     if(previous!=roots.epoch)ownershipEpoch.store(roots.epoch,std::memory_order_relaxed);
 }
 void* hudLayer(void* w) {
-    for(int i=0;w && i<24;++i,w=read<void*>(w,0x168)) {
-        auto proxy=read<void*>(w,0x148);
-        auto layer=proxy?read<void*>(proxy,0x38):nullptr;
+    for(int i=0;w && i<24;++i,w=read<void*>(w,abi::parent)) {
+        auto proxy=read<void*>(w,abi::proxy);
+        auto layer=proxy?read<void*>(proxy,abi::proxyLayer):nullptr;
         if(layer) {
             auto type=typeOf(layer);
-            return type && read<U>(type,0x18)==cname("inkHUDLayer")?layer:nullptr;
+            return type && read<U>(type,abi::className)==cname("inkHUDLayer")?layer:nullptr;
         }
     }
     return nullptr;
 }
 bool hud(void* w, Identity id) {
     __try {
-        auto self=read<Identity>(w,8);
+        auto self=read<Identity>(w,abi::self);
         return self.widget==w && self.refs==id.refs && hudLayer(w);
     } __except(EXCEPTION_EXECUTE_HANDLER) { onFault("hud"); }
     return false;
@@ -155,18 +156,18 @@ bool hud(void* w, Identity id) {
 std::atomic<bool> extraFault{false};
 Identity plateIn(void* layer) {
     Identity result{};
-    auto lock=reinterpret_cast<volatile char*>(layer)+0x198;
+    auto lock=reinterpret_cast<volatile char*>(layer)+abi::layerLock;
     if(_InterlockedCompareExchange8(lock,1,0)!=0) return result;
     __try {
-        auto entries=read<uint8_t*>(layer,0x150);
-        auto n=read<uint32_t>(layer,0x15c);
-        if(entries && n<=512 && n<=read<uint32_t>(layer,0x158)) {
+        auto entries=read<uint8_t*>(layer,abi::entries);
+        auto n=read<uint32_t>(layer,abi::entryCount);
+        if(entries && n<=512 && n<=read<uint32_t>(layer,abi::capacity)) {
             for(unsigned i=0;i<n;++i) {
-                auto controller=read<void*>(entries,i*0x130+0x108);
+                auto controller=read<void*>(entries,i*abi::entryStride+abi::entryController);
                 if(!controller) continue;
                 auto type=typeOf(controller);
-                if(type && cp_tracking::nameplate(read<U>(type,0x18))) {
-                    result=read<Identity>(controller,0x198);
+                if(type && cp_tracking::nameplate(read<U>(type,abi::className))) {
+                    result=read<Identity>(controller,abi::plateWidget);
                     break;
                 }
             }
@@ -196,14 +197,14 @@ Kind projectedLabel(void* w) {
         if(w==plate.widget && now<expires && hud(w,plate))return Kind::Plate;
         // Only inspect the live widget's strong primary controller. Cache
         // negative results briefly, never follow stored pointer values.
-        const auto ctrl=read<Identity>(w,0x128);
+        const auto ctrl=read<Identity>(w,abi::logic);
         if(!ctrl.widget || !ctrl.refs)return Kind::None;
         auto& miss=cache[Registry::slot(ctrl.widget)&127];
         if(miss.id.same(ctrl) && now<miss.until)return Kind::None;
         auto type=typeOf(ctrl.widget);
-        auto kind=type?cp_tracking::logicKind(read<U>(type,0x18)):Kind::None;
+        auto kind=type?cp_tracking::logicKind(read<U>(type,abi::className)):Kind::None;
         if(kind==Kind::None){miss={ctrl,now+200};return Kind::None;}
-        const auto bound=read<Identity>(ctrl.widget,0x40);
+        const auto bound=read<Identity>(ctrl.widget,abi::widget);
         if(bound.widget==w && bound.refs && hud(w,bound))return kind;
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         if(!extraFault.exchange(true))logf(Log::warning,"CP projected labels disabled after layout fault");
@@ -229,7 +230,7 @@ static_assert(std::atomic<Canvas>::is_always_lock_free);
 std::atomic<Canvas> canvasSize{Canvas{}};
 void canvas(void* context) {
     if(!context) return;
-    float w=read<float>(context,80),h=read<float>(context,84);
+    float w=read<float>(context,abi::canvasWidth),h=read<float>(context,abi::canvasHeight);
     if(w>=640 && w<=16384 && h>=360 && h<=8640) {
         const auto last=canvasSize.load(std::memory_order_relaxed);
         if(w!=last.w || h!=last.h)canvasSize.store(Canvas{w,h},std::memory_order_relaxed);
@@ -301,12 +302,12 @@ void* (*originalAllocate)(void*);
 void* Allocate(void* batch) {
     void* result=originalAllocate(batch);
     if(!active() || !result || !batch) return result;
-    auto owner=read<void*>(batch,0x28);
+    auto owner=read<void*>(batch,abi::batchOwner);
     if(!owner) return result;
     auto base=read<uintptr_t>(owner,0);
     auto delta=uintptr_t(result)-base;
-    if(!base || delta%0x130) return result;
-    auto index=delta/0x130;
+    if(!base || delta%abi::recordStride) return result;
+    auto index=delta/abi::recordStride;
     auto now=GetTickCount64();
     std::lock_guard<std::mutex> lock(poolLock);
     Pool* p=nullptr;
@@ -333,9 +334,9 @@ bool tagged(void* record,MarkerCamera& ui,Kind& kind) {
     std::lock_guard<std::mutex> lock(poolLock);
     for(const auto& p:pools) {
         auto d=uintptr_t(record)-p.base;
-        if(d<p.count*0x130 && d%0x130==0 && GetTickCount64()-p.stamp<350) {
-            if(!p.flags[d/0x130]) return false;
-            kind=Kind(p.flags[d/0x130]); ui=p.ui;return true;
+        if(d<p.count*abi::recordStride && d%abi::recordStride==0 && GetTickCount64()-p.stamp<350) {
+            if(!p.flags[d/abi::recordStride]) return false;
+            kind=Kind(p.flags[d/abi::recordStride]); ui=p.ui;return true;
         }
     }
     return false;
@@ -352,7 +353,7 @@ void emit(Emit fn,void* ctx,void* record,Stream* stream) {
     {
         float x=1e8f,y=x,right=-x,bottom=-x;
         for(auto i=first;i<stream->count;++i) {
-            const auto v=stream->vertices+size_t(i)*24;
+            const auto v=stream->vertices+size_t(i)*abi::vertexStride;
             const auto vx=read<float>(v,0),vy=read<float>(v,4);
             x=std::min(x,vx); y=std::min(y,vy);
             right=std::max(right,vx); bottom=std::max(bottom,vy);
@@ -366,48 +367,28 @@ void (*originalText)(void*,void*,void*);
 void Text(void* r,void* ctx,void* data) {
     MarkerCamera ui{}; Kind kind{};
     if(active() && r && tagged(r,ui,kind)) {
-        float x=read<float>(r,0x10),y=read<float>(r,0x14);
+        float x=read<float>(r,abi::textX),y=read<float>(r,abi::textY);
         region(x,y,x,y,true,ui,kind);
     }
     originalText(r,ctx,data);
 }
 bool install() {
-    auto base=reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if(!base) return false;
-    auto dos=reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    auto pe=reinterpret_cast<IMAGE_NT_HEADERS*>(base+dos->e_lfanew);
-    if(pe->FileHeader.TimeDateStamp!=0x6B0DCF48 || pe->OptionalHeader.SizeOfImage!=0x06BBF000)
-        return false;
-    struct Site { unsigned rva; const char* bytes; size_t length; void* hook; void** original; const char* label; };
-#define SITE(fn) reinterpret_cast<void*>(&fn),reinterpret_cast<void**>(&original##fn),"CP2077 marker " #fn
-    const Site sites[]={
-        {0x309E590,"\x40\x55\x57\x41\x57\x48\x8d\xac\x24\x60\xfe\xff\xff\x48\x81\xec",16,SITE(MappinUpdate)},
-        {0x309CCB0,"\x48\x89\x5c\x24\x10\x56\x48\x83\xec\x60\x80\xb9\xe3\x00\x00\x00",16,SITE(MappinPosition)},
-        {0xB0A280,"\x40\x55\x53\x56\x41\x57\x48\x8d\x6c\x24\xa8\x48\x81\xec\x58\x01",16,SITE(Paint)},
-        {0xA617C0,"\x48\x89\x5c\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xec\x30\x48",16,SITE(Allocate)},
-        {0xAF5F80,"\x48\x8b\xc4\x4c\x89\x40\x18\x55\x53\x56\x41\x56\x41\x57\x48\x8d",16,SITE(Quad)},
-        {0xAF6A60,"\x48\x8b\xc4\x48\x89\x50\x10\x48\x89\x48\x08\x53\x55\x41\x55\x48",16,SITE(Triangles)},
-        {0x3929050,"\x48\x8b\xc4\x4c\x89\x40\x18\x48\x89\x50\x10\x48\x89\x48\x08\x55",16,SITE(Text)},
-    };
+    const auto& image=engine_image();
+    if(!image.build) return false;
+    struct Site { const cp_profile::Site* spec; void* hook; void** original; const char* label; };
+#define SITE(fn) {&image.build->fn,reinterpret_cast<void*>(&fn),reinterpret_cast<void**>(&original##fn),"CP2077 marker " #fn}
+    const Site sites[]={SITE(MappinUpdate),SITE(MappinPosition),SITE(Paint),SITE(Allocate),
+                        SITE(Quad),SITE(Triangles),SITE(Text)};
 #undef SITE
     unsigned mismatches=0;
-    for(const auto& s:sites) {
-        const auto* entry=base+s.rva;
-        if(!std::memcmp(entry,s.bytes,s.length)) continue;
-        ++mismatches;
-        const bool redirected=entry[0]==0xe9 && !std::memcmp(entry+5,s.bytes+5,s.length-5);
-        size_t pos=0;
-        while(pos<s.length && entry[pos]==static_cast<uint8_t>(s.bytes[pos])) ++pos;
-        logf(Log::warning,"%s +0x%X %s (first difference at byte %u, expected %02X got %02X)",
-             s.label,s.rva,redirected?"already redirected":"signature mismatch",
-             unsigned(pos),unsigned(static_cast<uint8_t>(s.bytes[pos])),unsigned(entry[pos]));
-    }
+    for(const auto& s:sites)
+        if(!image.resolve(*s.spec)) ++mismatches;
     if(mismatches) {
         logf(Log::warning,"CP world marker fix: %u of 7 sites mismatched. No marker hooks installed.",mismatches);
         return false;
     }
-    for(auto& s:sites)
-        if(!hooks::hook_function(base+s.rva,s.hook,s.original,s.label) || !*s.original) return false;
+    for(const auto& s:sites)
+        if(!hooks::hook_function(image.base+s.spec->rva,s.hook,s.original,s.label) || !*s.original) return false;
     return true;
 }
 // Caller has disabled collection and holds faultLock. Keep the live hooks.

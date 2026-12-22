@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
+for name in ["cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -142,12 +142,13 @@ edit("main.cpp",
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
+                if (!cs.native_build) ImGui::TextWrapped("Unverified game build. Native camera, look and marker hooks disabled. See ReShade.log.");
                 ImGui::TextColored(cs.frame_cam_hooked ? kGood : kWarn,
-                    "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | 2.51 Cam %s",
+                    "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | Cam %s",
                     cs.frame_cam_hooked ? "OK" : "off",
                     (cs.planes_hooked && cs.gun_update_found) ? "OK" : "off",
                     cs.look_hooked ? "OK" : "off",
-                    cs.native_cam_ready ? cs.cam_mode : "FP fallback");
+                    cs.native_cam_ready ? cs.cam_mode : (cs.frame_cam_hooked ? "FP fallback" : "off"));
                 if (cs.frame_cam_hooked) {
                     ImGui::TextDisabled("Reach %.1f ms | Ahead frames %llu | Gun stabilized %llu | Zoom %.2fx",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
@@ -172,7 +173,7 @@ edit("main.cpp",
 '''        if (s.sens_auto) {
             ImGui::TextWrapped("Measured from the game's camera as you turn with the mouse. Saved for the next start.");
         } else {''',
-'''        if (s.cp_hud && s.cp_native_look && cp_engine::is_cyberpunk())
+'''        if (s.cp_hud && s.cp_native_look && cp_engine::status().look_hooked)
             ImGui::TextDisabled("(overridden by Cyberpunk live look & ADS zoom sensitivity; used as fallback only)");
         if (s.sens_auto) {
             ImGui::TextWrapped("Measured from the game's camera as you turn with the mouse. Saved for the next start.");

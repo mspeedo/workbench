@@ -8,7 +8,28 @@
 #include "src/cp_owners.h"
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
+#include "src/cp_profile.h"
 int main() {
+    {
+        using namespace r2w::cp_profile;
+        static_assert(lookup(0x6B0DCF48,0x06BBF000)==&pc251);
+        static_assert(!lookup(pc251.timestamp+1,pc251.imageSize));
+        static_assert(!lookup(pc251.timestamp,pc251.imageSize-1));
+        static_assert(fits(256,252,4) && !fits(256,253,4) && !fits(256,0xffffffff,4));
+        static_assert(pc251.frame.gap==4 && pc251.frame.width()==31);
+        constexpr auto pattern=site("test",8,"\x48\x00",2,"\xff");
+        const uint8_t bytes[]={0,0x48,0,9,8,0xff,0x48,0,7,6,0xff};
+        Matches hits;
+        hits.scan(pattern,bytes,5,7);
+        assert(!hits.count);
+        hits.scan(pattern,bytes,6,7);
+        assert(hits.count==1 && hits.first==8);
+        hits.scan(pattern,bytes+6,5,13);
+        assert(hits.count==2);
+        Matches duplicate;
+        duplicate.scan(pattern,bytes,sizeof(bytes),7);
+        assert(duplicate.count==2 && duplicate.first==8);
+    }
     {
         using namespace r2w::cp_tracking;
         struct Cam {uint64_t stamp;};
