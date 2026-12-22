@@ -315,6 +315,7 @@ std::atomic<double> g_reach_us{16000.0};  // smoothed handoff-to-present latency
 std::atomic<uint64_t> g_ahead_turned{0};
 std::atomic<uint64_t> g_gun_held{0};
 std::atomic<float> g_last_pitch_rad{0.0f};
+std::atomic<bool> g_cam_animated{false};
 
 void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* something, void* actions) {
     void* const res = g_orig_look_turn(self, out, step, zoom, something, actions);
@@ -388,6 +389,14 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     } else {
         look_active = (camera::follows_mouse() == 1);
     }
+    static unsigned no_look_streak = 0;
+    if (g_look_hooked.load(std::memory_order_relaxed)) {
+        no_look_streak = look_active ? 0 : std::min(no_look_streak + 1, 16u);
+    } else {
+        no_look_streak = 0;
+    }
+    const bool rolled = std::fabs(own.right.z) >= 0.02;
+    g_cam_animated.store(rolled || profile.pause() || no_look_streak >= 2, std::memory_order_relaxed);
     if (!sens_ok) {
         camera::sensitivity(sens_yaw_deg, sens_pitch_deg, nullptr);
         sens_ok = (!g_settings.sens_auto || camera::measured().yaw_ok) && std::fabs(sens_yaw_deg) > 1e-6f;
@@ -694,6 +703,12 @@ bool is_driving() {
     return is_cyberpunk() && g_settings.cp_hud && g_settings.cp_pause_driving &&
            g_native_ready.load(std::memory_order_relaxed) &&
            g_active_mode.load(std::memory_order_relaxed) == CamDrive;
+}
+
+bool is_camera_animated() {
+    return is_cyberpunk() && g_settings.cp_hud &&
+           g_frame_cam_hooked.load(std::memory_order_relaxed) &&
+           g_cam_animated.load(std::memory_order_relaxed);
 }
 
 bool weapon_bounds(float vfov_rad, float aspect, float max_limit,

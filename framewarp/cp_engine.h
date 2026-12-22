@@ -34,6 +34,8 @@ bool live_sensitivity(float& yaw_deg, float& pitch_deg);
 
 // True while Cyberpunk 2077 enhancements are active and the native camera tracker is in Driving mode.
 bool is_driving();
+// True while Cyberpunk's camera is rolling or look-locked during a scripted animation (climbing, takedowns, transitions).
+bool is_camera_animated();
 // Live per-weapon + hand screen-space bounding box and dynamic depth limit (Option A).
 // Returns true when active; out_empty=true means holstered (protect 0 pixels).
 bool weapon_bounds(float vfov_rad, float aspect, float max_limit,
