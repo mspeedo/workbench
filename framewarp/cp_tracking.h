@@ -30,13 +30,35 @@ struct InkPair {
     }
 };
 
+// Copies all use the same source, destination and pixel coordinates.
+// Drop contained rectangles without covering the gaps between unrelated HUD
+// items. Bound the search so large combat batches stay linear in size.
+template<class Box>
+inline void appendCopy(Box* boxes,unsigned& used,Box next) {
+    auto contains=[](const Box& outer,const Box& inner) {
+        return outer.left<=inner.left && outer.right>=inner.right &&
+               outer.top<=inner.top && outer.bottom>=inner.bottom;
+    };
+    const unsigned start=used>8 ? used-8 : 0;
+    for(unsigned i=used;i>start;){
+        auto& old=boxes[--i];
+        if(contains(old,next))return;
+        if(contains(next,old)){
+            --used;
+            if(i!=used)old=boxes[used];
+        }
+    }
+    boxes[used++]=next;
+}
+
 struct Region {
     float x0,y0,x1,y1;
     bool text,extra,chatter;
 };
 struct Regions {
     uint32_t count=0,extras=0;
-    Region regions[256]{};
+    // Only the prefix ending at count is initialized and consumed.
+    Region regions[256];
     void append(float x,float y,float right,float bottom,bool text,Kind kind){
         const bool extra=kind==Kind::Damage || kind==Kind::Total || kind==Kind::Chatter;
         const bool chatter=kind==Kind::Chatter;

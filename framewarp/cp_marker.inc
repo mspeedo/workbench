@@ -127,8 +127,9 @@ void collect(void* c,MarkerCamera ui={}) {
     Identity id{}; bool eligible=false;
     if(!classify(c,id,eligible)) return;
     std::lock_guard<std::mutex> lock(rootLock);
+    const auto previous=roots.epoch;
     roots.update(c,id,eligible,ui,GetTickCount64());
-    if(ownershipEpoch.load(std::memory_order_relaxed)!=roots.epoch)ownershipEpoch.store(roots.epoch,std::memory_order_relaxed);
+    if(previous!=roots.epoch)ownershipEpoch.store(roots.epoch,std::memory_order_relaxed);
 }
 void* hudLayer(void* w) {
     for(int i=0;w && i<24;++i,w=read<void*>(w,0x168)) {
@@ -221,13 +222,17 @@ std::mutex regionLock;
 MarkerList regionRing[8];
 cp_tracking::InkPair pairing;
 uint64_t lastLookup=0;
-float canvasW=0,canvasH=0;
+// Publish width and height together. The canvas is shared by all mappins
+// and normally changes only when the renderer changes resolution.
+struct Canvas {float w,h;};
+static_assert(std::atomic<Canvas>::is_always_lock_free);
+std::atomic<Canvas> canvasSize{Canvas{}};
 void canvas(void* context) {
     if(!context) return;
     float w=read<float>(context,80),h=read<float>(context,84);
     if(w>=640 && w<=16384 && h>=360 && h<=8640) {
-        std::lock_guard<std::mutex> l(regionLock);
-        canvasW=w; canvasH=h;
+        const auto last=canvasSize.load(std::memory_order_relaxed);
+        if(w!=last.w || h!=last.h)canvasSize.store(Canvas{w,h},std::memory_order_relaxed);
     }
 }
 void region(float x,float y,float right,float bottom,bool text,const MarkerCamera& ui,Kind kind) {
@@ -238,7 +243,8 @@ void region(float x,float y,float right,float bottom,bool text,const MarkerCamer
     auto& a=regionRing[token%8];
     const uint64_t now=GetTickCount64();
     if(a.token!=token || !a.count || now-a.stamp>=100) {
-        a.token=token; a.count=a.extras=0; a.ui={}; a.width=canvasW; a.height=canvasH;
+        const auto dims=canvasSize.load(std::memory_order_relaxed);
+        a.token=token; a.count=a.extras=0; a.ui={}; a.width=dims.w; a.height=dims.h;
     }
     a.stamp=now;
     if(ui.stamp>a.ui.stamp && now-ui.stamp<100) a.ui=ui;

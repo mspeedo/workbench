@@ -38,23 +38,26 @@ struct Owners {
                 if(old->second.expires<=now)remove(old->first);
             }
         }
+        // A stable controller only needs the widget lookup. Consult the
+        // reverse mapping when the binding changes or becomes ineligible.
+        const bool valid=eligible && id.widget && id.refs;
+        auto found=valid ? roots.find(id.widget) : roots.end();
+        if(found!=roots.end() && found->second.controller==c && found->second.id.same(id)){
+            auto& r=found->second;
+            if(!ui.stamp && now-r.ui.stamp<30)ui=r.ui;
+            r.expires=now+350;
+            r.ui=ui;
+            return;
+        }
         auto prev=current.find(c);
-        if(prev!=current.end() && (!eligible || prev->second!=id.widget)){
+        if(prev!=current.end() && (!valid || prev->second!=id.widget)){
             auto w=prev->second;
-            if(eligible && roots.at(w).painted)++epoch;
+            if(valid && roots.at(w).painted)++epoch;
             remove(w);
         }
-        if(!eligible || !id.widget || !id.refs)return;
-        auto found=roots.find(id.widget);
+        if(!valid)return;
         if(found!=roots.end()){
-            auto& r=found->second;
-            if(r.controller==c && r.id.same(id)){
-                if(!ui.stamp && now-r.ui.stamp<30)ui=r.ui;
-                r.expires=now+350;
-                r.ui=ui;
-                return;
-            }
-            if(r.painted)++epoch;
+            if(found->second.painted)++epoch;
             remove(id.widget);
         }
         const auto k=slot(id.widget);

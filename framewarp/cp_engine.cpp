@@ -2,7 +2,6 @@
 // Engine byte patterns, REDengine camera offsets, and native 2.51 camera tracker
 // adapted from chasmlol/reflex2-framewarp-reshade (MIT License).
 #include "cp_engine.h"
-#include "cp_tracking.h"
 #include "cp_owners.h"
 #include <intrin.h>
 #include "cp_engine_math.h"
@@ -574,7 +573,15 @@ bool marker_regions(uint32_t present_token, MarkerList& out,unsigned& available)
         if(a.token==token && a.count && now-a.stamp<100)available|=1u<<i;
     }
     if(marker::pairing.take(present_token,available)){
-        out=marker::regionRing[(present_token-1u)%8];
+        const auto& src=marker::regionRing[(present_token-1u)%8];
+        out.ui=src.ui;
+        out.token=src.token;
+        out.stamp=src.stamp;
+        out.width=src.width;
+        out.height=src.height;
+        out.count=src.count;
+        out.extras=src.extras;
+        std::copy_n(src.regions,src.count,out.regions);
         g_marker_last_count.store(out.count,std::memory_order_relaxed);
         g_marker_last_match_ms.store(now,std::memory_order_relaxed);
         return true;

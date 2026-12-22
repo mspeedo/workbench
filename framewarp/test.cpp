@@ -61,6 +61,22 @@ int main() {
         batch={};
         for(int i=0;i<8;++i)batch.append(1,2,3,4,true,Kind::Chatter);
         assert(batch.count==1 && batch.extras==1 && batch.regions[0].chatter);
+        // Identical and nested copies collapse. Overlapping and disjoint
+        // boxes keep the original union without copying static pixels in gaps.
+        struct Box {unsigned left,top,right,bottom;};
+        Box boxes[8];
+        unsigned used=0;
+        appendCopy(boxes,used,Box{1,1,4,4});
+        appendCopy(boxes,used,Box{8,8,11,11});
+        appendCopy(boxes,used,Box{2,2,3,3});
+        appendCopy(boxes,used,Box{1,1,4,4});
+        assert(used==2);
+        appendCopy(boxes,used,Box{3,3,6,6});
+        assert(used==3);
+        appendCopy(boxes,used,Box{0,0,7,7});
+        assert(used==2);
+        appendCopy(boxes,used,Box{0,0,11,11});
+        assert(used==1 && boxes[0].right==11);
         Recovery r;
         assert(r.trip(1000) && !r.ready(2499) && r.ready(2500));
         r.resumed(2500);

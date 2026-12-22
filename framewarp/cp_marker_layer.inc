@@ -20,7 +20,7 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         logf(Log::info,"CP world marker canvas %.0fx%.0f -> output %.0fx%.0f (scale %.4f, %.4f, %s)",
              list.width,list.height,w,h,sx,sy,valid?"matched":"unscaled");
     }
-    D3D12_BOX boxes[256]{};
+    D3D12_BOX boxes[256];
     unsigned used=0;
     UINT left=p.w,top=p.h,right=0,bottom=0;
     // Text records supply the baseline/translation but no glyph extents.
@@ -47,12 +47,9 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         UINT rr=UINT(std::ceil(std::clamp(r+padX,0.f,w)));
         UINT bb=UINT(std::ceil(std::clamp(b+padY,0.f,h)));
         if(l>=rr || t>=bb) continue;
-        // Repeated glyphs in a batch can share identical ink bounds.
-        if(used && boxes[used-1].left==l && boxes[used-1].top==t &&
-           boxes[used-1].right==rr && boxes[used-1].bottom==bb) continue;
         left=std::min(left,l); top=std::min(top,t);
         right=std::max(right,rr); bottom=std::max(bottom,bb);
-        boxes[used++]={l,t,0,rr,bb,1};
+        cp_tracking::appendCopy(boxes,used,D3D12_BOX{l,t,0,rr,bb,1});
     }
     if(!used) return false;
     p.markerBoxes=used;
