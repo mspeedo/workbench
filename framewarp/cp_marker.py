@@ -92,22 +92,26 @@ both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch]
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;","""    ComPtr<ID3D12Resource> markerHUD;
     float markerBounds[4]{};
     bool markerValid=false;
+    unsigned splitEpoch=0;
     uint32_t markerToken=0;
     camera::Pose markerPose{};
     cp_engine::MarkerCamera markerUI{};
     float markerYaw=0,markerPitch=0;""")
 cp_after("warp.cpp","        f.cp_active=cp_enabled;", "        f.markerValid=false;")
-cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0;")
+cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0,markerCandidates=0,markerBoxes=0,markerStage=0,markerSource=0,markerAvailable=0;")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
 cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && !g_settings.debug_view &&
        g_settings.cp_world_markers && cp_engine::markers_active()) {
+        p.markerStage=1;
         if(p.cp_src && p.cam_match==2 && p.cam.index==p.present_index) captureMarkerHUD(p,f);
+        if(f.markerValid)p.markerStage=5;
         if(f.markerValid && f.markerToken==f.color_index && f.mask_index==f.color_index &&
            (p.cp_src || (p.generated && p.present_index==f.markerToken+1)) &&
            markerCamera(p.slot->matrix_ptr,*markerCam,f,p)) {
+            p.markerStage=6;
             p.markerFlags=256u;
             if(p.generated) {
                 p.markerFlags|=4096u;
@@ -204,10 +208,12 @@ warp("record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr)", "record_compose(p, f.g
 # Read it before compose overwrites f.ui. Never use an unsplit UI as history.
 cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;")
 cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_settings.cp_world_markers && cp_engine::markers_active() && p.markerFlags!=0 && ui_target==f.ui.Get();")
-cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const bool reuseStatic=g_fg.on && f.splitHistory && f.markerValid && f.markerToken==f.color_index && f.ui &&
+cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=cp_engine::marker_epoch();
+    const bool reuseStatic=ownerEpoch==f.splitEpoch && g_fg.on && f.splitHistory && f.markerValid && f.markerToken==f.color_index && f.ui &&
         f.color_ok && f.last_ui_ok && f.mask_index==f.color_index &&
         p.present_index==f.color_index+1u && ms_since(f.color_time)<100.0 &&
         g_settings.cp_world_markers && cp_engine::markers_active();
+    f.splitEpoch=ownerEpoch;
     f.splitHistory=false;
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
     L->SetComputeRoot32BitConstant(0,reuseStatic?1u:0u,4);""")

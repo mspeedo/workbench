@@ -2,53 +2,59 @@
 #include <cstdint>
 
 namespace r2w::cp_tracking {
-// Caller serializes access with the ink region lock. The usual ink offset
-// starts trusted. Keep the learned preference across interruptions, but
-// never carry a partial vote into a new sequence of real frames.
-struct Offset {
-    static constexpr int offsets[4]={-1,0,-2,1};
-    int preferred=0, pending=-1;
-    unsigned votes=0;
-    uint32_t lastFrame=0, lastToken=0;
-    bool started=false, used=false;
-
-    void resume() {
-        started=used=false;
-        pending=-1;
-        votes=0;
-    }
-
-    int select(uint32_t frame,unsigned available) {
-        if(started && frame==lastFrame) return -1;
-        if(started && frame!=lastFrame+1u) {
-            // Retain the consumed-token floor across short forward gaps.
-            if(uint32_t(frame-lastFrame)>4u) resume();
-            pending=-1;
-            votes=0;
-        }
-        started=true;
+constexpr uint64_t cname(const char* s) {
+    uint64_t h=14695981039346656037ull;
+    for(;*s;++s) h=(h^uint64_t(*s))*1099511628211ull;
+    return h;
+}
+enum class Kind : uint8_t { None, Mappin, Plate, Damage, Total, Chatter };
+constexpr Kind logicKind(uint64_t name) {
+    if(name==cname("DamageDigitLogicController")) return Kind::Damage;
+    if(name==cname("AccumulatedDamageDigitLogicController")) return Kind::Total;
+    if(name==cname("ChatterLineLogicController")) return Kind::Chatter;
+    return Kind::None;
+}
+constexpr bool nameplate(uint64_t name) {
+    return name==cname("gameuiNpcNameplateGameController") || name==cname("NpcNameplateGameController");
+}
+// Use exactly the preceding real ink token. An early N must remain
+// available for HUD N+1, even after a gap or camera turn.
+struct InkPair {
+    uint32_t lastFrame=0;
+    bool started=false;
+    bool take(uint32_t frame,unsigned available) {
+        if(!(available&1u) || (started && frame==lastFrame))return false;
         lastFrame=frame;
-        // A disappearing icon must not make us reuse the previous real frame.
-        if(used) for(int i=0;i<4;++i)
-            if(int32_t(frame+uint32_t(offsets[i])-lastToken)<=0) available&=~(1u<<i);
-        if(!(available&(1u<<preferred))) {
-            // Ring slots for neighbouring frames routinely coexist. A unique
-            // candidate may never appear. Prefer the normal ink alignment, then
-            // the current token. Require three advancing matches before switching.
-            int candidate=-1;
-            for(int i=0;i<4;++i) if(available&(1u<<i)) { candidate=i; break; }
-            if(candidate<0) { votes=0; pending=-1; return -1; }
-            if(pending!=candidate) { pending=candidate; votes=0; }
-            lastToken=frame+uint32_t(offsets[candidate]);
-            used=true;
-            if(++votes<3) return -1;
-            preferred=candidate;
+        started=true;
+        return true;
+    }
+};
+
+struct Region {
+    float x0,y0,x1,y1;
+    bool text,extra,chatter;
+};
+struct Regions {
+    uint32_t count=0,extras=0;
+    Region regions[256]{};
+    void append(float x,float y,float right,float bottom,bool text,Kind kind){
+        const bool extra=kind==Kind::Damage || kind==Kind::Total || kind==Kind::Chatter;
+        const bool chatter=kind==Kind::Chatter;
+        if(extra && extras>=64)return;
+        if(count){
+            const auto& p=regions[count-1];
+            if(p.x0==x && p.y0==y && p.x1==right && p.y1==bottom &&
+               p.text==text && p.extra==extra && p.chatter==chatter)return;
         }
-        votes=0;
-        pending=-1;
-        lastToken=frame+uint32_t(offsets[preferred]);
-        used=true;
-        return preferred;
+        unsigned index=count;
+        if(count==256){
+            if(extra || !extras)return;
+            // Keep world icons and nameplates even during a damage burst.
+            do { --index; } while(index && !regions[index].extra);
+            --extras;
+        }else ++count;
+        regions[index]={x,y,right,bottom,text,extra,chatter};
+        if(extra)++extras;
     }
 };
 

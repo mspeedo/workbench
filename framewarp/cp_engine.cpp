@@ -3,6 +3,8 @@
 // adapted from chasmlol/reflex2-framewarp-reshade (MIT License).
 #include "cp_engine.h"
 #include "cp_tracking.h"
+#include "cp_owners.h"
+#include <intrin.h>
 #include "cp_engine_math.h"
 #include "camera.h"
 #include "common.h"
@@ -554,26 +556,25 @@ bool is_cyberpunk() {
 #include "cp_marker.inc"
 
 std::atomic<uint32_t> g_marker_last_count{0};
-std::atomic<int> g_marker_last_offset{-1};
 std::atomic<uint64_t> g_marker_last_match_ms{0};
 
+unsigned marker_epoch(){return marker::ownershipEpoch.load(std::memory_order_relaxed);}
 bool markers_active() { return marker::active(); }
-bool marker_regions(uint32_t present_token, MarkerList& out) {
+bool marker_regions(uint32_t present_token, MarkerList& out,unsigned& available) {
     std::lock_guard<std::mutex> l(marker::regionLock);
     const uint64_t now=GetTickCount64();
-    // A long stall can leave the same token or a partial vote in the ring.
-    // Keep fresh geometry the engine has already submitted after the pause.
-    if(now-marker::lastLookup>=100) marker::offset.resume();
+    if(now-marker::lastLookup>=100) marker::pairing={};
     marker::lastLookup=now;
-    unsigned available=0;
-    for(int i=0;i<4;++i) {
-        const auto token=present_token+uint32_t(cp_tracking::Offset::offsets[i]);
+    available=0;
+    // Keep diagnostic availability bits for -1, 0, -2 and +1.
+    constexpr int offsets[]={-1,0,-2,1};
+    for(int i=0;i<4;++i){
+        const auto token=present_token+uint32_t(offsets[i]);
         const auto& a=marker::regionRing[token%8];
-        if(a.token==token && a.count && now-a.stamp<100) available|=1u<<i;
+        if(a.token==token && a.count && now-a.stamp<100)available|=1u<<i;
     }
-    const int choice=marker::offset.select(present_token,available);
-    if(choice>=0) {
-        out=marker::regionRing[marker::offset.lastToken%8];
+    if(marker::pairing.take(present_token,available)){
+        out=marker::regionRing[(present_token-1u)%8];
         g_marker_last_count.store(out.count,std::memory_order_relaxed);
         g_marker_last_offset.store(cp_tracking::Offset::offsets[choice],std::memory_order_relaxed);
         g_marker_last_match_ms.store(now,std::memory_order_relaxed);
@@ -612,7 +613,7 @@ bool update_marker_capture(bool driving) {
     const int state=marker::state.load(std::memory_order_acquire);
     if(state==4 || (state==3 && !marker::recovery.ready(now))) return false;
     marker::enabled=false;
-    marker::clearCapture(manual);
+    marker::clearCapture();
     marker::faults={};
     marker::recovery.resumed(now);
     g_marker_last_count=0;
@@ -695,7 +696,6 @@ Status status() {
     if(st.marker_state==2 && is_driving()) st.marker_state=5;
     if(st.marker_state==2 && GetTickCount64()-g_marker_last_match_ms.load(std::memory_order_relaxed)<250)
         st.marker_last_count=g_marker_last_count.load(std::memory_order_relaxed);
-    st.marker_last_offset = g_marker_last_offset.load(std::memory_order_relaxed);
     if (st.look_hooked) {
         std::lock_guard<std::mutex> lock(g_look_lock);
         st.live_zoom = float(g_look.zoom);

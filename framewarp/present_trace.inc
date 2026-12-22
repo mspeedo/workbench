@@ -1,6 +1,7 @@
 // Recorded only on the game's present thread. Do not retain native objects.
 // A missing finish event remains explicit rather than shifting later IDs.
 struct PresentRow {
+    unsigned wmActive=0,wmStage=0,wmFlags=0,wmSource=0,wmRegions=0,wmBoxes=0,wmAvailable=0;
     uint64_t frame=0;
     int64_t entry=0,sample=0,submit=0,finish=0,marker=0;
     unsigned index=0,place=0,size=0,buffer=0;
@@ -37,7 +38,7 @@ struct PresentTrace {
         FILE* file=_wfopen(path.c_str(),L"wbx");
         bool ok=false;
         if(file) {
-            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green\n",file);
+            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green,wm_active,wm_stage,wm_flags,wm_source,wm_regions,wm_boxes,wm_available\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
@@ -67,7 +68,8 @@ struct PresentTrace {
                         std::fwrite(encoded,1,sizeof(encoded),file);
                     }
                 }
-                std::fputc('\n',file);
+                std::fprintf(file,",%u,%u,%u,%u,%u,%u,%u\n",r.wmActive,r.wmStage,r.wmFlags,
+                    r.wmSource,r.wmRegions,r.wmBoxes,r.wmAvailable);
             }
             ok=!std::ferror(file);
             ok=std::fclose(file)==0 && ok;

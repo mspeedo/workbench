@@ -1,0 +1,78 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <unordered_map>
+
+namespace r2w::cp_tracking {
+struct Identity {
+    void* widget;
+    void* refs;
+    bool same(Identity b) const {return widget==b.widget && refs==b.refs;}
+};
+// Only possible() runs without rootLock. An occupied hash bucket is a hint,
+// never proof of ownership. Engine pointers are opaque, never dereferenced.
+template<class Camera>
+struct Owners {
+    struct Root { Identity id; void* controller; uint64_t expires; Camera ui; bool painted; };
+    static unsigned slot(void* w){return unsigned(((uintptr_t(w)>>4)*0x9e3779b9u>>20)&4095);}
+    std::atomic<bool> occupied[4096]{};
+    unsigned counts[4096]{};
+    std::unordered_map<void*,Root> roots;
+    std::unordered_map<void*,void*> current;
+    uint64_t sweep=0;
+    unsigned epoch=0;
+    bool possible(void* w)const{return occupied[slot(w)].load(std::memory_order_acquire);}
+    void remove(void* w) {
+        auto i=roots.find(w);
+        if(i==roots.end())return;
+        current.erase(i->second.controller);
+        roots.erase(i);
+        auto k=slot(w);
+        if(!--counts[k])occupied[k].store(false,std::memory_order_release);
+    }
+    void update(void* c, Identity id,bool eligible,Camera ui,uint64_t now){
+        if(now>=sweep){
+            sweep=now+500;
+            for(auto i=roots.begin();i!=roots.end();){
+                auto old=i++;
+                if(old->second.expires<=now)remove(old->first);
+            }
+        }
+        auto prev=current.find(c);
+        if(prev!=current.end() && (!eligible || prev->second!=id.widget)){
+            auto w=prev->second;
+            if(eligible && roots.at(w).painted)++epoch;
+            remove(w);
+        }
+        if(!eligible || !id.widget || !id.refs)return;
+        auto found=roots.find(id.widget);
+        if(found!=roots.end()){
+            auto& r=found->second;
+            if(r.controller==c && r.id.same(id)){
+                if(!ui.stamp && now-r.ui.stamp<30)ui=r.ui;
+                r.expires=now+350;
+                r.ui=ui;
+                return;
+            }
+            if(r.painted)++epoch;
+            remove(id.widget);
+        }
+        const auto k=slot(id.widget);
+        ++counts[k];
+        roots.emplace(id.widget,Root{id,c,now+350,ui,false});
+        current.emplace(c,id.widget);
+        occupied[k].store(true,std::memory_order_release);
+    }
+    bool find(void* w,uint64_t now,Root& result){
+        auto it=roots.find(w);
+        if(it==roots.end() || now>=it->second.expires)return false;
+        it->second.painted=true;
+        result=it->second;
+        return true;
+    }
+    void clear(){
+        while(!roots.empty())remove(roots.begin()->first);
+        sweep=0;
+    }
+};
+}

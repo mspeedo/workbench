@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_tracking.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
+for name in ["cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -153,13 +153,13 @@ edit("main.cpp",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
                         static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
                 }
-                ImGui::TextDisabled("World markers: %s | Regions %u | Token offset %+d",
+                ImGui::TextDisabled("World markers: %s | Regions %u",
                     cs.marker_state == 2 ? (s.cp_world_markers ? "OK" : "off") :
                     cs.marker_state == 3 ? "cooldown (automatic retry)" :
                     cs.marker_state == 4 ? "safety stop (toggle to re-arm)" :
                     cs.marker_state == 5 ? "paused in vehicle" :
                     cs.marker_state < 0 ? "unavailable" : "idle",
-                    cs.marker_last_count, cs.marker_last_offset);
+                    cs.marker_last_count);
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }
