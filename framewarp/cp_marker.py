@@ -140,8 +140,13 @@ cp_after("warp.cpp","    unsigned markerFlags=0,markerCandidates=0,markerBoxes=0
          "    ID3D12Resource* nearExclusion=nullptr;")
 cp_after("warp.cpp","        L->SetPipelineState(g_dev.pso_near_mask.Get());",
          "        p.nearExclusion=mask_target;")
+Path("src/cp_native_hud.inc").write_text(insert("cp_native_hud.inc"),encoding="utf-8")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
-warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
+warp("bool record_compose(Prep& p,", '#include "cp_native_hud.inc"\n#include "cp_marker_layer.inc"\nvoid native_hud_events(bool add) { cp_native_hud::events(add); }\n\nbool record_compose(Prep& p,')
+cp_after("warp.h","extern Warp g_warp;","void native_hud_events(bool add);")
+cp_after("main.cpp","            cp_sight::events(true);","            native_hud_events(true);")
+cp_after("main.cpp","            cp_sight::events(false);","            native_hud_events(false);")
+cp_after("warp.cpp","void Warp::on_destroy_device(reshade::api::device* device) {","    cp_native_hud::reset();")
 cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && g_settings.debug_view!=2 &&
@@ -307,15 +312,38 @@ cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=
         g_settings.cp_world_markers && cp_engine::markers_active();
     f.splitEpoch=ownerEpoch;
     f.splitHistory=false;
+    cp_native_hud::set_target_dims(p.w,p.h);
+    ID3D12Resource* nativeHud=cp_native_hud::current(p.w,p.h);
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
-    L->SetComputeRoot32BitConstant(0,reuseStatic?1u:0u,4);""")
+    write_srv(p.base+kCpSrv+3,nativeHud,DXGI_FORMAT_R8G8B8A8_UNORM);
+    L->SetComputeRoot32BitConstant(0,(reuseStatic?1u:0u)|(nativeHud?2u:0u),4);""")
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
-         "Texture2D<float4> previousHUD : register(t2);")
+         "Texture2D<float4> previousHUD : register(t2);\nTexture2D<float4> nativeHUD : register(t3);")
+edit("shaders.h","        if (alpha>0.001) {","""        [branch] if((reuseStatic & 2u)!=0u) {
+            uint nw,nh;
+            nativeHUD.GetDimensions(nw,nh);
+            if(nw>0u && nh>0u) {
+                float2 uv=(float2(id.xy)+0.5)/float2(dims);
+                float cx=uv.x-0.5, cy2=(uv.y-0.5)*2.0;
+                float2 d=float2(uv.x-(cy2*cy2)*cx*0.009017, uv.y-(cx*cx*2.0)*cy2*0.084242);
+                float2 fxy=d*float2(nw,nh)-0.5;
+                int2 b0=clamp(int2(floor(fxy)),int2(0,0),int2(nw-1u,nh-1u));
+                int2 b1=min(b0+int2(1,1),int2(nw-1u,nh-1u));
+                float2 fr=saturate(fxy-float2(b0));
+                float a00=nativeHUD.Load(int3(b0.x,b0.y,0)).a;
+                float a10=nativeHUD.Load(int3(b1.x,b0.y,0)).a;
+                float a01=nativeHUD.Load(int3(b0.x,b1.y,0)).a;
+                float a11=nativeHUD.Load(int3(b1.x,b1.y,0)).a;
+                float nativeA=lerp(lerp(a00,a10,fr.x),lerp(a01,a11,fr.x),fr.y);
+                alpha=max(alpha,nativeA);
+            }
+        }
+        if (alpha>0.001) {""")
 edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // previousHUD holds only stationary HUD from the immediately preceding split
     // frame (guarded by ownerEpoch and frame continuity). Keep static HUD pinned
     // even when cp_contours rebases previousHUD on a moving scene.
-    [branch] if(reuseStatic && (alpha>.001 || any(hud_rgb>.002))) {
+    [branch] if((reuseStatic & 1u)!=0u && (alpha>.001 || any(hud_rgb>.002))) {
         float4 oldHUD=previousHUD.Load(int3(id.xy,0));
         if(oldHUD.a>.01 || any(oldHUD.rgb>.01))
             alpha=-max(alpha,0.0002);

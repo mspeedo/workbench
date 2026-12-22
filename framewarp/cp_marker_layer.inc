@@ -39,16 +39,33 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
             y-=32*scale; b+=42*scale;
         }
         if(!(r>x && b>y && r-x<w*.18f && b-y<h*.22f)) continue;
-        // Cyberpunk's curved Kiroshi HUD shifts rendered marker pixels away from flat ink
-        // vertex coordinates near the outer edges (especially on 21:9). Grow copy padding
-        // radially toward the border; static HUD pixels inside the box remain protected.
+        // Cyberpunk's curved Kiroshi HUD (PipelineState_576: kCurve = [0.009017, 0.084242])
+        // bends flat ink coordinates d -> screen uv. Invert the curve on all 4 corners so
+        // marker boxes align pixel-accurately even at the edges of 21:9 ultrawides.
+        auto inkToScreen=[](float du,float dv,float& su,float& sv) {
+            su=du; sv=dv;
+            for(int it=0;it<2;++it) {
+                const float cx=su-.5f, cy2=(sv-.5f)*2.f;
+                su=du+(cy2*cy2)*cx*.009017f;
+                sv=dv+(cx*cx*2.f)*cy2*.084242f;
+            }
+        };
+        float sx0=1.f,sy0=1.f,sx1=0.f,sy1=0.f;
+        const float cu[2]={x/w,r/w}, cv[2]={y/h,b/h};
+        for(int iy=0;iy<2;++iy) for(int ix=0;ix<2;++ix) {
+            float su,sv;
+            inkToScreen(cu[ix],cv[iy],su,sv);
+            sx0=std::min(sx0,su); sy0=std::min(sy0,sv);
+            sx1=std::max(sx1,su); sy1=std::max(sy1,sv);
+        }
+        x=sx0*w; y=sy0*h; r=sx1*w; b=sy1*h;
         const float nx=((x+r)*.5f/w)*2.f-1.f;
         const float ny=((y+b)*.5f/h)*2.f-1.f;
         const float r2=std::min(2.f,nx*nx+ny*ny);
         const float scale=h/1440.f;
-        const float padX=24.f*scale+w*.035f*(nx*nx);
-        const float padYTop=44.f*scale+h*.030f*r2;
-        const float padYBot=16.f*scale+h*.030f*r2;
+        const float padX=24.f*scale+w*.008f*(nx*nx);
+        const float padYTop=44.f*scale+h*.008f*r2;
+        const float padYBot=16.f*scale+h*.008f*r2;
         UINT l=UINT(std::floor(std::clamp(x-padX,0.f,w)));
         UINT t=UINT(std::floor(std::clamp(y-padYTop,0.f,h)));
         UINT rr=UINT(std::ceil(std::clamp(r+padX,0.f,w)));
