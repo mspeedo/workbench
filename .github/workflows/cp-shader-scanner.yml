@@ -1,0 +1,35 @@
+name: Cyberpunk Shader Scanner
+on:
+  push:
+    branches: [tools/cp2077-shader-scanner]
+    paths: ['tools/cp-shader-scanner/**', '.github/workflows/cp-shader-scanner.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scanner:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: tools/cp-shader-scanner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/cp-shader-scanner
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build standalone x64 executable
+        run: cl /nologo /std:c++17 /EHsc /O2 /MT /W4 /Fe:CyberpunkShaderScanner.exe scanner.cpp
+      - name: Test Windows executable on synthetic caches
+        run: python test.py CyberpunkShaderScanner.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cyberpunk-Shader-Scanner-x64
+          path: |
+            tools/cp-shader-scanner/CyberpunkShaderScanner.exe
+            tools/cp-shader-scanner/README.md
+          if-no-files-found: error
+          retention-days: 14
