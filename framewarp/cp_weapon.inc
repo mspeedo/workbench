@@ -93,6 +93,7 @@ struct WeaponRigEntry {
     Vec3f bmin{0, 0, 0};
     Vec3f bmax{0, 0, 0};
     float length = 0.0f;
+    int64_t last_seen_qpc = 0;
 };
 
 struct LivePose {
@@ -103,20 +104,12 @@ struct LivePose {
     int64_t qpc = 0;
 };
 
-struct ActiveWeapon {
-    Vec3f bmin{0, 0, 0};
-    Vec3f bmax{0, 0, 0};
-    float length = 0.0f;
-    int64_t qpc = 0;
-};
-
 std::mutex g_lock;
 std::atomic<uintptr_t> g_player_rig_addr{0};
 PlayerRig g_player_rig{};
 WeaponRigEntry g_weapon_cache[32]{};
 int g_weapon_cache_count = 0;
 LivePose g_live_pose{};
-ActiveWeapon g_active_weapon{};
 std::atomic<float> g_last_zmax{0.0f};
 std::atomic<float> g_last_weap_len{0.0f};
 std::atomic<bool> g_last_holstered{false};
@@ -401,7 +394,7 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
         std::lock_guard<std::mutex> lk(g_lock);
         for (int i = 0; i < g_weapon_cache_count; ++i) {
             if (g_weapon_cache[i].rig_addr == rig_addr) {
-                g_active_weapon = {g_weapon_cache[i].bmin, g_weapon_cache[i].bmax, g_weapon_cache[i].length, qpc_now()};
+                if (a4 == 0) g_weapon_cache[i].last_seen_qpc = qpc_now();
                 return res;
             }
         }
@@ -438,16 +431,22 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
         }
     } else if (kind == 2) {
         std::lock_guard<std::mutex> lk(g_lock);
+        const int64_t now = qpc_now();
+        we.last_seen_qpc = (a4 == 0) ? now : 0;
         bool found = false;
         for (int i = 0; i < g_weapon_cache_count; ++i) {
-            if (g_weapon_cache[i].rig_addr == rig_addr) { found = true; break; }
+            if (g_weapon_cache[i].rig_addr == rig_addr) {
+                if (a4 == 0) g_weapon_cache[i].last_seen_qpc = now;
+                found = true;
+                break;
+            }
         }
         if (!found) {
             const int idx = g_weapon_cache_count < 32 ? g_weapon_cache_count++ : (int(rig_slot(rig_addr)) & 31);
             g_weapon_cache[idx] = we;
-            logf(Log::info, "CP2077 weapon bounds: cached weapon rig (len %.2fm)", we.length);
+            logf(Log::info, "CP2077 weapon bounds: cached weapon rig (len %.2fm, aabb [%.2f..%.2f, %.2f..%.2f, %.2f..%.2f])",
+                 we.length, we.bmin.x, we.bmax.x, we.bmin.y, we.bmax.y, we.bmin.z, we.bmax.z);
         }
-        g_active_weapon = {we.bmin, we.bmax, we.length, qpc_now()};
     }
     return res;
 }
@@ -506,11 +505,19 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
     }
 
     LivePose pose{};
-    ActiveWeapon aw{};
+    WeaponRigEntry aw{};
+    bool has_aw = false;
     {
         std::lock_guard<std::mutex> lk(g_lock);
         pose = g_live_pose;
-        aw = g_active_weapon;
+        for (int i = 0; i < g_weapon_cache_count; ++i) {
+            const auto& e = g_weapon_cache[i];
+            if (e.last_seen_qpc == 0 || ms_since(e.last_seen_qpc) > 200.0) continue;
+            if (!has_aw || e.length > aw.length) {
+                aw = e;
+                has_aw = true;
+            }
+        }
     }
     if (pose.qpc == 0 || ms_since(pose.qpc) > 250.0) {
         if (!g_diag_logged.load(std::memory_order_relaxed) && ms_since(start) > 4000.0 &&
@@ -540,33 +547,51 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         project_sphere(pt, r, pose.cam, sin_p, cos_p, inv_2tx, inv_2ty, u0, v0, u1, v1, zmax, any);
     };
 
-    if (pose.has_pt[kTgtRHand]) add(pose.pts[kTgtRHand], 0.13f);
-    if (pose.has_pt[kTgtLHand]) add(pose.pts[kTgtLHand], 0.13f);
-    if (pose.has_pt[kTgtRFore]) add(pose.pts[kTgtRFore], 0.11f);
-    if (pose.has_pt[kTgtLFore]) add(pose.pts[kTgtLFore], 0.11f);
+    if (pose.has_pt[kTgtRHand]) add(pose.pts[kTgtRHand], 0.14f);
+    if (pose.has_pt[kTgtLHand]) add(pose.pts[kTgtLHand], 0.14f);
+    if (pose.has_pt[kTgtRFore]) add(pose.pts[kTgtRFore], 0.12f);
+    if (pose.has_pt[kTgtLFore]) add(pose.pts[kTgtLFore], 0.12f);
     if (pose.has_pt[kTgtRHand] && pose.has_pt[kTgtRFore]) {
         add({0.5f * (pose.pts[kTgtRHand].x + pose.pts[kTgtRFore].x),
              0.5f * (pose.pts[kTgtRHand].y + pose.pts[kTgtRFore].y),
-             0.5f * (pose.pts[kTgtRHand].z + pose.pts[kTgtRFore].z)}, 0.11f);
+             0.5f * (pose.pts[kTgtRHand].z + pose.pts[kTgtRFore].z)}, 0.12f);
     }
     if (pose.has_pt[kTgtLHand] && pose.has_pt[kTgtLFore]) {
         add({0.5f * (pose.pts[kTgtLHand].x + pose.pts[kTgtLFore].x),
              0.5f * (pose.pts[kTgtLHand].y + pose.pts[kTgtLFore].y),
-             0.5f * (pose.pts[kTgtLHand].z + pose.pts[kTgtLFore].z)}, 0.11f);
+             0.5f * (pose.pts[kTgtLHand].z + pose.pts[kTgtLFore].z)}, 0.12f);
     }
-    if (pose.has_pt[kTgtRWeap]) add(pose.pts[kTgtRWeap], 0.13f);
-    if (pose.has_pt[kTgtLWeap]) add(pose.pts[kTgtLWeap], 0.11f);
+    if (pose.has_pt[kTgtRWeap]) add(pose.pts[kTgtRWeap], 0.14f);
+    if (pose.has_pt[kTgtLWeap]) add(pose.pts[kTgtLWeap], 0.12f);
 
-    const bool has_weap = aw.qpc != 0 && ms_since(aw.qpc) < 200.0 && pose.has_pt[kTgtRWeap];
-    if (has_weap) {
-        const float xs[2] = {aw.bmin.x, aw.bmax.x};
-        const float ys[2] = {aw.bmin.y, aw.bmax.y};
-        const float zs[2] = {aw.bmin.z, aw.bmax.z};
+    if (has_aw && pose.has_pt[kTgtRWeap]) {
+        // Pad the weapon's local AABB for muzzle adapters/suppressors (along barrel axis)
+        // and optics/scopes (above receiver).
+        Vec3f mn = aw.bmin, mx = aw.bmax;
+        const float ex = mx.x - mn.x, ey = mx.y - mn.y, ez = mx.z - mn.z;
+        constexpr float kMuzzlePad = 0.24f;
+        constexpr float kOpticPad = 0.16f;
+        if (ey >= ex && ey >= ez) {
+            mn.y -= 0.08f; mx.y += kMuzzlePad;
+            mn.z -= 0.06f; mx.z += kOpticPad;
+            mn.x -= 0.06f; mx.x += 0.06f;
+        } else if (ex >= ey && ex >= ez) {
+            mn.x -= 0.08f; mx.x += kMuzzlePad;
+            mn.z -= 0.06f; mx.z += kOpticPad;
+            mn.y -= 0.06f; mx.y += 0.06f;
+        } else {
+            mn.z -= 0.08f; mx.z += kMuzzlePad;
+            mn.y -= 0.08f; mx.y += kOpticPad;
+            mn.x -= 0.06f; mx.x += 0.06f;
+        }
+        const float xs[2] = {mn.x, mx.x};
+        const float ys[2] = {mn.y, mx.y};
+        const float zs[2] = {mn.z, mx.z};
         for (int ix = 0; ix < 2; ++ix)
             for (int iy = 0; iy < 2; ++iy)
                 for (int iz = 0; iz < 2; ++iz) {
                     const Vec3f r = qrot(pose.r_weap_rot, {xs[ix], ys[iy], zs[iz]});
-                    add({pose.pts[kTgtRWeap].x + r.x, pose.pts[kTgtRWeap].y + r.y, pose.pts[kTgtRWeap].z + r.z}, 0.10f);
+                    add({pose.pts[kTgtRWeap].x + r.x, pose.pts[kTgtRWeap].y + r.y, pose.pts[kTgtRWeap].z + r.z}, 0.12f);
                 }
         g_last_weap_len.store(aw.length, std::memory_order_relaxed);
     } else {
@@ -582,9 +607,9 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         return true;
     }
 
-    const float cap = max_limit > 0.05f ? max_limit : 2.0f;
+    const float cap = std::max(max_limit, 2.2f);
     out_u0 = u0; out_v0 = v0; out_u1 = u1; out_v1 = v1;
-    out_zmax = std::clamp(zmax + 0.08f, 0.15f, cap);
+    out_zmax = std::clamp(zmax + 0.10f, 0.15f, cap);
     out_empty = false;
     g_last_active.store(true, std::memory_order_relaxed);
     g_last_holstered.store(false, std::memory_order_relaxed);
