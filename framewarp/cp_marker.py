@@ -85,6 +85,11 @@ both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch]
         if(any(item!=0)) {
             float4 fixedHUD=ui.Load(p);
             c.rgb+=item.rgb*(1-saturate(fixedHUD.a))-saturate(item.a)*(c.rgb-fixedHUD.rgb);
+            if(debug_view==1) {
+                float mp=max(1.0,max(c.r,max(c.g,c.b)));
+                float ma=max(saturate(item.a),saturate(max(item.r,max(item.g,item.b))));
+                c.rgb=lerp(c.rgb,float3(0,1,0)*mp,0.75*ma);
+            }
         }
         }
     }
@@ -109,7 +114,7 @@ Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encodin
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
 cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
-    if(cp_frac && markerCam && p.by_index && !g_overlay_mode && !g_settings.debug_view &&
+    if(cp_frac && markerCam && p.by_index && !g_overlay_mode && g_settings.debug_view!=2 &&
        g_settings.cp_world_markers && cp_engine::markers_active()) {
         p.markerStage=1;
         if(p.cp_src && p.cam_match==2 && p.cam.index==p.present_index) captureMarkerHUD(p,f);
