@@ -129,7 +129,7 @@ edit("main.cpp",
             }
             {
                 bool draw_ahead = s.cp_draw_ahead >= 0.005f;
-                if (ImGui::Checkbox("Draw Ahead (reduces blur behind gun)", &draw_ahead)) {
+                if (ImGui::Checkbox("Draw Ahead", &draw_ahead)) {
                     s.cp_draw_ahead = draw_ahead ? 1.00f : 0.0f;
                     changed(true);
                 }
@@ -143,7 +143,7 @@ edit("main.cpp",
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
             changed(ImGui::Checkbox("Pause Frame Warp in vehicles", &s.cp_pause_driving));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
-            changed(ImGui::Checkbox("Dynamic weapon bounds (protects only gun & hands)", &s.cp_weapon_bounds));
+            changed(ImGui::Checkbox("Dynamic weapon bounds", &s.cp_weapon_bounds));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracks the live 2.51 weapon & hand skeleton to protect only the equipped gun's screen area and depth (0%% protected when holstered). Falls back to First-person near exclusion if unavailable.");
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
