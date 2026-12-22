@@ -187,7 +187,13 @@ for fn in ("register_event", "unregister_event"):
     line = f"            reshade::{fn}<reshade::addon_event::present>(on_present);"
     edit("main.cpp", line, line + f"\n            reshade::{fn}<reshade::addon_event::finish_present>(finish_trace);")
 
-edit("main.cpp", "        if (!s.present_mode && s.fg_support) {", """        if (!s.present_mode) {
+edit("main.cpp",
+'''        ImGui::TextWrapped("The trace lists what the game does with screen-sized textures (draws, compute, copies), to find where its HUD "
+                           "is drawn when the HUD is not kept in place.");''',
+'''        ImGui::TextWrapped("The trace lists what the game does with screen-sized textures (draws, compute, copies), to find where its HUD "
+                           "is drawn when the HUD is not kept in place.");
+        if (!s.present_mode) {
+            ImGui::Separator();
             const int traceStatus=g_warp.capture_state();
             ImGui::BeginDisabled(traceStatus==1 || traceStatus>=4);
             if(ImGui::Button("Record frame timing in 4s"))g_warp.request_capture(false);
@@ -200,8 +206,7 @@ edit("main.cpp", "        if (!s.present_mode && s.fg_support) {", """        if
             case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
             case 3: ImGui::TextWrapped("Could not save capture. Check folder permissions and ReShade.log.");break;
             }
-        }
-        if (!s.present_mode && s.fg_support) {""")
+        }''')
 
 edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''            changed(ImGui::Checkbox("Fresh mouse sampling (FG)", &s.fg_fresh_mouse));
             if (s.fg_fresh_mouse) {
