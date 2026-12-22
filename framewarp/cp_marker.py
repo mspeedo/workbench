@@ -142,12 +142,13 @@ cp_after("warp.cpp","        L->SetPipelineState(g_dev.pso_near_mask.Get());",
          "        p.nearExclusion=mask_target;")
 Path("src/cp_native_hud.inc").write_text(insert("cp_native_hud.inc"),encoding="utf-8")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
-warp("void cp_convert(Prep& p,Frame& f,Slot& s) {", '#include "cp_native_hud.inc"\nvoid native_hud_events(bool add) { cp_native_hud::events(add); }\n\nvoid cp_convert(Prep& p,Frame& f,Slot& s) {')
+warp("void cp_convert(Prep& p,Frame& f,Slot& s) {", '#include "cp_native_hud.inc"\n\nvoid cp_convert(Prep& p,Frame& f,Slot& s) {')
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
 cp_after("warp.h","extern Warp g_warp;","void native_hud_events(bool add);")
 cp_after("main.cpp","            cp_sight::events(true);","            native_hud_events(true);")
 cp_after("main.cpp","            cp_sight::events(false);","            native_hud_events(false);")
-cp_after("warp.cpp","void Warp::on_destroy_device(reshade::api::device* device) {","    cp_native_hud::reset();")
+warp("void Warp::on_destroy_device(reshade::api::device* device) {",
+     "void native_hud_events(bool add) { cp_native_hud::events(add); }\n\nvoid Warp::on_destroy_device(reshade::api::device* device) {\n    cp_native_hud::reset();")
 cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && g_settings.debug_view!=2 &&
