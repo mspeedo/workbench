@@ -18,7 +18,18 @@ patch(addon,
       ('BOOL APIENTRY DllMain', 'extern "C" BOOL APIENTRY MfgLifecycle'),
       ('if (!reshade::register_addon(h_module)) return FALSE;', ''),
       ('reshade::unregister_addon(h_module);', ''),
-      ('framewarp::Register();', ''), ('framewarp::Unregister();', ''))
+      ('framewarp::Register();', ''), ('framewarp::Unregister();', ''),
+      ('perfosd::Register();', ''), ('perfosd::Unregister();', ''),
+      ('panelwin::Register();', ''), ('panelwin::Unregister();', ''),
+      ('dlss5::Register();', ''), ('dlss5::RegisterXemfg();', ''), ('dlss5::Unregister();', ''),
+      ('UpdateVramDiagnostics(swapchain);', ''),
+      ('SampleFrameGenerationVram(swapchain);', ''),
+      ('mfgunlock::vramtrace::Dump(mfgunlock::backend::Directory());', ''))
+addon.write_text(
+    '#ifndef MFGUNLOCK_LOCAL_LOW_OVERHEAD\n#define MFGUNLOCK_LOCAL_LOW_OVERHEAD 1\n#endif\n'
+    + addon.read_text(encoding="utf-8"),
+    encoding="utf-8",
+)
 patch(mfg / 'addon_framewarp.inl',
       ('inline bool Enabled() { return Setting(kEnabled) != 0; }', 'inline bool Enabled() { return false; }'),
       ('inline void DrawSection() {', 'inline void DrawSection() { return;'))
