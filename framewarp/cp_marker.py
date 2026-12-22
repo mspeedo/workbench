@@ -249,12 +249,12 @@ cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
          "Texture2D<float4> previousHUD : register(t2);")
-edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // Predict the previous fixed layer over today's scene. Allow some PQ
-    // variation from translucency, but never pin a pixel on occupancy alone.
+edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // previousHUD holds only stationary HUD from the immediately preceding split
+    // frame (guarded by ownerEpoch and frame continuity). Keep static HUD pinned
+    // even when cp_contours rebases previousHUD on a moving scene.
     [branch] if(reuseStatic && (alpha>.001 || any(hud_rgb>.002))) {
         float4 oldHUD=previousHUD.Load(int3(id.xy,0));
-        float3 error=abs(fin-oldHUD.rgb-(1-saturate(oldHUD.a))*rgb);
-        if((oldHUD.a>.01 || any(oldHUD.rgb>.01)) && all(error<.055))
+        if(oldHUD.a>.01 || any(oldHUD.rgb>.01))
             alpha=-max(alpha,0.0002);
     }
     hud_out[id.xy]=float4(hud_rgb,alpha);""")

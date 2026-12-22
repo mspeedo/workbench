@@ -179,7 +179,7 @@ Identity plateIn(void* layer) {
 // Cache only a weak identity, not a dereferenceable controller or HUD pointer.
 Kind projectedLabel(void* w) {
     struct Cached {Identity id; U until;};
-    static thread_local Cached cache[128]{};
+    static thread_local Cached cache[1024]{};
     static thread_local Identity plate{};
     static thread_local U refresh=0,expires=0;
     if(extraFault.load(std::memory_order_relaxed))return Kind::None;
@@ -199,7 +199,7 @@ Kind projectedLabel(void* w) {
         // negative results briefly, never follow stored pointer values.
         const auto ctrl=read<Identity>(w,abi::logic);
         if(!ctrl.widget || !ctrl.refs)return Kind::None;
-        auto& miss=cache[Registry::slot(ctrl.widget)&127];
+        auto& miss=cache[Registry::slot(ctrl.widget)&1023];
         if(miss.id.same(ctrl) && now<miss.until)return Kind::None;
         auto type=typeOf(ctrl.widget);
         auto kind=type?cp_tracking::logicKind(read<U>(type,abi::className)):Kind::None;
@@ -381,14 +381,17 @@ bool install() {
                         SITE(Quad),SITE(Triangles),SITE(Text)};
 #undef SITE
     unsigned mismatches=0;
-    for(const auto& s:sites)
-        if(!image.resolve(*s.spec)) ++mismatches;
+    uint8_t* resolved[7]{};
+    for(size_t i=0;i<7;++i) {
+        resolved[i]=image.resolve(*sites[i].spec);
+        if(!resolved[i]) ++mismatches;
+    }
     if(mismatches) {
         logf(Log::warning,"CP world marker fix: %u of 7 sites mismatched. No marker hooks installed.",mismatches);
         return false;
     }
-    for(const auto& s:sites)
-        if(!hooks::hook_function(image.base+s.spec->rva,s.hook,s.original,s.label) || !*s.original) return false;
+    for(size_t i=0;i<7;++i)
+        if(!hooks::hook_function(resolved[i],sites[i].hook,sites[i].original,sites[i].label) || !*sites[i].original) return false;
     return true;
 }
 // Caller has disabled collection and holds faultLock. Keep the live hooks.

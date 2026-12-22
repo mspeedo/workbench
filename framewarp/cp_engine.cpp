@@ -564,8 +564,12 @@ bool marker_regions(uint32_t present_token, MarkerList& out,unsigned& available)
         const auto& a=marker::regionRing[token%8];
         if(a.token==token && a.count && now-a.stamp<100)available|=1u<<i;
     }
-    if(marker::pairing.take(present_token,available)){
-        const auto& src=marker::regionRing[(present_token-1u)%8];
+    int off=-1;
+    if(marker::pairing.take(present_token,available,&off)){
+        static std::atomic<int> lastLoggedOff{-1};
+        if(lastLoggedOff.exchange(off,std::memory_order_relaxed)!=off)
+            logf(Log::info,"CP world marker token offset -> %+d",off);
+        const auto& src=marker::regionRing[(present_token+uint32_t(off))%8];
         out.ui=src.ui;
         out.token=src.token;
         out.stamp=src.stamp;

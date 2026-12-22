@@ -17,16 +17,34 @@ constexpr Kind logicKind(uint64_t name) {
 constexpr bool nameplate(uint64_t name) {
     return name==cname("gameuiNpcNameplateGameController") || name==cname("NpcNameplateGameController");
 }
-// Use exactly the preceding real ink token. An early N must remain
-// available for HUD N+1, even after a gap or camera turn.
+// Prefer the preceding real ink token (-1) so an early N stays available for HUD N+1.
+// Only if -1 is absent for 16 consecutive real frames while 0 or -2 is consistently
+// present (sustained pipeline shift), fall back and snap back to -1 as soon as it returns.
 struct InkPair {
     uint32_t lastFrame=0;
+    unsigned missed=0;
     bool started=false;
-    bool take(uint32_t frame,unsigned available) {
-        if(!(available&1u) || (started && frame==lastFrame))return false;
-        lastFrame=frame;
-        started=true;
-        return true;
+    bool take(uint32_t frame,unsigned available,int* outOffset=nullptr) {
+        if(started && frame==lastFrame)return false;
+        if(available&1u) {
+            missed=0;
+            lastFrame=frame;
+            started=true;
+            if(outOffset)*outOffset=-1;
+            return true;
+        }
+        if(available&6u) {
+            if(missed<16)++missed;
+            if(missed>=16) {
+                lastFrame=frame;
+                started=true;
+                if(outOffset)*outOffset=(available&2u)?0:-2;
+                return true;
+            }
+            return false;
+        }
+        missed=0;
+        return false;
     }
 };
 

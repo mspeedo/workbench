@@ -71,6 +71,14 @@ int main() {
         assert(pair.take(0xffffffffu,1) && pair.take(0,1));
         pair={};
         assert(!pair.take(0,0) && pair.take(0,1));
+        // Sustained 16-frame shift to offset 0 (bit 1) recovers automatically and snaps back to -1.
+        pair={};
+        int off=0;
+        for(unsigned n=100;n<115;++n)assert(!pair.take(n,2,&off));
+        assert(pair.take(115,2,&off) && off==0);
+        assert(pair.take(116,4,&off) && off==-2);
+        assert(pair.take(117,1,&off) && off==-1);
+        assert(!pair.take(118,2,&off));  // back to strict -1 after snap-back
         Regions batch;
         for(int i=0;i<1000;++i)batch.append(float(i),1,2,3,true,Kind::Damage);
         assert(batch.count==64 && batch.extras==64);
