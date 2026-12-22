@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
+for name in ["cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc", "cp_weapon.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -32,6 +32,7 @@ cp_after("settings.h", "    bool cp_hud = false;",
     bool cp_gun_still = true;
     bool cp_native_look = true;
     bool cp_pause_driving = true;
+    bool cp_weapon_bounds = true;
     int near_exclude_dilate = 0;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkReticleFix", s.cp_reticle);
@@ -44,6 +45,7 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);
     f("CyberpunkPauseDriving", s.cp_pause_driving);
+    f("CyberpunkWeaponBounds", s.cp_weapon_bounds);
     f("NearExclusionDilate", s.near_exclude_dilate);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
@@ -88,6 +90,7 @@ edit("main.cpp",
                 s.cp_gun_still = true;
                 s.cp_native_look = true;
                 s.cp_pause_driving = true;
+                s.cp_weapon_bounds = true;
                 s.edge_blur = 1.0f;
                 s.side_bars = 0;
                 s.near_exclude = 1.50f;
@@ -140,6 +143,8 @@ edit("main.cpp",
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
             changed(ImGui::Checkbox("Pause Frame Warp in vehicles", &s.cp_pause_driving));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
+            changed(ImGui::Checkbox("Dynamic weapon bounds (protects only gun & hands)", &s.cp_weapon_bounds));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracks the live 2.51 weapon & hand skeleton to protect only the equipped gun's screen area and depth (0%% protected when holstered). Falls back to First-person near exclusion if unavailable.");
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
                 if (!cs.native_build) ImGui::TextWrapped("Unverified game build. Native camera, look and marker hooks disabled. See ReShade.log.");
@@ -153,6 +158,19 @@ edit("main.cpp",
                     ImGui::TextDisabled("Reach %.1f ms | Ahead frames %llu | Gun stabilized %llu | Zoom %.2fx",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
                         static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
+                }
+                if (s.cp_weapon_bounds) {
+                    if (!cs.weapon_bounds_hooked)
+                        ImGui::TextDisabled("Weapon bounds: unavailable");
+                    else if (!cs.weapon_bounds_active)
+                        ImGui::TextDisabled("Weapon bounds: waiting for player rig (using static near exclusion)");
+                    else if (cs.weapon_bounds_holstered)
+                        ImGui::TextDisabled("Weapon bounds: holstered (0%% screen protected)");
+                    else
+                        ImGui::TextDisabled("Weapon bounds: z=%.2fm | gun %.2fm | box %.0f-%.0f%% x %.0f-%.0f%%",
+                            cs.weapon_bounds_zmax, cs.weapon_bounds_len,
+                            cs.weapon_bounds_box[0] * 100.0f, cs.weapon_bounds_box[2] * 100.0f,
+                            cs.weapon_bounds_box[1] * 100.0f, cs.weapon_bounds_box[3] * 100.0f);
                 }
                 ImGui::TextDisabled("World markers: %s | Regions %u",
                     cs.marker_state == 2 ? (s.cp_world_markers ? "OK" : "off") :
@@ -488,9 +506,56 @@ edit("shaders.h", """    if (gi == 0) g_count = 0;
         if (a > 0) InterlockedAdd(g_count, 1);
     }""")
 
-# Configurable 0-8 px separable shared-memory dilation in kNearMask (zero overhead when 0).
-warp("        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {0, 0, 0}};",
-     "        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {uint32_t(std::clamp(g_settings.near_exclude_dilate, 0, 8)), 0, 0}};")
+# Configurable 0-8 px separable shared-memory dilation + dynamic per-weapon UV box & depth limit in kNearMask.
+warp("""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude > 0.0f && p.depth_source != DepthSource::none &&
+        first_person()) {
+        write_srv(base + kMaskSrv + 0, depth_target, kWarpDepthFormat);
+        struct {
+            uint32_t w, h;
+            float near_o, far_o, limit;
+            uint32_t pad[3];
+        } c{p.w, p.h, p.near_o, p.far_o, g_settings.near_exclude, {0, 0, 0}};
+        L->SetPipelineState(g_dev.pso_near_mask.Get());
+        L->SetComputeRoot32BitConstants(0, 8, &c, 0);
+        L->SetComputeRootDescriptorTable(1, gpu_at(base + kMaskSrv));
+        L->SetComputeRootDescriptorTable(2, gpu_at(base + kMaskUav));
+        barrier(L, mask_target, kAllSrv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        L->Dispatch(gx, gy, 1);
+        barrier(L, mask_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
+        p.masked = true;
+    }""",
+"""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude > 0.0f && p.depth_source != DepthSource::none &&
+        first_person()) {
+        float wb_u0 = 0.0f, wb_v0 = 0.0f, wb_u1 = 1.0f, wb_v1 = 1.0f;
+        float wb_limit = g_settings.near_exclude;
+        bool wb_empty = false;
+        const float vfov = (p.cam_match && p.cam.vfov > 0.05f && p.cam.vfov < 3.0f) ? p.cam.vfov : 1.22f;
+        const float asp = p.h > 0 ? float(p.w) / float(p.h) : (16.0f / 9.0f);
+        if (!cp_engine::weapon_bounds(vfov, asp, g_settings.near_exclude, wb_u0, wb_v0, wb_u1, wb_v1, wb_limit, wb_empty)) {
+            wb_u0 = 0.0f; wb_v0 = 0.0f; wb_u1 = 1.0f; wb_v1 = 1.0f;
+            wb_limit = g_settings.near_exclude;
+            wb_empty = false;
+        }
+        if (!wb_empty) {
+            write_srv(base + kMaskSrv + 0, depth_target, kWarpDepthFormat);
+            struct {
+                uint32_t w, h;
+                float near_o, far_o, limit;
+                uint32_t radius, pad0, pad1;
+                float u0, v0, u1, v1;
+            } c{p.w, p.h, p.near_o, p.far_o, wb_limit,
+                uint32_t(std::clamp(g_settings.near_exclude_dilate, 0, 8)), 0, 0,
+                wb_u0, wb_v0, wb_u1, wb_v1};
+            L->SetPipelineState(g_dev.pso_near_mask.Get());
+            L->SetComputeRoot32BitConstants(0, 12, &c, 0);
+            L->SetComputeRootDescriptorTable(1, gpu_at(base + kMaskSrv));
+            L->SetComputeRootDescriptorTable(2, gpu_at(base + kMaskUav));
+            barrier(L, mask_target, kAllSrv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            L->Dispatch(gx, gy, 1);
+            barrier(L, mask_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
+            p.masked = true;
+        }
+    }""")
 edit("shaders.h",
 """cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint3 unused; };
 Texture2D<float> depth : register(t0);
@@ -505,23 +570,27 @@ void main(uint3 id : SV_DispatchThreadID)
     const float w = k > 1e-6 ? near_o / k : far_o;
     mask[id.xy] = w < limit ? 1.0 : 0.0;
 }""",
-"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; uint2 unused; };
+"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; uint2 unused; float4 uv_box; };
 Texture2D<float> depth : register(t0);
 RWTexture2D<float> mask : register(u0);
 groupshared uint near_tile[32][32];
 groupshared uint near_horiz[32][16];
+uint is_near_px(int2 p)
+{
+    const float2 uv = (float2(p) + 0.5) / float2(size);
+    if (uv.x < uv_box.x || uv.x > uv_box.z || uv.y < uv_box.y || uv.y > uv_box.w) return 0u;
+    const float d = depth.Load(int3(p, 0));
+    const float q = 1.0 - d * (far_o - near_o) / far_o;
+    const float w = q > 1e-6 ? near_o / q : far_o;
+    return w < limit ? 1u : 0u;
+}
 [RootSignature(RS)]
 [numthreads(16, 16, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_GroupIndex)
 {
     const uint r = min(radius, 8u);
     [branch] if (r == 0u) {
-        if (all(id.xy < size)) {
-            const float d = depth.Load(int3(id.xy, 0));
-            const float k = 1.0 - d * (far_o - near_o) / far_o;
-            const float w = k > 1e-6 ? near_o / k : far_o;
-            mask[id.xy] = w < limit ? 1.0 : 0.0;
-        }
+        if (all(id.xy < size)) mask[id.xy] = is_near_px(int2(id.xy)) ? 1.0 : 0.0;
         return;
     }
     const uint span = 16u + 2u * r;
@@ -529,10 +598,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 tid : 
     for (uint i = gi; i < span * span; i += 256u) {
         const int2 k = int2(i % span, i / span);
         const int2 p = clamp(int2(group.xy * 16) + k - int(r), int2(0, 0), hi);
-        const float d = depth.Load(int3(p, 0));
-        const float q = 1.0 - d * (far_o - near_o) / far_o;
-        const float w = q > 1e-6 ? near_o / q : far_o;
-        near_tile[k.y][k.x] = w < limit ? 1u : 0u;
+        near_tile[k.y][k.x] = is_near_px(p);
     }
     GroupMemoryBarrierWithGroupSync();
     for (uint row = tid.y; row < span; row += 16u) {

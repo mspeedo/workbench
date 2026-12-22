@@ -314,6 +314,7 @@ std::atomic<int64_t> g_last_warp_qpc{0};
 std::atomic<double> g_reach_us{16000.0};  // smoothed handoff-to-present latency (us)
 std::atomic<uint64_t> g_ahead_turned{0};
 std::atomic<uint64_t> g_gun_held{0};
+std::atomic<float> g_last_pitch_rad{0.0f};
 
 void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* something, void* actions) {
     void* const res = g_orig_look_turn(self, out, step, zoom, something, actions);
@@ -358,6 +359,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     const uint64_t now_u = now_us();
     const Axes own = axes_from_quat(q);
     const double pitch = pitch_of(own.fwd);
+    g_last_pitch_rad.store(float(pitch), std::memory_order_relaxed);
     constexpr double kSteepest = 1.40;
     const bool level = std::fabs(own.right.z) < 0.02 && std::fabs(pitch) < kSteepest;
 
@@ -506,6 +508,8 @@ void* hk_plane_cameras(void* a, void* b, void* frame) {
     return res;
 }
 
+#include "cp_weapon.inc"
+
 void install_engine_hooks() {
     const auto& image = engine_image();
     if (!image.build) return;
@@ -530,6 +534,7 @@ void install_engine_hooks() {
         else g_camera_update = nullptr;
     }
     install_native_cameras();
+    weapon::install(image);
 }
 
 std::atomic<bool> g_hooks_tried{false};
@@ -654,7 +659,7 @@ void poll() {
     install_engine_hooks();
 }
 
-void shutdown() { marker::enabled=false; restore_vtable_slots(); }
+void shutdown() { marker::enabled=false; weapon::g_enabled.store(false, std::memory_order_release); restore_vtable_slots(); }
 
 bool match_streamline_camera(const float fwd[3], const float right[3], const float pos[3], bool pos_ok,
                              float& lead_yaw_right, float& lead_pitch_up, int64_t& handed_qpc, int& mode) {
@@ -691,6 +696,13 @@ bool is_driving() {
            g_active_mode.load(std::memory_order_relaxed) == CamDrive;
 }
 
+bool weapon_bounds(float vfov_rad, float aspect, float max_limit,
+                   float& u0, float& v0, float& u1, float& v1, float& zmax, bool& out_empty) {
+    if (!is_cyberpunk()) return false;
+    return weapon::compute(vfov_rad, aspect, g_last_pitch_rad.load(std::memory_order_relaxed),
+                           max_limit, u0, v0, u1, v1, zmax, out_empty);
+}
+
 Status status() {
     Status st;
     st.is_cyberpunk = is_cyberpunk();
@@ -708,6 +720,12 @@ Status status() {
     if(st.marker_state==2 && is_driving()) st.marker_state=5;
     if(st.marker_state==2 && GetTickCount64()-g_marker_last_match_ms.load(std::memory_order_relaxed)<250)
         st.marker_last_count=g_marker_last_count.load(std::memory_order_relaxed);
+    st.weapon_bounds_hooked = weapon::g_hooked.load(std::memory_order_relaxed);
+    st.weapon_bounds_active = weapon::g_last_active.load(std::memory_order_relaxed);
+    st.weapon_bounds_holstered = weapon::g_last_holstered.load(std::memory_order_relaxed);
+    st.weapon_bounds_zmax = weapon::g_last_zmax.load(std::memory_order_relaxed);
+    st.weapon_bounds_len = weapon::g_last_weap_len.load(std::memory_order_relaxed);
+    std::memcpy(st.weapon_bounds_box, weapon::g_last_box, sizeof(st.weapon_bounds_box));
     if (st.look_hooked) {
         std::lock_guard<std::mutex> lock(g_look_lock);
         st.live_zoom = float(g_look.zoom);
