@@ -723,7 +723,7 @@ cp_after("warp.cpp", "const char* skip_reason(bool foreground) {\n    const bool
         g_frame.splitHistory=false;
     }""")
 cp_after("warp.cpp", "    if (!testing && camera_ignores_mouse()) return camera::follow_reason();",
-         '    if (driving) return "paused: driving (Cyberpunk 2077)";')
+         '    if (driving && !g_settings.cp_hud_fix) return "paused: driving (Cyberpunk 2077)";')
 edit("warp.cpp",
      "void write_matrix_view(float* dst, const CamParams& c, const View& v) {\n    if (!dst) return;\n    float m[32];\n    build_matrix(m, c, v);",
      """void write_matrix_view(float* dst, const CamParams& c, const View& v) {
