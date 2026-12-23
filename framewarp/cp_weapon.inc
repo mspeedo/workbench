@@ -13,7 +13,7 @@ constexpr uint64_t kBoneLeftFore = 0xAF6C21B281382FF0ull;    // LeftForeArm
 constexpr uint64_t kBoneWeaponR = 0x21D7958F3E2BC499ull;     // WeaponRight
 constexpr uint64_t kBoneWeaponL = 0x8D4BA6407624A62Cull;     // WeaponLeft
 
-constexpr uint64_t kWeaponMarkers[8] = {
+constexpr uint64_t kWeaponMarkers[26] = {
     0x9CCA7FBEBF31F119ull,  // fx_muzzle
     0x8AB3195B996C530Cull,  // muzzle
     0x8ECE059AD360B651ull,  // barrel
@@ -22,6 +22,24 @@ constexpr uint64_t kWeaponMarkers[8] = {
     0xFB53B37243DBDA2Dull,  // grip
     0x4B53D6ABBC677791ull,  // blade
     0xB0E98274F73D4429ull,  // WeaponRoot
+    0xC1074FFBE7EFE44Bull,  // scope
+    0x45214EAD76DC0CF5ull,  // stock
+    0xF034EE5C58A805C3ull,  // trigger
+    0xCD32DA9BC6B254C6ull,  // bolt
+    0xD4B1D26BA7ABC506ull,  // slide
+    0x4F51F7AE1EF2137Aull,  // gun_root
+    0x613EA1673CE5A16Eull,  // weapon_root
+    0xD14E91242BE79747ull,  // magazine_01
+    0x5E89A641A5686A4Dull,  // barrel_01
+    0xCF729AD2D11DE69Cull,  // jnt_barrel
+    0xCF9409EAC54DB57Dull,  // jnt_muzzle
+    0x55D0C9ACA9FA9CF5ull,  // jnt_receiver
+    0x641DE006238C2136ull,  // jnt_magazine
+    0xFF9776399BE06A6Cull,  // jnt_scope
+    0xD30ED0538FDF2D31ull,  // Barrel
+    0xC9A0EC6A8BA90DECull,  // Muzzle
+    0x752F979BA5E52E70ull,  // Receiver
+    0x7D61376257220DABull,  // Scope
 };
 
 using AnimPoseFn = void* (*)(void*, void*, void*, unsigned int);
@@ -376,7 +394,7 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
         std::lock_guard<std::mutex> lk(g_lock);
         for (int i = 0; i < g_weapon_cache_count; ++i) {
             if (g_weapon_cache[i].rig_addr == rig_addr) {
-                if (a4 == 0) g_weapon_cache[i].last_seen_qpc = qpc_now();
+                g_weapon_cache[i].last_seen_qpc = qpc_now();
                 return res;
             }
         }
@@ -405,11 +423,11 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
     } else if (kind == 2) {
         std::lock_guard<std::mutex> lk(g_lock);
         const int64_t now = qpc_now();
-        we.last_seen_qpc = (a4 == 0) ? now : 0;
+        we.last_seen_qpc = now;
         bool found = false;
         for (int i = 0; i < g_weapon_cache_count; ++i) {
             if (g_weapon_cache[i].rig_addr == rig_addr) {
-                if (a4 == 0) g_weapon_cache[i].last_seen_qpc = now;
+                g_weapon_cache[i].last_seen_qpc = now;
                 found = true;
                 break;
             }
@@ -478,7 +496,7 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         pose = g_live_pose;
         for (int i = 0; i < g_weapon_cache_count; ++i) {
             const auto& e = g_weapon_cache[i];
-            if (e.last_seen_qpc == 0 || ms_since(e.last_seen_qpc) > 200.0) continue;
+            if (e.last_seen_qpc == 0 || ms_since(e.last_seen_qpc) > 1500.0) continue;
             if (!has_aw || e.length > aw.length) {
                 aw = e;
                 has_aw = true;
@@ -553,6 +571,43 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
                     add({pose.pts[kTgtRWeap].x + r.x, pose.pts[kTgtRWeap].y + r.y, pose.pts[kTgtRWeap].z + r.z}, 0.12f);
                 }
         g_last_weap_len.store(aw.length, std::memory_order_relaxed);
+    } else if (any && pose.has_pt[kTgtRWeap]) {
+        // Fallback when an equipped weapon rig is static or uses non-standard bone names
+        // (e.g. iconic tech snipers like Rasetsu): infer barrel axis from WeaponRight -> LeftHand
+        // for two-handed long guns, or project a compact pistol box along WeaponRight orientation.
+        const Vec3f rw = pose.pts[kTgtRWeap];
+        bool two_handed = false;
+        if (pose.has_pt[kTgtLHand]) {
+            const Vec3f lh = pose.pts[kTgtLHand];
+            const float dx = lh.x - rw.x, dy = lh.y - rw.y, dz = lh.z - rw.z;
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist >= 0.16f && dist <= 0.85f) {
+                two_handed = true;
+                const float inv = 1.0f / dist;
+                const Vec3f dir{dx * inv, dy * inv, dz * inv};
+                const Vec3f up{0.0f, -sin_p, cos_p};
+                const float total_len = dist + 0.90f;
+                for (float d = 0.15f; d <= total_len + 0.01f; d += 0.25f) {
+                    const Vec3f p{rw.x + dir.x * d, rw.y + dir.y * d, rw.z + dir.z * d};
+                    add(p, 0.14f);
+                    if (d <= dist + 0.35f)
+                        add({p.x + up.x * 0.18f, p.y + up.y * 0.18f, p.z + up.z * 0.18f}, 0.12f);
+                }
+                g_last_weap_len.store(total_len, std::memory_order_relaxed);
+            }
+        }
+        if (!two_handed) {
+            const float xs[2] = {-0.07f, 0.07f};
+            const float ys[2] = {-0.08f, 0.42f};
+            const float zs[2] = {-0.06f, 0.16f};
+            for (int ix = 0; ix < 2; ++ix)
+                for (int iy = 0; iy < 2; ++iy)
+                    for (int iz = 0; iz < 2; ++iz) {
+                        const Vec3f r = qrot(pose.r_weap_rot, {xs[ix], ys[iy], zs[iz]});
+                        add({rw.x + r.x, rw.y + r.y, rw.z + r.z}, 0.12f);
+                    }
+            g_last_weap_len.store(0.42f, std::memory_order_relaxed);
+        }
     } else {
         g_last_weap_len.store(0.0f, std::memory_order_relaxed);
     }
