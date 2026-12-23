@@ -38,59 +38,24 @@ float4 sampleMarker6Dof(float2 uv, bool useEnd) {
         }
     }
     return best;
-}
-bool markerAt(float2 uv, bool useEnd) {
-    [branch] if(!inMarkerBounds(uv)) return false;
-    float4 stamp=sampleMarker6Dof(uv,useEnd);
-    return stamp.a>=0 && (stamp.a>0.02 || any(stamp.rgb>0.02));
 }""")
-both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, alpha);
-        // For static HUD, output = original + transmission * (warped - clean).
-        // Change only the transmission term. Rebase premultiplied RGB on
-        // the same real scene so that a zero turn leaves the image intact.
-        // Leave the original marker texture and additive-only glow alone.
-        uint reduction=(mask_flags>>16)&127u;
-        [branch] if(valid && reduction!=0 && alpha>0.0) {
-            float amount=reduction>=100u ? 1.0 : float(reduction)*.01*smoothstep(.025,.30,alpha);
-            float extra=(1.0-alpha)*amount;
-            o.ui.rgb+=extra*clean;
-            o.ui.a+=extra;
+both("        if (valid) {\n            if ((mask_flags & 8u) != 0u) {\n                scene = clean;\n            } else if (alpha > 0.001 || any(hud_layer.rgb > 0.001) || mask.Load(p) > 0.5) {\n                const float3 rec = max(0.0, (m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));\n                scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));\n            }\n        }\n        const float3 ui_rgb = ((mask_flags & 256u) == 0u && valid)\n            ? lerp(hud_layer.rgb, m.rgb, smoothstep(0.95, 0.999, alpha))\n            : hud_layer.rgb;",
+     """        if (valid && (mask_flags & 8388608u) == 0u) {
+            if ((mask_flags & 8u) != 0u) {
+                scene = clean;
+            } else if (alpha > 0.001 || any(hud_layer.rgb > 0.001) || mask.Load(p) > 0.5) {
+                const float3 rec = max(0.0, (m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));
+                scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));
+            }
         }
-        // Keep all HUD pixels in the background reconstruction above.
-        // Remove only the marker layer from the UI submitted to Latewarp.
-        [branch] if ((mask_flags & (256u|32768u)) && valid) {
-            bool underHUD=(mask_flags & 32768u)!=0 && alpha>0.0;
-            bool isMarker=false;
-            bool repairMarker=false;
-            [branch] if((mask_flags & 256u)!=0 && inMarkerBounds(i.pos.xy/size)) {
-                float4 mkPx=marker_hud.Load(p);
-                isMarker=hud_layer.a>=0 && any(mkPx!=0);
-                repairMarker=isMarker && (mkPx.a>0.02 || any(mkPx.rgb>0.02));
-            }
-            if(isMarker) o.ui=0;
-            [branch] if((mask_flags & 8u)==0 && (underHUD || repairMarker || (mask_flags & 4096u)!=0)) {
-                float2 screen=i.pos.xy/size;
-                float4 ray=float4(screen*float2(2,-2)+float2(-1,1),.99999,1);
-                float w=dot(ray,cleanW);
-                float2 uv=float2(dot(ray,cleanX),dot(ray,cleanY))/max(w,1e-6)*float2(.5,-.5)+.5;
-                bool repair=underHUD || repairMarker;
-                // MFG may carry the old glyph with scene motion or blend
-                // the two UI endpoints. Only sample actual glyph coverage.
-                [branch] if(mask_flags & 4096u) {
-                    repair=repair || markerAt(uv,false);
-                    [branch] if(mask_flags & 8192u) {
-                        // Compose only: endpointX/Y hold the homography,
-                        // strength holds the generated frame fraction.
-                        float3 q=float3(ray.xy,1);
-                        float z=1+dot(ray.xy,float2(endpointX.w,endpointY.w));
-                        float2 xy=float2(dot(q,endpointX.xyz),dot(q,endpointY.xyz));
-                        float2 last=xy/max(z,1e-6)*float2(.5,-.5)+.5;
-                        repair=repair || markerAt(last,true) || markerAt(lerp(screen,last,strength),false);
-                    }
-                }
-                [branch] if(repair && w>0 && all(uv>=0) && all(uv<1))
-                    o.color.rgb=ui.SampleLevel(linear_clamp,uv,0).rgb;
-            }
+        const float3 ui_rgb = ((mask_flags & (256u|8388608u)) == 0u && valid)
+            ? lerp(hud_layer.rgb, m.rgb, smoothstep(0.95, 0.999, alpha))
+            : hud_layer.rgb;""")
+both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, alpha);
+        // Remove only the 6-DoF world marker layer from static UI.
+        [branch] if ((mask_flags & 256u) != 0u && valid && inMarkerBounds(i.pos.xy/size)) {
+            float4 mkPx=marker_hud.Load(p);
+            if(hud_layer.a>=0 && any(mkPx!=0)) o.ui=0;
         }""")
 both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch] if (mask_flags & 8u) {
         [branch] if(mask_count[mask_slot]<=max_hud_pixels) {
@@ -144,12 +109,38 @@ cp_after("warp.cpp","    unsigned markerFlags=0,markerCandidates=0,markerBoxes=0
          "    ID3D12Resource* nearExclusion=nullptr;")
 cp_after("warp.cpp","        L->SetPipelineState(g_dev.pso_near_mask.Get());",
          "        p.nearExclusion=mask_target;")
+Path("src/cp_native_hud.inc").write_text(insert("cp_native_hud.inc"),encoding="utf-8")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
+warp("void cp_select(Prep& p,Frame& f) {", '#include "cp_native_hud.inc"\n\nvoid cp_select(Prep& p,Frame& f) {')
+warp("""            p.cp_src=tag.res;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;
+        }""",
+     """            p.cp_src=tag.res;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;
+        } else if (cp_native_hud::is_suppressed() && cp_native_hud::current(p.w,p.h) &&
+                   f.bb_copy && ensure_cp_scene(f,p.cp_direct)) {
+            p.cp_src=f.bb_copy;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;
+        }""")
+warp("if(seen && ms_since(seen)<100.0 && ensure_fg_snapshots()) cp_select(p,f);",
+     "if(((seen && ms_since(seen)<100.0) || cp_native_hud::is_suppressed()) && ensure_fg_snapshots()) cp_select(p,f);")
+warp("write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);",
+     "write_srv(p.base+kCpSrv,p.cp_src.Get(),p.cp_src.Get()==f.bb_copy.Get()?typed_format(f.format):kWarpFormat);")
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
-cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
-    if(p.cp_src) f.markerValid=false;
+cp_after("warp.h","extern Warp g_warp;","void native_hud_events(bool add);")
+cp_after("main.cpp","            cp_sight::events(true);","            native_hud_events(true);")
+cp_after("main.cpp","            cp_sight::events(false);","            native_hud_events(false);")
+warp("void Warp::on_destroy_device(reshade::api::device* device) {",
+     "void native_hud_events(bool add) { cp_native_hud::events(add); }\n\nvoid Warp::on_destroy_device(reshade::api::device* device) {\n    cp_native_hud::reset();")
+cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && g_settings.debug_view!=2 &&
-       g_settings.cp_world_markers && cp_engine::markers_active()) {
+       g_settings.cp_hud_fix && f.nativeHudSuppressed && cp_engine::markers_active()) {
         p.markerStage=1;
         if(p.cp_src && p.cam_match==2 && p.cam.index==p.present_index) captureMarkerHUD(p,f);
         if(f.markerValid)p.markerStage=5;
@@ -159,27 +150,14 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    
             uploadMarkerParallax(p.slot->marker_boxes_ptr,p.markerBounds,*markerCam,f,p);
             p.markerStage=6;
             p.markerFlags=256u;
-            if(p.generated) {
-                p.markerFlags|=4096u;
-                if(markerEndpoint(markerEnd,f,p)) p.markerFlags|=8192u;
-            }
             g_dev.dev->CreateShaderResourceView(f.mask_count.Get(), &count, cpu_at(p.base+kBlitSrv+3));
         }
     }
     // Apply the same coverage decision to extraction and final marker redraw.
     p.scopeCoverage=CpEncoding::scopeCoverage(cp_frac && f.scopeMask && g_settings.cp_reticle && p.by_index,
         f.scopeIndex,f.mask_index,f.color_index,p.present_index,p.generated);
-    // Compose-only bits 16..22, never passed to the final marker draw.
-    unsigned hudFlags=frac_hud && markerCam
-        ? (unsigned(g_settings.cp_contours)<<16) : 0u;
-    if(frac_hud && p.generated && markerCam && p.by_index && f.color_index+1==p.present_index &&
-       f.mask_index==f.color_index && g_settings.cp_clean_hud &&
-       (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
-        hudFlags|=32768u;
-    // Compose t5 and final blit t5 live in separate descriptor tables.
-    auto* exclusion=(hudFlags & 32768u) && p.cp_direct ? p.nearExclusion : nullptr;
-    if(exclusion)hudFlags|=16384u;
-    write_srv(table+5,exclusion,kMaskFormat);
+    // Bit 23 marks pre-FG native HUD suppression (compose-only).
+    const unsigned hudFlags=f.nativeHudSuppressed ? 8388608u : 0u;
     write_srv(table+8, p.markerFlags ? f.markerHUD.Get() : (frac_hud && previous ? f.previous_ui.Get() : nullptr),
               p.markerFlags ? kWarpFormat : kMaskFormat);
     {
@@ -209,20 +187,6 @@ both(marker_start, """    // Fixed screen coordinates, premultiplied PQ includin
 # Only the sight variant contains sight_over. Draw the marker last in both variants.
 path=Path("src/shaders.h")
 plain,sight=path.read_text(encoding="utf-8").split("constexpr const char* kSightBlit =")
-# Only kBlit compiles ps_compose. Keep the sight variant's t5 for its outline.
-decl="Texture2D<float4> marker_hud : register(t8);"
-repair="                bool repair=underHUD || repairMarker;"
-assert plain.count(decl)==plain.count(repair)==1
-plain=plain.replace(decl,decl+"\nTexture2D<float> clean_exclusion : register(t5);")
-plain=plain.replace(repair,"""                // Keep the ordinary generated-frame reconstruction at the
-                // weapon and wherever the rotated sample would copy it into
-                // the world. The independent marker repairs below still run.
-                [branch] if(underHUD && !isMarker && (mask_flags & 16384u)!=0) {
-                    underHUD=clean_exclusion.Load(p)<0.5;
-                    [branch] if(underHUD && w>0 && all(uv>=0) && all(uv<1))
-                        underHUD=clean_exclusion.SampleLevel(linear_clamp,uv,0)==0;
-                }
-"""+repair)
 assert sight.count(marker_start)==1
 path.write_text(plain+"constexpr const char* kSightBlit ="+sight.replace(marker_start,sight_call+"\n"+marker_start),encoding="utf-8")
 warp("in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud)",
@@ -231,13 +195,21 @@ warp("gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode,",
      "gpu_at(table), !f.native_ui && !p.scopeCoverage, f.mask_slot, previous, g_overlay_mode,")
 warp("frac_hud ? (4u | (real_hudless ? 8u : 0u))", "frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u))")
 cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u)) : 0u);",
-         """    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);
-    if(p.markerFlags & 8192u) {
-        L->SetGraphicsRoot32BitConstants(0,8,markerEnd,8);
-        L->SetGraphicsRoot32BitConstants(0,1,&p.fg_t,4);
-    }""")
+         "    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
+cp_after("warp.cpp","    if (const char* skip = skip_reason(foreground)) {",
+         "        cp_native_hud::pause();")
+cp_after("warp.cpp","    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
+         "    if (warped && composed) cp_native_hud::note_active();")
+edit("shaders.h",
+     "    float4 c = warped.Load(p);\n    c.rgb = edge_smear(p.xy, c.rgb);",
+     "    float4 c = 0;\n    [branch] if (convert == 4u) c = prior_or_scene.Load(p);\n    else { c = warped.Load(p); c.rgb = edge_smear(p.xy, c.rgb); }")
 cp_after("warp.cpp","    const bool sightOnly=!warped && sightFlags;", """
-    if(!warped || !composed) p.markerFlags=0;
+    const bool hudFallback=f.nativeHudSuppressed && f.ui && (composed || f.last_ui_ok);
+    const bool hudOnly=!warped && hudFallback;
+    if((!warped && !hudOnly) || !composed) p.markerFlags=0;
+    if(hudFallback && !p.hud_used)
+        write_srv(p.base+kBlitSrv+1,f.ui.Get(),kWarpFormat);
+    const bool blitHud=p.markerFlags || hudFallback;
     write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);
     {
         D3D12_SHADER_RESOURCE_VIEW_DESC mbox{};
@@ -249,10 +221,16 @@ cp_after("warp.cpp","    const bool sightOnly=!warped && sightFlags;", """
         g_dev.dev->CreateShaderResourceView(p.markerFlags && s.marker_boxes ? s.marker_boxes.Get() : nullptr, &mbox, cpu_at(p.base+kBlitSrv+9));
     }
 """)
+warp("auto* sampleSource=sightOnly?f.bb_copy.Get():filter_candidate?in.hudless:nullptr;",
+     "auto* sampleSource=(sightOnly||hudOnly)?f.bb_copy.Get():filter_candidate?in.hudless:nullptr;")
+warp("if (warped || sightOnly) {", "if (warped || sightOnly || hudOnly) {")
+warp("set_blit_params(L,view,sightOnly?4u:filter_candidate?3u:0u,w,h,s.matrix.Get(),gpu_at(p.base+kBlitSrv),",
+     "set_blit_params(L,view,(sightOnly||hudOnly)?4u:filter_candidate?3u:0u,w,h,s.matrix.Get(),gpu_at(p.base+kBlitSrv),")
 warp("                        true,0,false,false,sightFlags);",
-     "                        p.markerFlags?(!f.native_ui && !p.scopeCoverage):true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(p.markerFlags?8u:0u));")
-cp_after("warp.cpp","sightFlags|(p.markerFlags?8u:0u));",
-         "        if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
+     "                        p.markerFlags?(!f.native_ui && !p.scopeCoverage):true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(blitHud?8u:0u));")
+cp_after("warp.cpp","sightFlags|(blitHud?8u:0u));",
+         """        if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);
+        else if(blitHud) { const float noBox[4]={1,1,0,0}; L->SetGraphicsRoot32BitConstants(0,4,noBox,16); }""")
 # Stay below MSVC's limit per raw string literal.
 both("Composed ps_compose(V i)",')hlsl"\nR"hlsl(Composed ps_compose(V i)')
 
@@ -302,24 +280,84 @@ warp("record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr)", "record_compose(p, f.g
 
 # The previous split contains only stationary HUD at screen coordinates.
 # Read it before compose overwrites f.ui. Never use an unsplit UI as history.
-cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;")
-cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_settings.cp_world_markers && cp_engine::markers_active() && p.markerFlags!=0 && ui_target==f.ui.Get();")
+cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;\n    bool nativeHudSuppressed=false;")
+cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_settings.cp_hud_fix && cp_engine::markers_active() && p.markerFlags!=0 && ui_target==f.ui.Get();")
 cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=cp_engine::marker_epoch();
     const bool reuseStatic=ownerEpoch==f.splitEpoch && g_fg.on && f.splitHistory && f.markerValid && f.markerToken==f.color_index && f.ui &&
         f.color_ok && f.last_ui_ok && f.mask_index==f.color_index &&
         p.present_index==f.color_index+1u && ms_since(f.color_time)<100.0 &&
-        g_settings.cp_world_markers && cp_engine::markers_active();
+        g_settings.cp_hud_fix && cp_engine::markers_active();
     f.splitEpoch=ownerEpoch;
     f.splitHistory=false;
+    cp_native_hud::note_convert(p.w,p.h);
+    ID3D12Resource* nativeHud=g_settings.cp_hud_fix ? cp_native_hud::current(p.w,p.h) : nullptr;
+    const bool nativeSuppressed=nativeHud && cp_native_hud::is_suppressed();
+    f.nativeHudSuppressed=nativeSuppressed;
+    const uint32_t hudNits=uint32_t(std::clamp(g_settings.cp_hud_nits,80,1000));
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
-    L->SetComputeRoot32BitConstant(0,reuseStatic?1u:0u,4);""")
+    write_srv(p.base+kCpSrv+3,nativeHud,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+    L->SetComputeRoot32BitConstant(0,(reuseStatic?1u:0u)|(nativeSuppressed?4u:0u)|(hudNits<<8u),4);""")
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
-         "Texture2D<float4> previousHUD : register(t2);")
+         "Texture2D<float4> previousHUD : register(t2);\nTexture2D<float4> nativeHUD : register(t3);")
+edit("shaders.h","""    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
+    float alpha=0;
+    float3 hud_rgb=0;
+    if (mode!=255) {
+        // Fractional HUD coverage (after chasmlol COVER_SOURCE) + exact premultiplied HUD extraction.
+        float3 b=saturate(fin), h=saturate(rgb);
+        float3 lit=(b-h)/max(1.0-h,1.0/255.0);
+        float3 dimmed=(h-b)/max(h,1.0/255.0);
+        float3 each=max(lit,dimmed);
+        float3 apart=abs(b-h);
+        float gap=max(apart.r,max(apart.g,apart.b));
+        alpha=saturate(max(each.r,max(each.g,each.b)))*smoothstep(1.5/255.0,max(4.0/255.0,pin_threshold),gap);
+        if (alpha>0.001) {
+            hud_rgb=saturate(fin-(1.0-alpha)*rgb);
+        } else {
+            float3 add_d=max(0.0,fin-rgb);
+            float add_g=max(add_d.r,max(add_d.g,add_d.b));
+            hud_rgb=add_d*smoothstep(2.0/255.0,6.0/255.0,add_g);
+        }
+    }""","""    float3 rgb=fin;
+    float alpha=0;
+    float3 hud_rgb=0;
+    [branch] if((reuseStatic & 4u)!=0u) {
+        uint nw,nh;
+        nativeHUD.GetDimensions(nw,nh);
+        if(nw>0u && nh>0u) {
+            float2 uv=(float2(id.xy)+0.5)/float2(dims);
+            float cx=uv.x-0.5, cy2=(uv.y-0.5)*2.0;
+            float2 d=float2(uv.x-(cy2*cy2)*cx*0.009017, uv.y-(cx*cx*2.0)*cy2*0.084242);
+            if(all(d>=0.0) && all(d<=1.0)) {
+                float2 fxy=d*float2(nw,nh)-0.5;
+                int2 b0=clamp(int2(floor(fxy)),int2(0,0),int2(nw-1u,nh-1u));
+                int2 b1=min(b0+int2(1,1),int2(nw-1u,nh-1u));
+                float2 fr=saturate(fxy-float2(b0));
+                float4 n00=nativeHUD.Load(int3(b0.x,b0.y,0));
+                float4 n10=nativeHUD.Load(int3(b1.x,b0.y,0));
+                float4 n01=nativeHUD.Load(int3(b0.x,b1.y,0));
+                float4 n11=nativeHUD.Load(int3(b1.x,b1.y,0));
+                float4 nhv=lerp(lerp(n00,n10,fr.x),lerp(n01,n11,fr.x),fr.y);
+                alpha=saturate(nhv.a);
+                if(alpha>0.0005 || any(nhv.rgb>0.0005)) {
+                    float3 straight=alpha>0.0005 ? nhv.rgb/alpha : nhv.rgb;
+                    if(mode==7u) {
+                        hud_rgb=alpha>0.0005 ? encodeSRGB(straight*2.0)*alpha : encodeSRGB(nhv.rgb*2.0);
+                    } else {
+                        const float3x3 bt709_to_2020=float3x3(0.627404,0.329283,0.043313,
+                            0.069097,0.919540,0.011363,0.016391,0.088013,0.895596);
+                        float nits=float((reuseStatic>>8u)&2047u)*2.0;
+                        float3 lin2020=mul(bt709_to_2020,max(straight,0.0))*nits;
+                        hud_rgb=alpha>0.0005 ? encodePQ(lin2020)*alpha : encodePQ(lin2020);
+                    }
+                }
+            }
+        }
+    }""")
 edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // previousHUD holds only stationary HUD from the immediately preceding split
-    // frame (guarded by ownerEpoch and frame continuity). Keep static HUD pinned
-    // even when cp_contours rebases previousHUD on a moving scene.
-    [branch] if(reuseStatic && (alpha>.001 || any(hud_rgb>.002))) {
+    // frame (guarded by ownerEpoch and frame continuity). Keep static HUD pinned.
+    [branch] if((reuseStatic & 1u)!=0u && (alpha>.001 || any(hud_rgb>.002))) {
         float4 oldHUD=previousHUD.Load(int3(id.xy,0));
         if(oldHUD.a>.01 || any(oldHUD.rgb>.01))
             alpha=-max(alpha,0.0002);

@@ -607,7 +607,7 @@ void request_marker_reset() { resetRequested.store(true,std::memory_order_releas
 
 bool update_marker_capture(bool driving) {
     if(!is_cyberpunk()) return false;
-    const bool wanted=!driving && g_settings.cp_hud && g_settings.cp_world_markers &&
+    const bool wanted=!driving && g_settings.cp_hud && g_settings.cp_hud_fix &&
         g_settings.enabled && !g_settings.present_mode && g_settings.fg_support;
     const bool running=marker::enabled.load(std::memory_order_relaxed);
     const int current=marker::state.load(std::memory_order_acquire);
@@ -643,7 +643,7 @@ bool update_marker_capture(bool driving) {
 
 void poll() {
     if (!is_cyberpunk()) return;
-    const bool requested=g_settings.cp_hud && g_settings.cp_world_markers &&
+    const bool requested=g_settings.cp_hud && g_settings.cp_hud_fix &&
                          g_settings.enabled && !g_settings.present_mode && g_settings.fg_support;
     if (!g_settings.cp_hud) return;
     if (!engine_image().build) {

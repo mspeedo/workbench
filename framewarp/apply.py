@@ -1063,10 +1063,14 @@ cp_after("main.cpp", "            hud::register_events();", "            cp_sigh
 cp_after("main.cpp", "            hud::unregister_events();", "            cp_sight::events(false);")
 cp_after("main.cpp", "    hud::on_present(g_warp.present_count());", "    cp_sight::tick();")
 cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
-                const bool markerChanged=ImGui::Checkbox("World marker fix", &s.cp_world_markers);
-                if(markerChanged && s.cp_world_markers) cp_engine::request_marker_reset();
-                changed(markerChanged);
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Stabilize world icons, distances, nameplates, damage numbers and overhead chatter on Cyberpunk 2.51 with HDR10 and frame generation.");
+                const bool hudChanged=ImGui::Checkbox("HUD fix", &s.cp_hud_fix);
+                if(hudChanged && s.cp_hud_fix) cp_engine::request_marker_reset();
+                changed(hudChanged);
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Separates Cyberpunk's native RGBA8 HUD before DLSS Frame Generation so DLSS-G runs on a 100%% HUD-free scene, then composites static HUD and 6-DoF world markers cleanly after Frame Warp.");
+                if(s.cp_hud_fix){
+                    changed(ImGui::SliderInt("HUD brightness", &s.cp_hud_nits, 80, 600, "%d nits", ImGuiSliderFlags_AlwaysClamp));
+                    if(ImGui::IsItemHovered()) ImGui::SetTooltip("HDR10 UI brightness (Paper White) for the separated native HUD.");
+                }
                 changed(ImGui::Checkbox("Reticle fix", &s.cp_reticle));
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass and protects full-screen scopes at high zoom. Shared scenery may also be affected.");
                 if(s.cp_reticle){
