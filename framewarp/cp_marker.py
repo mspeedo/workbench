@@ -259,8 +259,20 @@ cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ?
         L->SetGraphicsRoot32BitConstants(0,8,markerEnd,8);
         L->SetGraphicsRoot32BitConstants(0,1,&p.fg_t,4);
     }""")
+cp_after("warp.cpp","    if (const char* skip = skip_reason(foreground)) {",
+         "        cp_native_hud::pause();")
+cp_after("warp.cpp","    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
+         "    if (warped && composed) cp_native_hud::note_active();")
+edit("shaders.h",
+     "    float4 c = warped.Load(p);\n    c.rgb = edge_smear(p.xy, c.rgb);",
+     "    float4 c = 0;\n    [branch] if (convert == 4u) c = prior_or_scene.Load(p);\n    else { c = warped.Load(p); c.rgb = edge_smear(p.xy, c.rgb); }")
 cp_after("warp.cpp","    const bool sightOnly=!warped && sightFlags;", """
-    if(!warped || !composed) p.markerFlags=0;
+    const bool hudFallback=f.nativeHudSuppressed && f.ui && (composed || f.last_ui_ok);
+    const bool hudOnly=!warped && hudFallback;
+    if((!warped && !hudOnly) || !composed) p.markerFlags=0;
+    if(hudFallback && !p.hud_used)
+        write_srv(p.base+kBlitSrv+1,f.ui.Get(),kWarpFormat);
+    const bool blitHud=p.markerFlags || hudFallback;
     write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);
     {
         D3D12_SHADER_RESOURCE_VIEW_DESC mbox{};
@@ -272,10 +284,16 @@ cp_after("warp.cpp","    const bool sightOnly=!warped && sightFlags;", """
         g_dev.dev->CreateShaderResourceView(p.markerFlags && s.marker_boxes ? s.marker_boxes.Get() : nullptr, &mbox, cpu_at(p.base+kBlitSrv+9));
     }
 """)
+warp("auto* sampleSource=sightOnly?f.bb_copy.Get():filter_candidate?in.hudless:nullptr;",
+     "auto* sampleSource=(sightOnly||hudOnly)?f.bb_copy.Get():filter_candidate?in.hudless:nullptr;")
+warp("if (warped || sightOnly) {", "if (warped || sightOnly || hudOnly) {")
+warp("set_blit_params(L,view,sightOnly?4u:filter_candidate?3u:0u,w,h,s.matrix.Get(),gpu_at(p.base+kBlitSrv),",
+     "set_blit_params(L,view,(sightOnly||hudOnly)?4u:filter_candidate?3u:0u,w,h,s.matrix.Get(),gpu_at(p.base+kBlitSrv),")
 warp("                        true,0,false,false,sightFlags);",
-     "                        p.markerFlags?(!f.native_ui && !p.scopeCoverage):true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(p.markerFlags?8u:0u));")
-cp_after("warp.cpp","sightFlags|(p.markerFlags?8u:0u));",
-         "        if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
+     "                        p.markerFlags?(!f.native_ui && !p.scopeCoverage):true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(blitHud?8u:0u));")
+cp_after("warp.cpp","sightFlags|(blitHud?8u:0u));",
+         """        if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);
+        else if(blitHud) { const float noBox[4]={1,1,0,0}; L->SetGraphicsRoot32BitConstants(0,4,noBox,16); }""")
 # Stay below MSVC's limit per raw string literal.
 both("Composed ps_compose(V i)",')hlsl"\nR"hlsl(Composed ps_compose(V i)')
 
@@ -371,7 +389,7 @@ edit("shaders.h","""    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3
                 alpha=saturate(nhv.a);
                 if(alpha>0.0005 || any(nhv.rgb>0.0005)) {
                     float3 straight=alpha>0.0005 ? nhv.rgb/alpha : nhv.rgb;
-                    if(mode==7u || mode==0u) {
+                    if(mode==7u) {
                         hud_rgb=alpha>0.0005 ? encodeSRGB(straight*2.0)*alpha : encodeSRGB(nhv.rgb*2.0);
                     } else {
                         const float3x3 bt709_to_2020=float3x3(0.627404,0.329283,0.043313,

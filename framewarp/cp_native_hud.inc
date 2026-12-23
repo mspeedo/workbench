@@ -14,7 +14,7 @@ struct State {
     UINT w = 0, h = 0;
     std::atomic<int> ready{-1};
     std::atomic<uint64_t> stamp_ms{0};
-    std::atomic<uint64_t> last_convert_ms{0};
+    std::atomic<uint64_t> last_active_ms{0};
     std::atomic<uint64_t> suppressed_ms{0};
     uint32_t last_token = 0xFFFFFFFFu;
     uint64_t last_copy_ms = 0;
@@ -28,13 +28,20 @@ inline State g_state;
 inline void note_convert(UINT w, UINT h) {
     g_state.target_w.store(w, std::memory_order_relaxed);
     g_state.target_h.store(h, std::memory_order_relaxed);
-    g_state.last_convert_ms.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+inline void note_active() {
+    g_state.last_active_ms.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+inline void pause() {
+    g_state.last_active_ms.store(0, std::memory_order_relaxed);
 }
 
 inline bool is_suppressed() {
     if (!g_settings.cp_hud_suppress) return false;
     const uint64_t sms = g_state.suppressed_ms.load(std::memory_order_relaxed);
-    return sms != 0 && (GetTickCount64() - sms < 250);
+    return sms != 0 && (GetTickCount64() - sms < 150);
 }
 
 inline void reset() {
@@ -158,9 +165,9 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         from.SubresourceIndex = 0;
         L->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 
-        const uint64_t lcm = g_state.last_convert_ms.load(std::memory_order_relaxed);
+        const uint64_t lam = g_state.last_active_ms.load(std::memory_order_relaxed);
         bool suppressed = false;
-        if (g_settings.enabled && g_settings.cp_hud_suppress && lcm && (now - lcm < 250)) {
+        if (g_settings.enabled && g_settings.cp_hud_suppress && lam && (now - lam < 80)) {
             if (!g_state.rtv_heap) {
                 D3D12_DESCRIPTOR_HEAP_DESC hd{};
                 hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
