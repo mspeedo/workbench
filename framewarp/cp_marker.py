@@ -192,7 +192,7 @@ path.write_text(plain+"constexpr const char* kSightBlit ="+sight.replace(marker_
 warp("in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud)",
      "in.backbuffer = (composed && (f.cp_active || (f.frac_hud_ok && !f.native_ui)) && f.cp_hud && !p.markerFlags)")
 warp("gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode,",
-     "gpu_at(table), !f.native_ui && !p.scopeCoverage, f.mask_slot, previous, g_overlay_mode,")
+     "gpu_at(table), !f.native_ui && !p.scopeCoverage && !f.nativeHudSuppressed, f.mask_slot, previous, g_overlay_mode,")
 warp("frac_hud ? (4u | (real_hudless ? 8u : 0u))", "frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u))")
 cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u)) : 0u);",
          "    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
@@ -227,7 +227,7 @@ warp("if (warped || sightOnly) {", "if (warped || sightOnly || hudOnly) {")
 warp("set_blit_params(L,view,sightOnly?4u:filter_candidate?3u:0u,w,h,s.matrix.Get(),gpu_at(p.base+kBlitSrv),",
      "set_blit_params(L,view,(sightOnly||hudOnly)?4u:filter_candidate?3u:0u,w,h,s.matrix.Get(),gpu_at(p.base+kBlitSrv),")
 warp("                        true,0,false,false,sightFlags);",
-     "                        p.markerFlags?(!f.native_ui && !p.scopeCoverage):true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(blitHud?8u:0u));")
+     "                        p.markerFlags?(!f.native_ui && !p.scopeCoverage && !f.nativeHudSuppressed):true,p.markerFlags?f.mask_slot:0,false,false,sightFlags|(blitHud?8u:0u));")
 cp_after("warp.cpp","sightFlags|(blitHud?8u:0u));",
          """        if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);
         else if(blitHud) { const float noBox[4]={1,1,0,0}; L->SetGraphicsRoot32BitConstants(0,4,noBox,16); }""")
