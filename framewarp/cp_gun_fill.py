@@ -86,6 +86,49 @@ both_shaders(
     }
     return false;
 }
+bool sample_bg_only_fill(float2 p_xy, float2 src_xy, out float3 out_rgb)
+{
+    out_rgb = 0;
+    float2 delta = src_xy - p_xy;
+    float len = length(delta);
+    if (len < 0.5) return false;
+    // p_xy has mask == 0 (clean background), src_xy has mask == 1 (gun).
+    // Binary search 5 steps along p_xy -> src_xy to find the exact clean background edge.
+    float lo = 0.0, hi = 1.0;
+    [unroll] for (int k = 0; k < 5; ++k) {
+        float mid = 0.5 * (lo + hi);
+        float2 q = p_xy + delta * mid;
+        int3 qi = int3(clamp(int2(round(q)), int2(0, 0), int2(size) - 1), 0);
+        if (mask.Load(qi) < 0.001) lo = mid;
+        else hi = mid;
+    }
+    float2 dir = delta / len;
+    // Step 2.5 px outward from the gun boundary into guaranteed clean background.
+    float2 bg = clamp(p_xy + delta * lo - dir * 2.5, float2(1.0, 1.0), size - 2.0);
+    int3 bgi = int3(int2(round(bg)), 0);
+    if (mask.Load(bgi) >= 0.001) {
+        bg = clamp(p_xy, float2(1.0, 1.0), size - 2.0);
+        bgi = int3(int2(round(bg)), 0);
+        if (mask.Load(bgi) >= 0.001) return false;
+    }
+    // Gentle 3-tap perpendicular sample along the background edge (zero gun-color bleed).
+    float2 perp = float2(-dir.y, dir.x) * 1.5;
+    float2 uv0 = (bg + 0.5) / size;
+    float3 acc = prior_or_scene.SampleLevel(linear_clamp, uv0, 0).rgb * 0.5;
+    float wsum = 0.5;
+    float2 b1 = clamp(bg + perp, float2(1.0, 1.0), size - 2.0);
+    if (mask.Load(int3(int2(round(b1)), 0)) < 0.001) {
+        acc += prior_or_scene.SampleLevel(linear_clamp, (b1 + 0.5) / size, 0).rgb * 0.25;
+        wsum += 0.25;
+    }
+    float2 b2 = clamp(bg - perp, float2(1.0, 1.0), size - 2.0);
+    if (mask.Load(int3(int2(round(b2)), 0)) < 0.001) {
+        acc += prior_or_scene.SampleLevel(linear_clamp, (b2 + 0.5) / size, 0).rgb * 0.25;
+        wsum += 0.25;
+    }
+    out_rgb = acc / wsum;
+    return true;
+}
 bool inMarkerBounds(float2 uv) {"""
 )
 both_shaders(
@@ -96,16 +139,16 @@ both_shaders(
     }""",
     """                    c.rgb = hud.rgb + sampled * (1.0 - hud.a);
                 }
-                else if (hist_flags.x > 0.5)
+                else if (hist_flags.z > 0.5)
                 {
                     float3 hrgb;
-                    if (sample_gun_hist(clip_xy, hrgb))
+                    if (sample_gun_hist(clip_xy, hrgb) || sample_bg_only_fill(i.pos.xy - 0.5, xy, hrgb))
                         c.rgb = hud.rgb + hrgb * (1.0 - hud.a);
                 }
             }
         }
     }
-    else if (convert == 0 && hist_flags.x > 0.5 && mask.Load(p) < 0.001)
+    else if (convert != 4u && hist_flags.z > 0.5 && mask.Load(p) < 0.001)
     {
         float2 clip_xy = i.pos.xy / size * float2(2,-2) + float2(-1,1);
         float4 src = mul(float4(clip_xy,0.99999,1),to_drawn);
@@ -118,7 +161,7 @@ both_shaders(
             [branch] if (protected_area>=0.001)
             {
                 float3 hrgb;
-                if (sample_gun_hist(clip_xy, hrgb))
+                if (sample_gun_hist(clip_xy, hrgb) || sample_bg_only_fill(i.pos.xy - 0.5, xy, hrgb))
                 {
                     float4 hud = (mask_flags & 8u) ? float4(0,0,0,0) : ui.Load(p);
                     c.rgb = hud.rgb + hrgb * (1.0 - hud.a);
@@ -134,6 +177,10 @@ warp("bool ensure_frame(uint32_t w, uint32_t h, DXGI_FORMAT format) {",
      '#include "cp_gun_fill.inc"\n\nbool ensure_frame(uint32_t w, uint32_t h, DXGI_FORMAT format) {')
 cp_after("warp.cpp", "    cp_native_hud::reset();", "    cp_gun_fill::reset();")
 cp_after("warp.cpp", "    f = Frame{};  // (the presenter holds references to what its frames in flight read)", "    cp_gun_fill::reset();")
+
+# Ensure sampleSource (t4) is bound whenever gun disocclusion fill is active so sample_bg_only_fill can read in.hudless.
+warp("    auto* sampleSource=(sightOnly||hudOnly)?f.bb_copy.Get():filter_candidate?in.hudless:nullptr;",
+     "    auto* sampleSource=(sightOnly||hudOnly)?f.bb_copy.Get():(filter_candidate||(g_settings.cp_hud&&g_settings.cp_gun_fill&&warped&&p.masked&&!clean))?in.hudless:nullptr;")
 
 # Bind t10..t13 before kBlit / kSightBlit.
 cp_after(
@@ -162,5 +209,5 @@ cp_after(
 cp_after(
     "warp.cpp",
     "        write_matrix_view(s.matrix_ptr, cam, submitted);",
-    "        cp_gun_fill::write_matrices(s.matrix_ptr, cp_gun_fill::g_state, cam, submitted, gun_h0, gun_h1);"
+    "        cp_gun_fill::write_matrices(s.matrix_ptr, cp_gun_fill::g_state, cam, submitted, use_gun_fill, gun_h0, gun_h1);"
 )

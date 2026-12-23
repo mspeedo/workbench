@@ -108,8 +108,12 @@ inline void bind_srvs(const State& st, bool enable, uint32_t w, uint32_t h, UINT
     write_srv(base + kBlitSrv + 13, e1 ? e1->mask.Get() : nullptr, kMaskFormat);
 }
 
-inline void write_matrices(float* dst, const State& st, const CamParams& c, const View& v, int h0, int h1) {
+inline void write_matrices(float* dst, const State& st, const CamParams& c, const View& v, bool enable, int h0, int h1) {
     if (!dst) return;
+    if (!enable) {
+        dst[96] = dst[97] = dst[98] = dst[99] = 0.0f;
+        return;
+    }
     View sv = v;
     const float ws = cp_engine::warp_scale();
     if (ws < 0.999f) {
@@ -126,7 +130,7 @@ inline void write_matrices(float* dst, const State& st, const CamParams& c, cons
     if (ok1) std::memcpy(dst + 80, m1, 64);
     dst[96] = ok0 ? 1.0f : 0.0f;
     dst[97] = ok1 ? 1.0f : 0.0f;
-    dst[98] = 0.0f;
+    dst[98] = 1.0f;
     dst[99] = 0.0f;
 }
 
