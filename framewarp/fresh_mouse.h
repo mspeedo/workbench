@@ -193,13 +193,15 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
 
 // Software burst present pacer for GPUs/drivers without Hardware Flip Metering (HFM).
 // Slot 0 submits immediately (zero added latency); slots 1..size-1 that arrive in a tight
-// burst are paced at 95% of the smoothed picture period so DXGI FLIP_DISCARD does not
+// burst are paced at 90% of the smoothed picture period so DXGI FLIP_DISCARD does not
 // silently drop generated frames and each slot samples fresher live mouse input.
 struct BurstPacer {
     uint32_t group_index = 0;
     int64_t group_start = 0;
     int64_t last_submit = 0;
     double period_ema = 0.0;
+    unsigned last_place = 0;
+    unsigned last_size = 0;
     bool active = false;
 };
 
@@ -210,10 +212,21 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
         return 0;
     }
     if (place == 0) {
+        // Detect if the previous active group was cut short or this slot 0 arrived early
+        // (e.g. after a game hitch or menu exit where tail slots crossed sl_index + 1).
+        // Skip pacing for one recovery group so leftover burst frames drain immediately
+        // instead of cascading across subsequent sl_index groups.
+        const bool had_prev = p.active && p.last_size >= 2;
+        const bool prev_short = had_prev && (p.last_place + 1 < p.last_size);
+        const bool early_slot0 = had_prev && p.period_ema > 0.0 && now > p.group_start &&
+            double(now - p.group_start) < 0.75 * double(p.last_size) * p.period_ema;
+        const bool overrun = prev_short || early_slot0;
+
         double measured = 0.0;
         if (period > 0) {
             measured = double(period);
-        } else if (p.group_start > 0 && now > p.group_start && (now - p.group_start) <= hz * 150 / 1000) {
+        } else if (!overrun && p.group_start > 0 && now > p.group_start &&
+                   (now - p.group_start) <= hz * 150 / 1000) {
             // Fallback when target.interval is unavailable (e.g. stationary mouse / fresh==0):
             // measure picture period directly from consecutive slot-0 arrivals.
             measured = double(now - p.group_start) / double(size);
@@ -225,12 +238,15 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
         p.group_index = index;
         p.group_start = now;
         p.last_submit = now;
-        p.active = p.period_ema > 0.0;
+        p.last_place = 0;
+        p.last_size = size;
+        p.active = !overrun && p.period_ema > 0.0;
         return 0;
     }
+    if (p.group_index == index) p.last_place = place;
     if (!p.active || p.group_index != index || p.period_ema <= 0.0) return 0;
-    // Leave ~5% headroom so slot size-1 finishes cleanly before the next real game frame.
-    const double pace_step = p.period_ema * 0.95;
+    // Leave ~10% headroom so slot size-1 finishes cleanly before the next real game frame's sl_index.
+    const double pace_step = p.period_ema * 0.90;
     const int64_t target = p.group_start + std::llround(double(place) * pace_step);
     // Cap any single wait to 1.25x picture period (~18 ms max) to prevent stalls on FPS drops.
     const int64_t max_wait = std::min<int64_t>(std::llround(p.period_ema * 1.25), hz * 18 / 1000);
