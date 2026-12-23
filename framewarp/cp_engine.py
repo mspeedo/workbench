@@ -176,6 +176,9 @@ edit("main.cpp",
                     cs.marker_state == 5 ? "paused in vehicle" :
                     cs.marker_state < 0 ? "unavailable" : "idle",
                     cs.marker_last_count);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Probe HUD composite"))
+                    r2w::request_hud_probe();
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }

@@ -16,8 +16,53 @@ struct State {
     std::atomic<UINT> target_w{0}, target_h{0};
     bool logged = false;
     bool registered = false;
+
+    // One-shot HUD composite probe (zero overhead when probe_until_ms == 0).
+    std::atomic<uint64_t> probe_until_ms{0};
+    std::atomic<uint64_t> hud_barrier_ms{0};
+    std::atomic<void*> hud_barrier_list{nullptr};
+    std::mutex pipe_lock;
+    struct CsInfo { uint64_t hash; size_t size; };
+    std::unordered_map<uint64_t, CsInfo> cs_pipes;
+    std::mutex probe_lock;
+    struct ProbeKey { uint8_t kind; uint8_t same_list; uint64_t cs; uint32_t gx, gy, gz; };
+    ProbeKey probe_seen[128]{};
+    unsigned probe_seen_count = 0;
 };
 inline State g_state;
+
+inline uint64_t fnv1a64(const void* ptr, size_t n) {
+    if (!ptr || !n) return 0;
+    const auto* p = static_cast<const unsigned char*>(ptr);
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+inline void request_probe() {
+    std::lock_guard<std::mutex> lk(g_state.probe_lock);
+    g_state.probe_seen_count = 0;
+    g_state.hud_barrier_ms.store(0, std::memory_order_relaxed);
+    g_state.hud_barrier_list.store(nullptr, std::memory_order_relaxed);
+    g_state.probe_until_ms.store(GetTickCount64() + 150, std::memory_order_release);
+    logf(Log::info, "CP2077 HUD composite probe armed (150 ms)...");
+}
+
+inline void note_probe(uint8_t kind, uint8_t same_list, uint64_t cs, size_t sz,
+                       uint32_t gx, uint32_t gy, uint32_t gz, uint32_t extra, int64_t dt_ms) {
+    std::lock_guard<std::mutex> lk(g_state.probe_lock);
+    for (unsigned i = 0; i < g_state.probe_seen_count; ++i) {
+        const auto& k = g_state.probe_seen[i];
+        if (k.kind == kind && k.same_list == same_list && k.cs == cs &&
+            k.gx == gx && k.gy == gy && k.gz == gz)
+            return;
+    }
+    if (g_state.probe_seen_count >= 128) return;
+    g_state.probe_seen[g_state.probe_seen_count++] = {kind, same_list, cs, gx, gy, gz};
+    const char* label = kind == 1 ? "Dispatch" : kind == 2 ? "Indirect" : "BlurBarrier";
+    logf(Log::info, "CP2077 HUD probe [%s]: cs=0x%016llX sz=%zu g=(%u,%u,%u) extra=%u same_list=%u dt=%lldms",
+         label, (unsigned long long)cs, sz, gx, gy, gz, extra, unsigned(same_list), (long long)dt_ms);
+}
 
 inline void set_target_dims(UINT w, UINT h) {
     g_state.target_w.store(w, std::memory_order_relaxed);
@@ -65,6 +110,98 @@ inline bool matches_hud_rt(const D3D12_RESOURCE_DESC& d, UINT tw, UINT th) {
     return true;
 }
 
+inline bool matches_hud_blur(const D3D12_RESOURCE_DESC& d, UINT tw) {
+    if (!tw || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return false;
+    if (d.MipLevels != 4 || d.DepthOrArraySize != 1 || d.SampleDesc.Count != 1) return false;
+    if (!(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) return false;
+    if (d.Format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+        d.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+        d.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS)
+        return false;
+    const UINT half = tw / 2;
+    return d.Width + 1 >= half && d.Width <= half + 1;
+}
+
+inline void on_init_pipeline(reshade::api::device* dev, reshade::api::pipeline_layout,
+                             uint32_t count, const reshade::api::pipeline_subobject* sub,
+                             reshade::api::pipeline pipe) {
+    if (!pipe.handle || !dev || dev->get_api() != reshade::api::device_api::d3d12) return;
+    if (!cp_engine::is_cyberpunk()) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (sub[i].type != reshade::api::pipeline_subobject_type::compute_shader) continue;
+        if (!sub[i].data || !sub[i].count) continue;
+        const auto* sh = static_cast<const reshade::api::shader_desc*>(sub[i].data);
+        const uint64_t h = fnv1a64(sh->code, sh->code_size);
+        if (h) {
+            std::lock_guard<std::mutex> lk(g_state.pipe_lock);
+            g_state.cs_pipes[pipe.handle] = {h, sh->code_size};
+        }
+        return;
+    }
+}
+
+inline void on_destroy_pipeline(reshade::api::device*, reshade::api::pipeline pipe) {
+    if (!pipe.handle) return;
+    std::lock_guard<std::mutex> lk(g_state.pipe_lock);
+    g_state.cs_pipes.erase(pipe.handle);
+}
+
+inline thread_local uint64_t t_bound_cs = 0;
+inline thread_local size_t t_bound_cs_sz = 0;
+inline thread_local void* t_bound_list = nullptr;
+
+inline void on_bind_pipeline(reshade::api::command_list* cmd_list,
+                             reshade::api::pipeline_stage stages,
+                             reshade::api::pipeline pipe) {
+    if (g_state.probe_until_ms.load(std::memory_order_relaxed) == 0) return;
+    if ((static_cast<uint32_t>(stages) & static_cast<uint32_t>(reshade::api::pipeline_stage::compute_shader)) == 0)
+        return;
+    if (GetTickCount64() >= g_state.probe_until_ms.load(std::memory_order_relaxed)) return;
+    uint64_t h = 0;
+    size_t sz = 0;
+    if (pipe.handle) {
+        std::lock_guard<std::mutex> lk(g_state.pipe_lock);
+        auto it = g_state.cs_pipes.find(pipe.handle);
+        if (it != g_state.cs_pipes.end()) { h = it->second.hash; sz = it->second.size; }
+    }
+    t_bound_cs = h;
+    t_bound_cs_sz = sz;
+    t_bound_list = cmd_list ? reinterpret_cast<void*>(cmd_list->get_native()) : nullptr;
+}
+
+inline bool on_dispatch(reshade::api::command_list* cmd_list, uint32_t gx, uint32_t gy, uint32_t gz) {
+    const uint64_t until = g_state.probe_until_ms.load(std::memory_order_relaxed);
+    if (!until) return false;
+    const uint64_t now = GetTickCount64();
+    if (now >= until) { g_state.probe_until_ms.store(0, std::memory_order_relaxed); return false; }
+    const uint64_t hms = g_state.hud_barrier_ms.load(std::memory_order_relaxed);
+    if (!hms || now < hms || now - hms > 20) return false;
+    void* cur = cmd_list ? reinterpret_cast<void*>(cmd_list->get_native()) : nullptr;
+    const uint64_t cs = (cur == t_bound_list) ? t_bound_cs : 0;
+    const size_t sz = (cur == t_bound_list) ? t_bound_cs_sz : 0;
+    const uint8_t same = (cur && cur == g_state.hud_barrier_list.load(std::memory_order_relaxed)) ? 1 : 0;
+    note_probe(1, same, cs, sz, gx, gy, gz, 0, int64_t(now - hms));
+    return false;
+}
+
+inline bool on_dispatch_indirect(reshade::api::command_list* cmd_list, reshade::api::indirect_command type,
+                                 reshade::api::resource, uint64_t, uint32_t draw_count, uint32_t stride) {
+    const uint64_t until = g_state.probe_until_ms.load(std::memory_order_relaxed);
+    if (!until) return false;
+    const uint64_t now = GetTickCount64();
+    if (now >= until) { g_state.probe_until_ms.store(0, std::memory_order_relaxed); return false; }
+    if (type != reshade::api::indirect_command::dispatch && type != reshade::api::indirect_command::unknown)
+        return false;
+    const uint64_t hms = g_state.hud_barrier_ms.load(std::memory_order_relaxed);
+    if (!hms || now < hms || now - hms > 20) return false;
+    void* cur = cmd_list ? reinterpret_cast<void*>(cmd_list->get_native()) : nullptr;
+    const uint64_t cs = (cur == t_bound_list) ? t_bound_cs : 0;
+    const size_t sz = (cur == t_bound_list) ? t_bound_cs_sz : 0;
+    const uint8_t same = (cur && cur == g_state.hud_barrier_list.load(std::memory_order_relaxed)) ? 1 : 0;
+    note_probe(2, same, cs, sz, draw_count, stride, uint32_t(type), 0, int64_t(now - hms));
+    return false;
+}
+
 inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
                        const reshade::api::resource* resources,
                        const reshade::api::resource_usage* old_states,
@@ -77,19 +214,39 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
     const UINT th = g_state.target_h.load(std::memory_order_relaxed);
     if (!tw || !th) return;
 
+    const bool probing = g_state.probe_until_ms.load(std::memory_order_relaxed) != 0 &&
+                         GetTickCount64() < g_state.probe_until_ms.load(std::memory_order_relaxed);
+
     for (uint32_t i = 0; i < count; ++i) {
-        if (old_states[i] != reshade::api::resource_usage::render_target) continue;
         const uint32_t ns = static_cast<uint32_t>(new_states[i]);
         const uint32_t srMask = static_cast<uint32_t>(reshade::api::resource_usage::shader_resource);
         if ((ns & srMask) == 0) continue;
         auto* src = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
         if (!src) continue;
 
+        if (probing && old_states[i] == reshade::api::resource_usage::unordered_access) {
+            const D3D12_RESOURCE_DESC d = src->GetDesc();
+            if (matches_hud_blur(d, tw)) {
+                const uint64_t now = GetTickCount64();
+                const uint64_t hms = g_state.hud_barrier_ms.load(std::memory_order_relaxed);
+                void* cur = reinterpret_cast<void*>(cmd_list->get_native());
+                const uint8_t same = (cur && cur == g_state.hud_barrier_list.load(std::memory_order_relaxed)) ? 1 : 0;
+                note_probe(3, same, 0, 0, UINT(d.Width), d.Height, d.MipLevels, UINT(d.Format), hms ? int64_t(now - hms) : -1);
+            }
+            continue;
+        }
+        if (old_states[i] != reshade::api::resource_usage::render_target) continue;
+
         const D3D12_RESOURCE_DESC d = src->GetDesc();
         if (!matches_hud_rt(d, tw, th)) continue;
 
         auto* L = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
         if (!L || L->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+
+        if (probing) {
+            g_state.hud_barrier_list.store(L, std::memory_order_relaxed);
+            g_state.hud_barrier_ms.store(GetTickCount64(), std::memory_order_release);
+        }
 
         uint32_t tok = 0;
         const bool has_tok = camera::cp_frame(tok);
@@ -164,11 +321,21 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
 inline void events(bool add) {
     if (add) {
         if (g_state.registered) return;
+        reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
+        reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
+        reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
+        reshade::register_event<reshade::addon_event::dispatch>(on_dispatch);
+        reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(on_dispatch_indirect);
         reshade::register_event<reshade::addon_event::barrier>(on_barrier);
         g_state.registered = true;
     } else {
         if (!g_state.registered) return;
         reshade::unregister_event<reshade::addon_event::barrier>(on_barrier);
+        reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(on_dispatch_indirect);
+        reshade::unregister_event<reshade::addon_event::dispatch>(on_dispatch);
+        reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
+        reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
+        reshade::unregister_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
         g_state.registered = false;
         reset();
     }
