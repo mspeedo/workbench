@@ -31,21 +31,72 @@ int chooseHud(const T (&pool)[N], int latest, int displayed, uint32_t wanted) {
     return displayed;
 }
 
-// Only compare shape within one animation update. A previous long gun
-// may remain cached for idle poses but cannot outrank a newly active pistol.
-struct WeaponRank {
-    int64_t seen;
-    unsigned evidence;
-    bool selected;
-    float length;
-    bool beats(const WeaponRank& other, int64_t window) const {
-        if (seen-other.seen > window) return true;
-        if (other.seen-seen > window) return false;
-        if (evidence != other.evidence) return evidence > other.evidence;
-        if (selected != other.selected) return selected;
-        return length > other.length;
+// A missing capture is different from a fresh HUD with no markers.
+// Tolerate two missing classifications, then allow an empty scene to replace it.
+struct HudHistory {
+    uint64_t serial=0, epoch=0;
+    unsigned misses=0;
+    uint64_t lastMiss=0;
+    bool ready=false;
+    bool hold(uint64_t candidate,bool exact,bool missingMarkers) {
+        if(!ready) return false;
+        // Generated pictures, repeated captures and mismatched tokens cannot
+        // advance the grace period. Only new matched real HUDs count.
+        if(!exact || candidate<=serial || candidate==lastMiss) return true;
+        if(missingMarkers && misses<2) {
+            lastMiss=candidate;
+            ++misses;
+            return true;
+        }
+        return false;
     }
 };
+
+// Retain previous world anchors in their previous order. A moving actor
+// can move a short distance between real frames. Prefer exact anchors first.
+// Non-world rectangles already use rotation and never consume parallax slots.
+template<class Box,class Previous>
+unsigned prioritize(Box* boxes,unsigned count,const Previous* prior,unsigned oldCount,
+                    unsigned limit,float w,float h) {
+    unsigned used=0;
+    auto less=[](const Box& a,const Box& b) {
+        if(a.extra!=b.extra)return !a.extra;
+        if(a.wx!=b.wx)return a.wx<b.wx;
+        if(a.wy!=b.wy)return a.wy<b.wy;
+        if(a.wz!=b.wz)return a.wz<b.wz;
+        if(a.box.left!=b.box.left)return a.box.left<b.box.left;
+        if(a.box.top!=b.box.top)return a.box.top<b.box.top;
+        if(a.box.right!=b.box.right)return a.box.right<b.box.right;
+        return a.box.bottom<b.box.bottom;
+    };
+    for(unsigned i=0;i<oldCount && used<limit;++i) {
+        const auto& prev=prior[i];
+        if(!prev.hasWorld)continue;
+        unsigned best=count;
+        float score=0.f;
+        for(unsigned j=used;j<count;++j) {
+            const auto& b=boxes[j];
+            if(!b.hasWorld || b.extra!=prev.extra)continue;
+            const float dx=b.wx-prev.wx,dy=b.wy-prev.wy,dz=b.wz-prev.wz;
+            const float dist=dx*dx+dy*dy+dz*dz;
+            if(!(dist<=.25f))continue;
+            const float u=float(b.box.left)/w-prev.u0,v=float(b.box.top)/h-prev.v0;
+            const float cost=dist+.001f*(u*u+v*v);
+            if(best==count || cost<score || (cost==score && less(b,boxes[best]))) {
+                best=j;score=cost;
+            }
+        }
+        if(best<count) { const Box tmp=boxes[used];boxes[used]=boxes[best];boxes[best]=tmp;++used; }
+    }
+    while(used<limit && used<count) {
+        unsigned best=count;
+        for(unsigned j=used;j<count;++j)
+            if(boxes[j].hasWorld && (best==count || less(boxes[j],boxes[best])))best=j;
+        if(best==count)break;
+        const Box tmp=boxes[used];boxes[used]=boxes[best];boxes[best]=tmp;++used;
+    }
+    return used;
+}
 
 constexpr uint64_t cname(const char* s) {
     uint64_t h=14695981039346656037ull;

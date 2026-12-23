@@ -17,6 +17,7 @@ struct State {
     std::atomic<unsigned> pending{0};
     int latest = -1, displayed = -1;
     std::atomic<uint64_t> last_active_ms{0};
+    std::atomic<bool> replayable{false};
     std::atomic<bool> last_barrier_suppressed{false};
     uint32_t last_token = 0xFFFFFFFFu;
     uint64_t last_copy_ms = 0;
@@ -37,6 +38,8 @@ inline void note_active() {
 }
 
 inline void pause() {
+    g_state.replayable.store(false, std::memory_order_release);
+    g_state.last_barrier_suppressed.store(false, std::memory_order_release);
     g_state.last_active_ms.store(0, std::memory_order_relaxed);
 }
 
@@ -62,7 +65,7 @@ inline void reset() {
     g_state.logged = g_state.logged_suppress = false;
 }
 
-inline ComPtr<ID3D12Resource> acquire(UINT w, UINT h, uint32_t token) {
+inline ComPtr<ID3D12Resource> acquire(UINT w, UINT h, uint32_t token, Prep& p) {
     std::lock_guard<std::mutex> lk(g_state.lock);
     if (!is_suppressed() || !g_state.h || !w || !h) return {};
     const float ratio = (float(g_state.w)*float(h))/(float(g_state.h)*float(w));
@@ -71,6 +74,9 @@ inline ComPtr<ID3D12Resource> acquire(UINT w, UINT h, uint32_t token) {
     if (idx < 0) return {};
     auto& e = g_state.pool[idx];
     e.fence = g_dev.fence_next + 1;
+    p.hudSerial=e.serial;
+    p.hudEpoch=e.epoch;
+    p.hudExact=e.indexed && e.token==token;
     g_state.displayed = idx;
     return e.tex;
 }
@@ -90,7 +96,7 @@ inline void finish(reshade::api::command_list* cmd, bool submit) {
             continue;
         }
         e.serial = ++g_state.serial;
-        if (e.epoch != g_state.epoch) { e.indexed = false; continue; }
+        if (!g_state.last_active_ms.load() || e.epoch != g_state.epoch) { e.indexed = false; continue; }
         g_state.latest = i;
         g_state.last_barrier_suppressed.store(true, std::memory_order_release);
     }
@@ -162,13 +168,14 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         if (!has_tok && now - g_state.last_copy_ms < 2) return;
 
         const auto passThrough = [] {
+            g_state.replayable.store(false,std::memory_order_release);
             g_state.last_barrier_suppressed.store(false, std::memory_order_release);
             g_state.displayed = g_state.latest = -1;
             ++g_state.epoch;
             for (auto& e : g_state.pool) e.indexed = false;
         };
         const uint64_t lam = g_state.last_active_ms.load(std::memory_order_relaxed);
-        if (!g_settings.enabled || !lam || now-lam >= 250) {
+        if (!g_settings.enabled || !lam || (now-lam >= 250 && !g_state.replayable.load(std::memory_order_acquire))) {
             passThrough();
             return;
         }
@@ -190,17 +197,6 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
                 break;
             }
         }
-        // Never block the game thread or erase a HUD we cannot restore.
-        if (next < 0) { passThrough(); return; }
-        auto& capture = g_state.pool[next];
-        if (!capture.tex || capture.tex->GetDesc().Width != w || capture.tex->GetDesc().Height != h) {
-            auto tex = make_texture(w, h, DXGI_FORMAT_R8G8B8A8_TYPELESS,
-                                    D3D12_RESOURCE_FLAG_NONE, kAllSrv, L"CP2077 native HUD snapshot");
-            if (!tex) { passThrough(); return; }
-            bury(std::move(capture.tex));
-            capture.tex = std::move(tex);
-        }
-
         D3D12_RESOURCE_STATES curState = D3D12_RESOURCE_STATE_COMMON;
         if (ns & static_cast<uint32_t>(reshade::api::resource_usage::shader_resource_pixel))
             curState |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -208,6 +204,45 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
             curState |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         if (curState == D3D12_RESOURCE_STATE_COMMON)
             curState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+        auto clearHud = [&] {
+            D3D12_RENDER_TARGET_VIEW_DESC rtvd{};
+            rtvd.Format = (d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS)
+                              ? DXGI_FORMAT_R8G8B8A8_UNORM
+                              : d.Format;
+            rtvd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+            rtvd.Texture2D.MipSlice = 0;
+            rtvd.Texture2D.PlaneSlice = 0;
+            const D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_state.rtv_heap->GetCPUDescriptorHandleForHeapStart();
+            g_dev.dev->CreateRenderTargetView(src, &rtvd, rtv);
+            const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            L->ClearRenderTargetView(rtv, zero, 0, nullptr);
+        };
+        // No writable capture: keep the complete previously composited layer
+        // and clear only the game's HUD. Never overwrite an in-flight texture.
+        auto replayOrPass = [&] {
+            if (!g_state.replayable.load(std::memory_order_acquire) ||
+                !g_state.last_barrier_suppressed.load() || !g_state.rtv_heap ||
+                g_state.displayed < 0) { passThrough(); return; }
+            D3D12_RESOURCE_BARRIER change{};
+            change.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            change.Transition = {src,0,curState,D3D12_RESOURCE_STATE_RENDER_TARGET};
+            L->ResourceBarrier(1,&change);
+            clearHud();
+            change.Transition = {src,0,D3D12_RESOURCE_STATE_RENDER_TARGET,curState};
+            L->ResourceBarrier(1,&change);
+            g_state.last_token=tok;
+            g_state.last_copy_ms=now;
+        };
+        if (next < 0) { replayOrPass(); return; }
+        auto& capture = g_state.pool[next];
+        if (!capture.tex || capture.tex->GetDesc().Width != w || capture.tex->GetDesc().Height != h) {
+            auto tex = make_texture(w, h, DXGI_FORMAT_R8G8B8A8_TYPELESS,
+                                    D3D12_RESOURCE_FLAG_NONE, kAllSrv, L"CP2077 native HUD snapshot");
+            if (!tex) { replayOrPass(); return; }
+            bury(std::move(capture.tex));
+            capture.tex = std::move(tex);
+        }
 
         ID3D12Resource* dst = capture.tex.Get();
         D3D12_RESOURCE_BARRIER pre[2]{};
@@ -243,18 +278,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
                 mid[1].Transition = {src, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET};
                 L->ResourceBarrier(2, mid);
 
-                D3D12_RENDER_TARGET_VIEW_DESC rtvd{};
-                rtvd.Format = (d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS)
-                                  ? DXGI_FORMAT_R8G8B8A8_UNORM
-                                  : d.Format;
-                rtvd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-                rtvd.Texture2D.MipSlice = 0;
-                rtvd.Texture2D.PlaneSlice = 0;
-                const D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_state.rtv_heap->GetCPUDescriptorHandleForHeapStart();
-                g_dev.dev->CreateRenderTargetView(src, &rtvd, rtv);
-                const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                L->ClearRenderTargetView(rtv, zero, 0, nullptr);
-
+                clearHud();
                 D3D12_RESOURCE_BARRIER done{};
                 done.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
                 done.Transition = {src, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, curState};

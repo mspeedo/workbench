@@ -31,12 +31,31 @@ int main() {
         ring[3]={5,13,0,true};
         assert(chooseHud(ring,3,2,0xffffffffu)==2);
         assert(chooseHud(ring,3,2,0)==3);
-        const WeaponRank rifle{100,5,true,1.3f}, pistol{115,2,false,.3f};
-        assert(pistol.beats(rifle,6) && !rifle.beats(pistol,6));
-        const WeaponRank attachment{116,1,false,.8f}, secondary{116,2,false,.8f};
-        assert(pistol.beats(attachment,6));
-        const WeaponRank held{115,2,true,.3f};
-        assert(held.beats(secondary,6) && !secondary.beats(held,6));
+        HudHistory hud{};
+        assert(!hud.hold(1,true,false));
+        hud.ready=true;hud.serial=1;
+        for(int i=0;i<100;++i)assert(hud.hold(1,false,true));
+        for(int i=0;i<100;++i)assert(hud.hold(2+i,false,false));
+        assert(hud.hold(2,true,true));
+        assert(hud.hold(2,true,true));
+        assert(hud.hold(3,true,true));
+        assert(!hud.hold(4,true,true));
+        assert(!hud.hold(5,true,false));
+        struct Box {struct {unsigned left,top,right,bottom;} box;float wx,wy,wz;bool hasWorld,extra;};
+        struct Prior {float wx,wy,wz,u0,v0;bool hasWorld,extra;};
+        Box boxes[70]{};
+        Prior prev[64]{};
+        for(unsigned i=0;i<70;++i)boxes[i]={{i,0,i+1,1},float(69-i),0,0,true,false};
+        boxes[69].hasWorld=false;
+        assert(prioritize(boxes,70,prev,0,64,3440,1440)==64);
+        for(unsigned i=0;i<64;++i) {
+            assert(boxes[i].wx==float(i+1));
+            prev[i]={boxes[i].wx,0,0,0,0,true,false};
+        }
+        for(unsigned i=0;i<35;++i) { Box t=boxes[i];boxes[i]=boxes[69-i];boxes[69-i]=t; }
+        boxes[0].hasWorld=true;boxes[0].wx=-50;
+        assert(prioritize(boxes,70,prev,64,64,3440,1440)==64);
+        for(unsigned i=0;i<64;++i)assert(boxes[i].wx==prev[i].wx);
     }
     {
         using namespace r2w::cp_profile;

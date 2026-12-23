@@ -3,11 +3,9 @@
 // scene samples, CPU readback or changes to the game's widgets are involved.
 static bool captureMarkerHUD(Prep& p,Frame& f) {
     f.markerValid=false;
-    cp_engine::MarkerList list;
-    // ink paint records the latest Streamline index while preparing UI.
-    // Offset geometry and its projection together, never the displayed scene.
-    p.markerStage=2;
-    if(!cp_engine::marker_regions(p.present_index,list,p.markerAvailable)) return false;
+    // Geometry was paired once before deciding whether to advance the HUD.
+    const auto& list=f.pendingMarkers;
+    if(!p.hasMarkerList) return false;
     p.markerStage=3;
     p.markerSource=list.token;
     p.markerCandidates=list.count;
@@ -23,7 +21,7 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
     struct TaggedBox {
         D3D12_BOX box;
         float wx,wy,wz;
-        bool hasWorld;
+        bool hasWorld,extra;
     };
     TaggedBox boxes[256];
     unsigned used=0;
@@ -73,7 +71,7 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         if(l>=rr || t>=bb) continue;
         left=std::min(left,l); top=std::min(top,t);
         right=std::max(right,rr); bottom=std::max(bottom,bb);
-        TaggedBox next{D3D12_BOX{l,t,0,rr,bb,1},a.wx,a.wy,a.wz,a.hasWorld};
+        TaggedBox next{D3D12_BOX{l,t,0,rr,bb,1},a.wx,a.wy,a.wz,a.hasWorld,a.extra};
         auto contains=[](const D3D12_BOX& outer,const D3D12_BOX& inner) {
             return outer.left<=inner.left && outer.right>=inner.right &&
                    outer.top<=inner.top && outer.bottom>=inner.bottom;
@@ -82,12 +80,18 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
         bool dropped=false;
         for(unsigned j=used;j>start;) {
             auto& old=boxes[--j];
+            // Do not hand a contained icon to another world anchor when
+            // two nearby actors overlap or change draw order.
+            if(old.hasWorld && next.hasWorld &&
+               (old.wx!=next.wx || old.wy!=next.wy || old.wz!=next.wz))continue;
             if(contains(old.box,next.box)) {
+                old.extra=old.extra && next.extra;
                 if(!old.hasWorld && next.hasWorld) { old.wx=next.wx; old.wy=next.wy; old.wz=next.wz; old.hasWorld=true; }
                 dropped=true;
                 break;
             }
             if(contains(next.box,old.box)) {
+                next.extra=old.extra && next.extra;
                 if(!next.hasWorld && old.hasWorld) { next.wx=old.wx; next.wy=old.wy; next.wz=old.wz; next.hasWorld=true; }
                 --used;
                 if(j!=used) old=boxes[used];
@@ -121,14 +125,16 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
     D3D12_TEXTURE_COPY_LOCATION to{},from{};
     to.pResource=dst;from.pResource=src;
     to.Type=from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    f.markerBoxCount=std::min(used,64u);
+    const unsigned priorCount=f.priorityEpoch==f.splitEpoch ? f.markerBoxCount : 0u;
+    f.markerBoxCount=cp_tracking::prioritize(boxes,used,f.markerBoxes,priorCount,64u,w,h);
+    f.priorityEpoch=f.splitEpoch;
     f.markerOverflow=used>f.markerBoxCount;
     for(unsigned i=0;i<used;++i) {
         const auto& box=boxes[i].box;
         L->CopyTextureRegion(&to,box.left,box.top,0,&from,&box);
-        if(i<64u) {
+        if(i<f.markerBoxCount) {
             f.markerBoxes[i]={box.left/w,box.top/h,box.right/w,box.bottom/h,
-                              boxes[i].wx,boxes[i].wy,boxes[i].wz,boxes[i].hasWorld};
+                              boxes[i].wx,boxes[i].wy,boxes[i].wz,boxes[i].hasWorld,boxes[i].extra};
         }
     }
     barrier(L,src,D3D12_RESOURCE_STATE_COPY_SOURCE,kAllSrv);
@@ -177,11 +183,20 @@ static bool nativeInk(float* m,const CamParams& cam,const cp_engine::MarkerCamer
 // The HUD belongs to the last real token. A generated frame's Latewarp
 // matrix only reaches its interpolated render camera. Complete the turn
 // back to the real render camera, then to that token's pre-lead ink pose.
-static bool markerCamera(float* buffer,const CamParams& cam,const Frame& f,const Prep& p) {
+static bool markerCamera(float* buffer,const CamParams& cam,Frame& f,const Prep& p) {
     if(!buffer) return false;
     View phase{};
-    if(p.generated) {
-        if(!camera::marker_delta(f.markerPose,cam.base,phase.yaw,phase.pitch)) return false;
+    if(p.generated || p.holdHud) {
+        // Reproject from the retained camera even on a missed real picture.
+        // Keep orientation/cut checks. A stall alone does not invalidate a pose.
+        auto anchor=f.markerPose;
+        if(p.holdHud && cam.base.t>=anchor.t) anchor.t=cam.base.t;
+        if(!camera::marker_delta(anchor,cam.base,phase.yaw,phase.pitch)) {
+            if(!p.holdHud || !f.hasMarkerMatrix)return false;
+            std::memcpy(buffer+36,f.markerMatrix,sizeof f.markerMatrix);
+            _mm_sfence();
+            return true;
+        }
     }
     CamParams source=cam;
     source.extra_yaw=0;
@@ -199,12 +214,14 @@ static bool markerCamera(float* buffer,const CamParams& cam,const Frame& f,const
     if(!finite_matrix(ink) || !finite_matrix(clean)) return false;
     // The late-latch thread rewrites only floats 0..31. The 256-byte CB
     // has room for a full ink matrix and the x,y,w columns of the clean one.
-    std::memcpy(buffer+36,ink,64);
+    std::memcpy(f.markerMatrix,ink,64);
     for(unsigned row=0;row<4;++row) {
-        buffer[52+row]=clean[4*row];
-        buffer[56+row]=clean[4*row+1];
-        buffer[60+row]=clean[4*row+3];
+        f.markerMatrix[16+row]=clean[4*row];
+        f.markerMatrix[20+row]=clean[4*row+1];
+        f.markerMatrix[24+row]=clean[4*row+3];
     }
+    std::memcpy(buffer+36,f.markerMatrix,sizeof f.markerMatrix);
+    f.hasMarkerMatrix=true;
     _mm_sfence();
     return true;
 }
@@ -261,7 +278,7 @@ static void uploadMarkerParallax(float* boxPtr,float outBounds[4],const CamParam
     for(int i=0;i<4;++i) outBounds[i]=f.markerBounds[i];
     if(!boxPtr) return;
     boxPtr[0]=boxPtr[1]=boxPtr[2]=boxPtr[3]=0.f;
-    if(!p.generated || !f.markerBoxCount || !f.markerPose.ok || !f.markerPose.pos_ok ||
+    if((!p.generated && !p.holdHud) || !f.markerBoxCount || !f.markerPose.ok || !f.markerPose.pos_ok ||
        !cam.base.ok || !cam.base.pos_ok || !(cam.vfov>0.05f && cam.aspect>0.1f)) {
         _mm_sfence();
         return;

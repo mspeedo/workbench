@@ -97,22 +97,26 @@ cp_after("warp.cpp","        write_matrix(s.matrix_ptr, CamParams{}, 0, 0);\n   
         }""")
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;","""    ComPtr<ID3D12Resource> markerHUD;
     float markerBounds[4]{};
-    struct MarkerBox6Dof { float u0,v0,u1,v1,wx,wy,wz; bool hasWorld; };
+    struct MarkerBox6Dof { float u0,v0,u1,v1,wx,wy,wz; bool hasWorld,extra; };
     MarkerBox6Dof markerBoxes[64]{};
     unsigned markerBoxCount=0;
     bool markerOverflow=false;
     bool markerValid=false;
-    unsigned splitEpoch=0;
+    unsigned splitEpoch=0,priorityEpoch=0;
+    cp_tracking::HudHistory hudHistory{};
+    cp_engine::MarkerList pendingMarkers{};
+    float markerMatrix[28]{};
+    bool hasMarkerMatrix=false;
     uint32_t markerToken=0;
     camera::Pose markerPose{};
     cp_engine::MarkerCamera markerUI{};
     float markerYaw=0,markerPitch=0;""")
-cp_after("warp.cpp","        f.cp_active=cp_enabled;", "        f.markerValid=false;")
+cp_after("warp.cpp","        f.cp_active=cp_enabled;", "        f.markerValid=false;\n        f.hudHistory={};\n        f.markerBoxCount=0;")
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_src;", "    unsigned markerFlags=0,markerCandidates=0,markerBoxes=0,markerStage=0,markerSource=0,markerAvailable=0;\n    float markerBounds[4]{};")
 # Prep is local to this presentation. Never borrow a previous mask or a
 # generic character mask when the first-person depth pass did not run.
 cp_after("warp.cpp","    unsigned markerFlags=0,markerCandidates=0,markerBoxes=0,markerStage=0,markerSource=0,markerAvailable=0;",
-         "    ID3D12Resource* nearExclusion=nullptr;")
+         "    ID3D12Resource* nearExclusion=nullptr;\n    uint64_t hudSerial=0,hudEpoch=0;\n    bool hudExact=false,holdHud=false,hasMarkerList=false;")
 cp_after("warp.cpp","        L->SetPipelineState(g_dev.pso_near_mask.Get());",
          "        p.nearExclusion=mask_target;")
 Path("src/cp_native_hud.inc").write_text(insert("cp_native_hud.inc"),encoding="utf-8")
@@ -150,25 +154,56 @@ warp("ComPtr<ID3D12Resource> held[7];", "ComPtr<ID3D12Resource> held[8];")
 cp_after("warp.cpp","    p.present_index = g_fg.index;", """
     if(g_settings.cp_hud && g_settings.cp_hud_fix && cp_engine::is_cyberpunk())
         cp_native_hud::seal_copies();
-    if(!g_settings.cp_hud || !g_settings.cp_hud_fix || !g_fg.on || g_overlay_mode)
-        g_frame.nativeHudSuppressed=false;""")
+    if(!g_settings.cp_hud || !g_settings.cp_hud_fix || !g_fg.on || g_overlay_mode) {
+        if(g_frame.nativeHudSuppressed || g_frame.hudHistory.ready) cp_native_hud::pause();
+        g_frame.nativeHudSuppressed=false;
+        g_frame.hudHistory={};
+    }""")
 cp_after("warp.cpp","    if (g_fg.cadence.original()) {\n        TagEntry tag;", """
         if(cp_native_hud::is_suppressed())
-            p.slot->held[7]=cp_native_hud::acquire(p.w,p.h,p.present_index);
+            p.slot->held[7]=cp_native_hud::acquire(p.w,p.h,p.present_index,p);
         f.nativeHudSuppressed=false;""")
-# Reuse the converted HUD through the adjacent generated burst even after a long stall.
-warp("f.mask_index==f.color_index &&\n               ms_since(f.color_time)<100.0)",
-     "f.mask_index==f.color_index &&\n               (f.nativeHudSuppressed || ms_since(f.color_time)<100.0))")
+# Hold the actual converted layer, its signed ownership mask and the matching
+# marker texture/pose together. ps_compose takes current scene RGB from bb_copy.
 warp("if (!p.by_index || (f.color_ok && ms_since(f.color_time)>100.0))",
-     "if (!p.by_index || (f.color_ok && ms_since(f.color_time)>100.0 && !(p.generated && f.nativeHudSuppressed && f.color_index+1u==p.present_index)))")
-cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    if(p.cp_src) f.markerValid=false;
-    if(cp_frac && markerCam && p.by_index && !g_overlay_mode && g_settings.debug_view!=2 &&
+     "if (!f.hudHistory.ready && (!p.by_index || (f.color_ok && ms_since(f.color_time)>100.0)))")
+cp_after("warp.cpp","        if (!p.cp_src && p.by_index && ensure_fg_snapshots()) cp_select(p,f);", """
+        auto& history=f.hudHistory;
+        const bool suppressed=cp_native_hud::is_suppressed();
+        if(!suppressed || (p.hudSerial && history.epoch!=p.hudEpoch)) {
+            history={};
+            f.markerBoxCount=0;
+            f.splitHistory=false;
+            f.nativeHudSuppressed=false;
+        }
+        if(suppressed && p.cp_src && p.hudExact && p.hudSerial>history.serial &&
+           p.cam_match==2 && p.cam.index==p.present_index && cp_engine::markers_active()) {
+            p.markerStage=2;
+            p.hasMarkerList=cp_engine::marker_regions(p.present_index,f.pendingMarkers,p.markerAvailable);
+        }
+        const bool missing=f.markerValid && f.splitEpoch==cp_engine::marker_epoch() &&
+                           cp_engine::markers_active() && !p.hasMarkerList;
+        if(suppressed && f.cp_color && f.cp_hud && f.last_ui && f.mask_count &&
+           history.hold(p.hudSerial,p.hudExact,missing)) {
+            p.holdHud=true;
+            p.cp_src.Reset();
+            p.hudless=f.cp_color.Get();
+            p.hud_match=1;
+            p.hud_source=HudSource::streamline;
+            f.nativeHudSuppressed=true;
+        }
+""")
+warp("p.hud_measured = p.hudless && (!g_fg.on", "p.hud_measured = !p.holdHud && p.hudless && (!g_fg.on")
+warp("p.hud_used = p.hudless && (own_mask || reuse_native || reuse_difference);",
+     "p.hud_used = p.hudless && (p.holdHud || own_mask || reuse_native || reuse_difference);")
+cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    if(p.cp_src) { f.markerValid=false; f.hasMarkerMatrix=false; if(!p.hasMarkerList)f.markerBoxCount=0; }
+    if(cp_frac && markerCam && (p.by_index || p.holdHud) && !g_overlay_mode && g_settings.debug_view!=2 &&
        g_settings.cp_hud_fix && f.nativeHudSuppressed && cp_engine::markers_active()) {
         p.markerStage=1;
-        if(p.cp_src && p.cam_match==2 && p.cam.index==p.present_index) captureMarkerHUD(p,f);
+        if(p.cp_src && p.hasMarkerList) captureMarkerHUD(p,f);
         if(f.markerValid)p.markerStage=5;
-        if(f.markerValid && f.markerToken==f.color_index && f.mask_index==f.color_index &&
-           (p.cp_src || (p.generated && p.present_index==f.markerToken+1)) &&
+        if(f.markerValid && f.splitEpoch==cp_engine::marker_epoch() && f.markerToken==f.color_index && f.mask_index==f.color_index &&
+           (p.cp_src || p.holdHud || (p.generated && p.present_index==f.markerToken+1)) &&
            markerCamera(p.slot->matrix_ptr,*markerCam,f,p)) {
             uploadMarkerParallax(p.slot->marker_boxes_ptr,p.markerBounds,*markerCam,f,p);
             p.markerStage=6;
@@ -220,12 +255,13 @@ warp("frac_hud ? (4u | (real_hudless ? 8u : 0u))", "frac_hud ? (4u | hudFlags | 
 cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u)) : 0u);",
          "    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
 cp_after("warp.cpp","    if (const char* skip = skip_reason(foreground)) {",
-         "        cp_native_hud::pause();")
+         "        cp_native_hud::pause();\n        g_frame.hudHistory={};\n        g_frame.markerBoxCount=0;\n        g_frame.splitHistory=false;")
 warp("    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
      """    const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();
     const bool warped = !big_ui && !cpDriving && timed && evaluate_latewarp(L, in);
     static unsigned cp_unwarped_streak = 0;
-    if ((warped && composed) || (cpDriving && g_settings.cp_hud_fix && g_fg.on && g_fg.cadence.size >= 2)) {
+    if (g_settings.cp_hud && g_settings.cp_hud_fix && g_fg.on && !g_overlay_mode &&
+        ((composed && (warped || f.nativeHudSuppressed)) || (cpDriving && g_fg.cadence.size >= 2))) {
         cp_unwarped_streak = 0;
         cp_native_hud::note_active();
     } else if (!warped) {
@@ -320,7 +356,7 @@ cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_set
 cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=cp_engine::marker_epoch();
     const bool reuseStatic=ownerEpoch==f.splitEpoch && g_fg.on && f.splitHistory && f.markerValid && f.markerToken==f.color_index && f.ui &&
         f.color_ok && f.last_ui_ok && f.mask_index==f.color_index &&
-        p.present_index==f.color_index+1u && ms_since(f.color_time)<100.0 &&
+        (f.hudHistory.ready || (p.present_index==f.color_index+1u && ms_since(f.color_time)<100.0)) &&
         g_settings.cp_hud_fix && cp_engine::markers_active();
     f.splitEpoch=ownerEpoch;
     f.splitHistory=false;
@@ -328,6 +364,8 @@ cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=
     ID3D12Resource* nativeHud=s.held[7].Get();
     const bool nativeSuppressed=nativeHud!=nullptr;
     f.nativeHudSuppressed=nativeSuppressed;
+    // cp_convert overwrites both textures. Only publish after successful submission.
+    f.hudHistory.ready=false;
     const uint32_t hudNits=uint32_t(std::clamp(g_settings.cp_hud_nits,80,1000));
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
     write_srv(p.base+kCpSrv+3,nativeHud,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
@@ -421,3 +459,14 @@ float4 markerSample(float2 uv) {
 float4 sampleMarker6Dof(float2 uv, bool useEnd) {""")
 both("return marker_hud.SampleLevel(linear_clamp,uv,0);","return markerSample(uv);")
 both("float4 s=marker_hud.SampleLevel(linear_clamp,src,0);","float4 s=markerSample(src);")
+
+cp_after("warp.cpp","    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());","""
+    if (composed && f.nativeHudSuppressed && p.cp_src && p.hudSerial && p.hudExact) {
+        auto& history=f.hudHistory;
+        history.ready=true;
+        history.lastMiss=0;
+        history.serial=p.hudSerial;
+        history.epoch=p.hudEpoch;
+        history.misses=0;
+        cp_native_hud::g_state.replayable.store(true,std::memory_order_release);
+    }""")
