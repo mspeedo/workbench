@@ -44,8 +44,8 @@ inline void request_probe() {
     g_state.probe_seen_count = 0;
     g_state.hud_barrier_ms.store(0, std::memory_order_relaxed);
     g_state.hud_barrier_list.store(nullptr, std::memory_order_relaxed);
-    g_state.probe_until_ms.store(GetTickCount64() + 150, std::memory_order_release);
-    logf(Log::info, "CP2077 HUD composite probe armed (150 ms)...");
+    g_state.probe_until_ms.store(GetTickCount64() + 500, std::memory_order_release);
+    logf(Log::info, "CP2077 HUD composite probe armed (500 ms)...");
 }
 
 inline void note_probe(uint8_t kind, uint8_t same_list, uint64_t cs, size_t sz,

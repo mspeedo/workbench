@@ -114,6 +114,7 @@ both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch]
         }
     }
     const float peak = max(1.0, max(c.r, max(c.g, c.b)));""")
+cp_after("warp.cpp","#include <vector>","#include <unordered_map>")
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_readback;","""    ComPtr<ID3D12Resource> marker_boxes;
     float* marker_boxes_ptr = nullptr;""")
 cp_after("warp.cpp","        write_matrix(s.matrix_ptr, CamParams{}, 0, 0);\n        s.fence_value = 0;\n        s.active = false;","""        s.marker_boxes = make_buffer(129 * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ,
