@@ -198,8 +198,14 @@ cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ?
          "    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
 cp_after("warp.cpp","    if (const char* skip = skip_reason(foreground)) {",
          "        cp_native_hud::pause();")
-cp_after("warp.cpp","    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
-         "    if (warped && composed) cp_native_hud::note_active();")
+cp_after("warp.cpp","    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);", """    static unsigned cp_unwarped_streak = 0;
+    if (warped && composed) {
+        cp_unwarped_streak = 0;
+        cp_native_hud::note_active();
+    } else if (!warped) {
+        if (cp_unwarped_streak < 100) ++cp_unwarped_streak;
+        if (!g_fg.on || g_fg.cadence.size <= 1 || cp_unwarped_streak >= 3) cp_native_hud::pause();
+    }""")
 edit("shaders.h",
      "    float4 c = warped.Load(p);\n    c.rgb = edge_smear(p.xy, c.rgb);",
      "    float4 c = 0;\n    [branch] if (convert == 4u) c = prior_or_scene.Load(p);\n    else { c = warped.Load(p); c.rgb = edge_smear(p.xy, c.rgb); }")

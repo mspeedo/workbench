@@ -43,7 +43,8 @@ inline bool is_suppressed() {
     if (!g_settings.cp_hud_fix) return false;
     if (!g_state.last_barrier_suppressed.load(std::memory_order_acquire)) return false;
     const uint64_t sms = g_state.suppressed_ms.load(std::memory_order_relaxed);
-    return sms != 0 && (GetTickCount64() - sms < 1000);
+    const uint64_t timeout = g_state.last_active_ms.load(std::memory_order_relaxed) ? 1000u : 60u;
+    return sms != 0 && (GetTickCount64() - sms < timeout);
 }
 
 inline void reset() {
