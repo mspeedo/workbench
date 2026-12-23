@@ -12,6 +12,38 @@
 int main() {
     {
         using namespace r2w::cp_tracking;
+        struct SlotTest : HudStamp {
+            unsigned width=0, height=0;
+            bool recording=false;
+        };
+        SlotTest pool[hudCapacity]{};
+        auto pick=[&](uint64_t done){return writableHud(pool,0,1,done,3440,1440);};
+        assert(pick(0)==2);
+        pool[2].recording=true;
+        pool[3].serial=3;pool[3].fence=10;
+        pool[4].serial=4; // submitted but not yet sealed
+        assert(pick(9)==-1 && pick(10)==3);
+        pool[2].recording=false;
+        pool[3].width=3440;pool[3].height=1440;
+        assert(pick(10)==3 && pick(9)==2);
+        pool[4].width=3440;pool[4].height=1440;pool[4].fence=11;
+        assert(pick(11)==3);
+        pool[3].width=1920;
+        assert(pick(11)==4);
+        // Eight in-flight presents, varying real-to-generated ratio.
+        for(int ratio : {2,4,6}) {
+            SlotTest slots[hudCapacity]{};
+            int displayed=-1;
+            for(unsigned frame=1;frame<=2000;++frame) {
+                const uint64_t value=uint64_t(frame)*ratio;
+                const int next=writableHud(slots,displayed,displayed,value>8?value-8:0,3440,1440);
+                assert(next>=0 && next!=displayed);
+                slots[next].serial=frame;
+                slots[next].fence=value;
+                slots[next].width=3440;slots[next].height=1440;
+                displayed=next;
+            }
+        }
         HudStamp ring[4]{};
         assert(chooseHud(ring,-1,-1,50)==-1);
         assert(ring[0].writable(0));

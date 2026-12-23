@@ -4,17 +4,22 @@ namespace cp_native_hud {
 
 struct Capture : cp_tracking::HudStamp {
     ComPtr<ID3D12Resource> tex;
+    UINT width = 0, height = 0;
     reshade::api::command_list* recording = nullptr;
     uint64_t epoch = 0;
 };
 
 struct State {
     std::mutex lock;
-    Capture pool[kSlots+3]; // outstanding reads, last displayed, latest, spare
+    Capture pool[cp_tracking::hudCapacity];
     ComPtr<ID3D12DescriptorHeap> rtv_heap;
     UINT w = 0, h = 0;
     uint64_t serial = 0, epoch = 0;
-    std::atomic<unsigned> pending{0};
+    // Zero = idle, otherwise the single recording list, or multipleLists.
+    // Always verify the actual list under lock before changing ownership.
+    static constexpr uintptr_t multipleLists = ~uintptr_t(0);
+    std::atomic<uintptr_t> pending{0};
+    std::atomic<bool> unsealed{false};
     int latest = -1, displayed = -1;
     std::atomic<uint64_t> last_active_ms{0};
     std::atomic<bool> replayable{false};
@@ -57,6 +62,7 @@ inline void reset() {
     g_state.last_barrier_suppressed.store(false, std::memory_order_release);
     for (auto& e : g_state.pool) e = Capture{};
     g_state.pending.store(0, std::memory_order_release);
+    g_state.unsealed.store(false, std::memory_order_release);
     g_state.latest = g_state.displayed = -1;
     g_state.rtv_heap.Reset();
     g_state.w = g_state.h = 0;
@@ -81,24 +87,42 @@ inline ComPtr<ID3D12Resource> acquire(UINT w, UINT h, uint32_t token, Prep& p) {
     return e.tex;
 }
 
-// A game list may be recorded several presents in advance. Publish only
-// on submission. A reset without submission cancels the recording.
+// Called with the pool locked. Multiple captures may share one game list.
+inline void refresh_pending() {
+    uintptr_t owner=0;
+    for (const auto& e : g_state.pool) {
+        if (!e.recording) continue;
+        const auto key=reinterpret_cast<uintptr_t>(e.recording);
+        if (owner && owner!=key) { owner=State::multipleLists; break; }
+        owner=key;
+    }
+    g_state.pending.store(owner, std::memory_order_release);
+}
+
+// Only submitted game lists publish a HUD. Reset/discard frees a recording
+// without publishing it. Unrelated callbacks normally cost one atomic load.
 inline void finish(reshade::api::command_list* cmd, bool submit) {
-    if (!g_state.pending.load(std::memory_order_acquire)) return;
+    const auto owner=g_state.pending.load(std::memory_order_acquire);
+    if (!cmd || !owner || (owner!=State::multipleLists && owner!=reinterpret_cast<uintptr_t>(cmd))) return;
     std::lock_guard<std::mutex> lk(g_state.lock);
-    for (int i = 0; i < kSlots+3; ++i) {
-        auto& e = g_state.pool[i];
-        if (!cmd || e.recording != cmd) continue;
-        e.recording = nullptr;
-        g_state.pending.fetch_sub(1, std::memory_order_release);
+    bool changed=false;
+    for (int i=0; i<cp_tracking::hudCapacity; ++i) {
+        auto& e=g_state.pool[i];
+        if (e.recording!=cmd) continue;
+        changed=true;
+        e.recording=nullptr;
         if (!submit) {
-            g_state.last_copy_ms = 0;
+            g_state.last_copy_ms=0;
             continue;
         }
-        e.serial = ++g_state.serial;
-        if (!g_state.last_active_ms.load() || e.epoch != g_state.epoch) { e.indexed = false; continue; }
-        g_state.latest = i;
+        e.serial=++g_state.serial;
+        if (!g_state.last_active_ms.load() || e.epoch!=g_state.epoch) { e.indexed=false; continue; }
+        g_state.latest=i;
         g_state.last_barrier_suppressed.store(true, std::memory_order_release);
+    }
+    if (changed) {
+        if (submit) g_state.unsealed.store(true, std::memory_order_release);
+        refresh_pending();
     }
 }
 inline void submitted(reshade::api::command_queue*, reshade::api::command_list* cmd) {
@@ -108,9 +132,11 @@ inline void discarded(reshade::api::command_list* cmd) { finish(cmd, false); }
 
 // Cover unconsumed captures too, including a capture skipped on a hitch.
 inline void seal_copies() {
+    if (!g_state.unsealed.load(std::memory_order_acquire)) return;
     std::lock_guard<std::mutex> lk(g_state.lock);
     for (auto& e : g_state.pool)
         if (e.serial && !e.fence) e.fence = g_dev.fence_next + 1;
+    g_state.unsealed.store(false, std::memory_order_release);
 }
 
 inline bool matches_hud_rt(const D3D12_RESOURCE_DESC& d, UINT tw, UINT th) {
@@ -186,17 +212,8 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
             g_state.h = h;
         }
         const uint64_t completed = g_dev.fence->GetCompletedValue();
-        int next = -1;
-        for (int j = 0; j < kSlots+3; ++j) {
-            const auto& e = g_state.pool[j];
-            if (e.recording || j == g_state.latest || j == g_state.displayed || !e.writable(completed)) continue;
-            if (next < 0 || e.serial < g_state.pool[next].serial) next = j;
-            // Recycle completed allocations before growing the pool.
-            if (e.tex && e.tex->GetDesc().Width == w && e.tex->GetDesc().Height == h) {
-                next = j;
-                break;
-            }
-        }
+        const int next = cp_tracking::writableHud(g_state.pool, g_state.latest,
+                                                  g_state.displayed, completed, w, h);
         D3D12_RESOURCE_STATES curState = D3D12_RESOURCE_STATE_COMMON;
         if (ns & static_cast<uint32_t>(reshade::api::resource_usage::shader_resource_pixel))
             curState |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -236,12 +253,14 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         };
         if (next < 0) { replayOrPass(); return; }
         auto& capture = g_state.pool[next];
-        if (!capture.tex || capture.tex->GetDesc().Width != w || capture.tex->GetDesc().Height != h) {
+        if (!capture.tex || capture.width != w || capture.height != h) {
             auto tex = make_texture(w, h, DXGI_FORMAT_R8G8B8A8_TYPELESS,
                                     D3D12_RESOURCE_FLAG_NONE, kAllSrv, L"CP2077 native HUD snapshot");
             if (!tex) { replayOrPass(); return; }
             bury(std::move(capture.tex));
             capture.tex = std::move(tex);
+            capture.width = w;
+            capture.height = h;
         }
 
         ID3D12Resource* dst = capture.tex.Get();
@@ -302,7 +321,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         capture.token = tok;
         capture.recording = cmd_list;
         capture.epoch = g_state.epoch;
-        g_state.pending.fetch_add(1, std::memory_order_release);
+        refresh_pending();
         if (!suppressed) { passThrough(); return; }
         if (!g_state.logged_suppress) {
             g_state.logged_suppress = true;
@@ -320,7 +339,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
 
 inline void events(bool add) {
     if (add) {
-        if (g_state.registered) return;
+        if (g_state.registered || !cp_engine::is_cyberpunk()) return;
         reshade::register_event<reshade::addon_event::barrier>(on_barrier);
         reshade::register_event<reshade::addon_event::execute_command_list>(submitted);
         reshade::register_event<reshade::addon_event::reset_command_list>(discarded);

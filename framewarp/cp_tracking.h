@@ -12,6 +12,25 @@ struct HudStamp {
     }
 };
 
+// At 2x, eight in-flight presents normally span four real HUDs.
+// Allocate lazily. Under greater pressure the compositor can replay history.
+constexpr int hudCapacity = 5;
+
+template<class T, unsigned N>
+int writableHud(const T (&pool)[N], int latest, int displayed, uint64_t completed,
+                unsigned width, unsigned height) {
+    int reuse=-1, spare=-1;
+    for(unsigned i=0;i<N;++i) {
+        const auto& e=pool[i];
+        if(int(i)==latest || int(i)==displayed || e.recording || !e.writable(completed)) continue;
+        // Prefer a completed allocation of the right size, oldest first.
+        if(e.width==width && e.height==height) {
+            if(reuse<0 || e.serial<pool[reuse].serial) reuse=int(i);
+        } else if(spare<0 || e.serial<pool[spare].serial) spare=int(i);
+    }
+    return reuse>=0 ? reuse : spare;
+}
+
 template<class T, unsigned N>
 int chooseHud(const T (&pool)[N], int latest, int displayed, uint32_t wanted) {
     if (latest < 0) return -1;
