@@ -1,21 +1,22 @@
-// Phase 2/3: Native Cyberpunk 2077 RGBA8 HUD capture + optional pre-FG suppression.
-// Captures mip 0 of REDengine's premultiplied HUD render target (hud_rt_signature from
-// dariulone/cyberpunk-vr-port) into a 2-slot ping-pong texture when it transitions
-// RENDER_TARGET -> SHADER_RESOURCE (before mip-chain / blur / PipelineState_576).
-// When Pre-FG native HUD suppression is enabled, clears mip 0 to (0,0,0,0) right after
-// copying so PipelineState_576 and DLSS-G produce a 100% HUD-free 3D scene while
-// kCPScene + ps_main composite the curved native HUD cleanly after FrameWarp.
+// Pre-FG RGBA8 HUD capture. The game records the copy on its direct list.
+// As for Streamline snapshots, the present queue orders copies before reads.
 namespace cp_native_hud {
+
+struct Capture : cp_tracking::HudStamp {
+    ComPtr<ID3D12Resource> tex;
+    reshade::api::command_list* recording = nullptr;
+    uint64_t epoch = 0;
+};
 
 struct State {
     std::mutex lock;
-    ComPtr<ID3D12Resource> tex[2];
+    Capture pool[kSlots+3]; // outstanding reads, last displayed, latest, spare
     ComPtr<ID3D12DescriptorHeap> rtv_heap;
     UINT w = 0, h = 0;
-    std::atomic<int> ready{-1};
-    std::atomic<uint64_t> stamp_ms{0};
+    uint64_t serial = 0, epoch = 0;
+    std::atomic<unsigned> pending{0};
+    int latest = -1, displayed = -1;
     std::atomic<uint64_t> last_active_ms{0};
-    std::atomic<uint64_t> suppressed_ms{0};
     std::atomic<bool> last_barrier_suppressed{false};
     uint32_t last_token = 0xFFFFFFFFu;
     uint64_t last_copy_ms = 0;
@@ -40,40 +41,70 @@ inline void pause() {
 }
 
 inline bool is_suppressed() {
-    if (!g_settings.cp_hud_fix) return false;
-    if (!g_state.last_barrier_suppressed.load(std::memory_order_acquire)) return false;
-    const uint64_t sms = g_state.suppressed_ms.load(std::memory_order_relaxed);
-    const uint64_t timeout = g_state.last_active_ms.load(std::memory_order_relaxed) ? 1000u : 60u;
-    return sms != 0 && (GetTickCount64() - sms < timeout);
+    return g_settings.cp_hud && g_settings.cp_hud_fix && !g_settings.present_mode &&
+           g_state.last_barrier_suppressed.load(std::memory_order_acquire);
 }
 
+// Device teardown calls this after draining the queue. A resize never
+// releases a pending reader or a game list's copy destination here.
 inline void reset() {
     std::lock_guard<std::mutex> lk(g_state.lock);
-    g_state.ready.store(-1, std::memory_order_release);
-    g_state.stamp_ms.store(0, std::memory_order_relaxed);
-    g_state.suppressed_ms.store(0, std::memory_order_relaxed);
+    pause();
+    note_convert(0,0);
     g_state.last_barrier_suppressed.store(false, std::memory_order_release);
-    g_state.tex[0].Reset();
-    g_state.tex[1].Reset();
+    for (auto& e : g_state.pool) e = Capture{};
+    g_state.pending.store(0, std::memory_order_release);
+    g_state.latest = g_state.displayed = -1;
     g_state.rtv_heap.Reset();
     g_state.w = g_state.h = 0;
     g_state.last_token = 0xFFFFFFFFu;
     g_state.last_copy_ms = 0;
-    g_state.logged = false;
-    g_state.logged_suppress = false;
+    g_state.logged = g_state.logged_suppress = false;
 }
 
-inline ID3D12Resource* current(UINT expect_w, UINT expect_h) {
-    const int idx = g_state.ready.load(std::memory_order_acquire);
-    if (idx < 0 || idx > 1) return nullptr;
-    if (GetTickCount64() - g_state.stamp_ms.load(std::memory_order_relaxed) > 1000) return nullptr;
+inline ComPtr<ID3D12Resource> acquire(UINT w, UINT h, uint32_t token) {
     std::lock_guard<std::mutex> lk(g_state.lock);
-    if (!g_state.tex[idx] || !g_state.w || !g_state.h) return nullptr;
-    if (expect_w && expect_h) {
-        const float ratio = (float(g_state.w) * float(expect_h)) / (float(g_state.h) * float(expect_w));
-        if (std::fabs(ratio - 1.0f) > 0.04f) return nullptr;
+    if (!is_suppressed() || !g_state.h || !w || !h) return {};
+    const float ratio = (float(g_state.w)*float(h))/(float(g_state.h)*float(w));
+    if (std::fabs(ratio-1.f) > .04f) return {};
+    const int idx = cp_tracking::chooseHud(g_state.pool, g_state.latest, g_state.displayed, token);
+    if (idx < 0) return {};
+    auto& e = g_state.pool[idx];
+    e.fence = g_dev.fence_next + 1;
+    g_state.displayed = idx;
+    return e.tex;
+}
+
+// A game list may be recorded several presents in advance. Publish only
+// on submission. A reset without submission cancels the recording.
+inline void finish(reshade::api::command_list* cmd, bool submit) {
+    if (!g_state.pending.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lk(g_state.lock);
+    for (int i = 0; i < kSlots+3; ++i) {
+        auto& e = g_state.pool[i];
+        if (!cmd || e.recording != cmd) continue;
+        e.recording = nullptr;
+        g_state.pending.fetch_sub(1, std::memory_order_release);
+        if (!submit) {
+            g_state.last_copy_ms = 0;
+            continue;
+        }
+        e.serial = ++g_state.serial;
+        if (e.epoch != g_state.epoch) { e.indexed = false; continue; }
+        g_state.latest = i;
+        g_state.last_barrier_suppressed.store(true, std::memory_order_release);
     }
-    return g_state.tex[idx].Get();
+}
+inline void submitted(reshade::api::command_queue*, reshade::api::command_list* cmd) {
+    finish(cmd, true);
+}
+inline void discarded(reshade::api::command_list* cmd) { finish(cmd, false); }
+
+// Cover unconsumed captures too, including a capture skipped on a hitch.
+inline void seal_copies() {
+    std::lock_guard<std::mutex> lk(g_state.lock);
+    for (auto& e : g_state.pool)
+        if (e.serial && !e.fence) e.fence = g_dev.fence_next + 1;
 }
 
 inline bool matches_hud_rt(const D3D12_RESOURCE_DESC& d, UINT tw, UINT th) {
@@ -100,7 +131,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
     if (!g_settings.cp_hud || !g_settings.cp_hud_fix || g_settings.present_mode || !cp_engine::is_cyberpunk()) return;
     auto* dev = cmd_list->get_device();
     if (!dev || dev->get_api() != reshade::api::device_api::d3d12) return;
-    if (!g_dev.dev) return;
+    if (!g_dev.ready.load(std::memory_order_acquire)) return;
 
     const UINT tw = g_state.target_w.load(std::memory_order_relaxed);
     const UINT th = g_state.target_h.load(std::memory_order_relaxed);
@@ -116,6 +147,9 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         const D3D12_RESOURCE_DESC d = src->GetDesc();
         if (!matches_hud_rt(d, tw, th)) continue;
 
+        std::shared_lock<std::shared_mutex> device(g_dev_lock, std::try_to_lock);
+        if (!device.owns_lock() || !g_dev.ready.load() || !g_dev.fence ||
+            reinterpret_cast<ID3D12Device*>(dev->get_native()) != g_dev.native) return;
         auto* L = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
         if (!L || L->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
 
@@ -127,21 +161,44 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         if (has_tok && tok == g_state.last_token && now - g_state.last_copy_ms < 50) return;
         if (!has_tok && now - g_state.last_copy_ms < 2) return;
 
+        const auto passThrough = [] {
+            g_state.last_barrier_suppressed.store(false, std::memory_order_release);
+            g_state.displayed = g_state.latest = -1;
+            ++g_state.epoch;
+            for (auto& e : g_state.pool) e.indexed = false;
+        };
+        const uint64_t lam = g_state.last_active_ms.load(std::memory_order_relaxed);
+        if (!g_settings.enabled || !lam || now-lam >= 250) {
+            passThrough();
+            return;
+        }
         const UINT w = UINT(d.Width), h = d.Height;
         if (g_state.w != w || g_state.h != h) {
-            g_state.ready.store(-1, std::memory_order_release);
-            g_state.tex[0].Reset();
-            g_state.tex[1].Reset();
+            passThrough();
             g_state.w = w;
             g_state.h = h;
         }
-        const int cur = g_state.ready.load(std::memory_order_relaxed);
-        const int next = (cur == 0) ? 1 : 0;
-        if (!g_state.tex[next]) {
-            g_state.tex[next] = make_texture(w, h, DXGI_FORMAT_R8G8B8A8_TYPELESS,
-                                             D3D12_RESOURCE_FLAG_NONE, kAllSrv,
-                                             L"CP2077 native RGBA8 HUD snapshot");
-            if (!g_state.tex[next]) return;
+        const uint64_t completed = g_dev.fence->GetCompletedValue();
+        int next = -1;
+        for (int j = 0; j < kSlots+3; ++j) {
+            const auto& e = g_state.pool[j];
+            if (e.recording || j == g_state.latest || j == g_state.displayed || !e.writable(completed)) continue;
+            if (next < 0 || e.serial < g_state.pool[next].serial) next = j;
+            // Recycle completed allocations before growing the pool.
+            if (e.tex && e.tex->GetDesc().Width == w && e.tex->GetDesc().Height == h) {
+                next = j;
+                break;
+            }
+        }
+        // Never block the game thread or erase a HUD we cannot restore.
+        if (next < 0) { passThrough(); return; }
+        auto& capture = g_state.pool[next];
+        if (!capture.tex || capture.tex->GetDesc().Width != w || capture.tex->GetDesc().Height != h) {
+            auto tex = make_texture(w, h, DXGI_FORMAT_R8G8B8A8_TYPELESS,
+                                    D3D12_RESOURCE_FLAG_NONE, kAllSrv, L"CP2077 native HUD snapshot");
+            if (!tex) { passThrough(); return; }
+            bury(std::move(capture.tex));
+            capture.tex = std::move(tex);
         }
 
         D3D12_RESOURCE_STATES curState = D3D12_RESOURCE_STATE_COMMON;
@@ -152,7 +209,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         if (curState == D3D12_RESOURCE_STATE_COMMON)
             curState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-        ID3D12Resource* dst = g_state.tex[next].Get();
+        ID3D12Resource* dst = capture.tex.Get();
         D3D12_RESOURCE_BARRIER pre[2]{};
         pre[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         pre[0].Transition = {src, 0, curState, D3D12_RESOURCE_STATE_COPY_SOURCE};
@@ -169,9 +226,8 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         from.SubresourceIndex = 0;
         L->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 
-        const uint64_t lam = g_state.last_active_ms.load(std::memory_order_relaxed);
         bool suppressed = false;
-        if (g_settings.enabled && g_settings.cp_hud_fix && lam && (now - lam < 250)) {
+        {
             if (!g_state.rtv_heap) {
                 D3D12_DESCRIPTOR_HEAP_DESC hd{};
                 hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
@@ -217,17 +273,18 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
 
         g_state.last_token = tok;
         g_state.last_copy_ms = now;
-        g_state.stamp_ms.store(now, std::memory_order_relaxed);
-        g_state.last_barrier_suppressed.store(suppressed, std::memory_order_release);
-        if (suppressed) {
-            g_state.suppressed_ms.store(now, std::memory_order_relaxed);
-            if (!g_state.logged_suppress) {
-                g_state.logged_suppress = true;
-                logf(Log::info, "CP2077 pre-FG native HUD suppression active (%ux%u fmt=%u)",
-                     w, h, unsigned(d.Format));
-            }
+        capture.serial = capture.fence = 0;
+        capture.indexed = has_tok;
+        capture.token = tok;
+        capture.recording = cmd_list;
+        capture.epoch = g_state.epoch;
+        g_state.pending.fetch_add(1, std::memory_order_release);
+        if (!suppressed) { passThrough(); return; }
+        if (!g_state.logged_suppress) {
+            g_state.logged_suppress = true;
+            logf(Log::info, "CP2077 pre-FG native HUD suppression active (%ux%u fmt=%u)",
+                 w, h, unsigned(d.Format));
         }
-        g_state.ready.store(next, std::memory_order_release);
         if (!g_state.logged) {
             g_state.logged = true;
             logf(Log::info, "CP2077 native HUD surface captured: %ux%u mips=%u fmt=%u",
@@ -241,12 +298,18 @@ inline void events(bool add) {
     if (add) {
         if (g_state.registered) return;
         reshade::register_event<reshade::addon_event::barrier>(on_barrier);
+        reshade::register_event<reshade::addon_event::execute_command_list>(submitted);
+        reshade::register_event<reshade::addon_event::reset_command_list>(discarded);
+        reshade::register_event<reshade::addon_event::destroy_command_list>(discarded);
         g_state.registered = true;
     } else {
         if (!g_state.registered) return;
         reshade::unregister_event<reshade::addon_event::barrier>(on_barrier);
+        reshade::unregister_event<reshade::addon_event::execute_command_list>(submitted);
+        reshade::unregister_event<reshade::addon_event::reset_command_list>(discarded);
+        reshade::unregister_event<reshade::addon_event::destroy_command_list>(discarded);
         g_state.registered = false;
-        reset();
+        pause();
     }
 }
 

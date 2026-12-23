@@ -122,6 +122,7 @@ static bool captureMarkerHUD(Prep& p,Frame& f) {
     to.pResource=dst;from.pResource=src;
     to.Type=from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     f.markerBoxCount=std::min(used,64u);
+    f.markerOverflow=used>f.markerBoxCount;
     for(unsigned i=0;i<used;++i) {
         const auto& box=boxes[i].box;
         L->CopyTextureRegion(&to,box.left,box.top,0,&from,&box);
@@ -315,6 +316,7 @@ static void uploadMarkerParallax(float* boxPtr,float outBounds[4],const CamParam
         outBounds[2]=std::min(1.f,std::max({outBounds[2],b.u1+su,b.u1+eu}));
         outBounds[3]=std::min(1.f,std::max({outBounds[3],b.v1+sv,b.v1+ev}));
     }
+    boxPtr[1]=f.markerOverflow ? 1.f : 0.f;
     boxPtr[0]=anyShift ? float(n) : 0.f;
     _mm_sfence();
 }

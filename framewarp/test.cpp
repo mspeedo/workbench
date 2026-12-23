@@ -11,6 +11,34 @@
 #include "src/cp_profile.h"
 int main() {
     {
+        using namespace r2w::cp_tracking;
+        HudStamp ring[4]{};
+        assert(chooseHud(ring,-1,-1,50)==-1);
+        assert(ring[0].writable(0));
+        ring[0]={1,0,49,true};
+        assert(!ring[0].writable(100)); // submitted copy awaiting fence
+        ring[0].fence=9;
+        assert(!ring[0].writable(8) && ring[0].writable(9));
+        ring[1]={2,10,51,true};
+        assert(chooseHud(ring,1,0,50)==0); // producer ahead, hold displayed HUD
+        assert(chooseHud(ring,1,0,51)==1);
+        ring[2]={3,11,52,true};
+        assert(chooseHud(ring,2,0,51)==1); // exact capture behind latest
+        assert(chooseHud(ring,2,1,53)==2); // late capture
+        ring[3]={4,12,0,false};
+        assert(chooseHud(ring,3,2,52)==2);
+        assert(chooseHud(ring,3,2,53)==3);
+        ring[3]={5,13,0,true};
+        assert(chooseHud(ring,3,2,0xffffffffu)==2);
+        assert(chooseHud(ring,3,2,0)==3);
+        const WeaponRank rifle{100,5,true,1.3f}, pistol{115,2,false,.3f};
+        assert(pistol.beats(rifle,6) && !rifle.beats(pistol,6));
+        const WeaponRank attachment{116,1,false,.8f}, secondary{116,2,false,.8f};
+        assert(pistol.beats(attachment,6));
+        const WeaponRank held{115,2,true,.3f};
+        assert(held.beats(secondary,6) && !secondary.beats(held,6));
+    }
+    {
         using namespace r2w::cp_profile;
         static_assert(lookup(0x6B0DCF48,0x06BBF000)==&pc251);
         static_assert(!lookup(pc251.timestamp+1,pc251.imageSize));

@@ -112,6 +112,7 @@ struct WeaponRigEntry {
     Vec3f bmax{0, 0, 0};
     float length = 0.0f;
     int64_t last_seen_qpc = 0;
+    unsigned evidence = 0;
 };
 
 struct LivePose {
@@ -127,6 +128,7 @@ std::atomic<uintptr_t> g_player_rig_addr{0};
 PlayerRig g_player_rig{};
 WeaponRigEntry g_weapon_cache[32]{};
 int g_weapon_cache_count = 0;
+uintptr_t g_selected_weapon = 0; // guarded by g_lock
 LivePose g_live_pose{};
 std::atomic<float> g_last_zmax{0.0f};
 std::atomic<float> g_last_weap_len{0.0f};
@@ -215,16 +217,26 @@ int classify_rig_seh(const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* 
         }
 
         if (n <= 160) {
-            bool is_weap = false;
-            for (uint32_t i = 0; i < n && !is_weap; ++i) {
+            // Distinguish a complete rig from a scope/magazine sub-rig.
+            bool root = false, body = false, muzzle = false, accessory = false;
+            for (uint32_t i = 0; i < n; ++i) {
                 const uint64_t h = names[i];
-                for (uint64_t m : kWeaponMarkers) {
-                    if (h == m) { is_weap = true; break; }
+                for (unsigned j = 0; j < 26; ++j) {
+                    if (h != kWeaponMarkers[j]) continue;
+                    switch (j) {
+                    case 7: case 13: case 14: root = true; break;
+                    case 3: case 5: case 6: case 10: case 19: case 24: body = true; break;
+                    case 0: case 1: case 2: case 16: case 17: case 18: case 22: case 23:
+                        muzzle = true; break;
+                    default: accessory = true; break;
+                    }
+                    break;
                 }
             }
-            if (!is_weap) return 0;
+            if (!root && !body && !muzzle && !accessory) return 0;
 
             WeaponRigEntry we{};
+            we.evidence = 2u * unsigned(root) + 2u * unsigned(body) + unsigned(muzzle);
             we.rig_addr = uintptr_t(rig);
             const uint8_t* ref_ms = *reinterpret_cast<const uint8_t* const*>(rig + abi::rigRefMS);
             const uint32_t ref_n = *reinterpret_cast<const uint32_t*>(rig + abi::rigRefMSCount);
@@ -410,6 +422,10 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
     if (kind == 1) {
         {
             std::lock_guard<std::mutex> lk(g_lock);
+            if (g_player_rig.rig_addr && g_player_rig.rig_addr != rig_addr) {
+                g_weapon_cache_count = 0;
+                g_selected_weapon = 0;
+            }
             g_player_rig = pr;
             g_player_rig_addr.store(rig_addr, std::memory_order_release);
         }
@@ -494,14 +510,27 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
     {
         std::lock_guard<std::mutex> lk(g_lock);
         pose = g_live_pose;
+        const int64_t now = qpc_now(), hz = qpc_freq();
+        const int64_t window = hz * 6 / 1000;
+        int64_t latest = 0;
         for (int i = 0; i < g_weapon_cache_count; ++i) {
             const auto& e = g_weapon_cache[i];
-            if (e.last_seen_qpc == 0 || ms_since(e.last_seen_qpc) > 1500.0) continue;
-            if (!has_aw || e.length > aw.length) {
+            if (e.evidence && e.last_seen_qpc > latest) latest = e.last_seen_qpc;
+        }
+        cp_tracking::WeaponRank best{};
+        for (int i = 0; i < g_weapon_cache_count; ++i) {
+            const auto& e = g_weapon_cache[i];
+            if (!e.evidence || !e.last_seen_qpc || latest-e.last_seen_qpc > window ||
+                now-e.last_seen_qpc > hz*3/2) continue;
+            const cp_tracking::WeaponRank candidate{e.last_seen_qpc, e.evidence,
+                                                    e.rig_addr == g_selected_weapon, e.length};
+            if (!has_aw || candidate.beats(best, window)) {
+                best = candidate;
                 aw = e;
                 has_aw = true;
             }
         }
+        g_selected_weapon = has_aw ? aw.rig_addr : 0;
     }
     if (pose.qpc == 0 || ms_since(pose.qpc) > 250.0) {
         if (pose.qpc != 0 && ms_since(pose.qpc) > 2000.0) {
@@ -509,6 +538,7 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
             if (g_live_pose.qpc != 0 && ms_since(g_live_pose.qpc) > 2000.0) {
                 for (auto& slot : g_ignored) slot.store(0, std::memory_order_relaxed);
                 g_weapon_cache_count = 0;
+                g_selected_weapon = 0;
                 g_player_rig_addr.store(0, std::memory_order_release);
                 g_player_rig.rig_addr = 0;
                 g_live_pose.qpc = 0;

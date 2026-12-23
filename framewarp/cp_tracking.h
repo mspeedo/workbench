@@ -2,6 +2,51 @@
 #include <cstdint>
 
 namespace r2w::cp_tracking {
+// A snapshot can outlive a burst. Frame IDs wrap, capture serials are local.
+struct HudStamp {
+    uint64_t serial = 0, fence = 0;
+    uint32_t token = 0;
+    bool indexed = false;
+    bool writable(uint64_t done) const {
+        return !serial || (fence && fence <= done);
+    }
+};
+
+template<class T, unsigned N>
+int chooseHud(const T (&pool)[N], int latest, int displayed, uint32_t wanted) {
+    if (latest < 0) return -1;
+    const auto& last = pool[latest];
+    int match = -1;
+    for (unsigned i = 0; i < N; ++i) {
+        const auto& e = pool[i];
+        if (e.serial && e.indexed && e.token == wanted &&
+            (match < 0 || e.serial > pool[match].serial)) match = int(i);
+    }
+    if (match >= 0) return match;
+    // A missing camera token must never blank the display. Keep the last
+    // composite when the producer runs ahead. Allow late captures to advance.
+    if (displayed < 0) return latest;
+    if (last.serial > pool[displayed].serial &&
+        (!last.indexed || int32_t(last.token-wanted) < 0)) return latest;
+    return displayed;
+}
+
+// Only compare shape within one animation update. A previous long gun
+// may remain cached for idle poses but cannot outrank a newly active pistol.
+struct WeaponRank {
+    int64_t seen;
+    unsigned evidence;
+    bool selected;
+    float length;
+    bool beats(const WeaponRank& other, int64_t window) const {
+        if (seen-other.seen > window) return true;
+        if (other.seen-seen > window) return false;
+        if (evidence != other.evidence) return evidence > other.evidence;
+        if (selected != other.selected) return selected;
+        return length > other.length;
+    }
+};
+
 constexpr uint64_t cname(const char* s) {
     uint64_t h=14695981039346656037ull;
     for(;*s;++s) h=(h^uint64_t(*s))*1099511628211ull;

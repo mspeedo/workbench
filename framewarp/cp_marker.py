@@ -27,9 +27,13 @@ bool inMarkerBounds(float2 uv) {
 float4 sampleMarker6Dof(float2 uv, bool useEnd) {
     uint n=(uint)marker_boxes[0].x;
     [branch] if(n==0u) return marker_hud.SampleLevel(linear_clamp,uv,0);
+    // Overflow texels stay at rotational UVs. Never echo a translated
+    // marker at its original location when its shifted sample misses.
+    bool overflow=marker_boxes[0].y>0;
     float4 best=0;
     [loop] for(uint k=0u;k<n;++k) {
         float4 box=marker_boxes[1u+k*2u];
+        if(overflow && all(uv>=box.xy) && all(uv<box.zw)) overflow=false;
         float4 sh=marker_boxes[2u+k*2u];
         float2 src=uv-(useEnd ? sh.zw : sh.xy);
         if(all(src>=box.xy) && all(src<box.zw)) {
@@ -37,6 +41,7 @@ float4 sampleMarker6Dof(float2 uv, bool useEnd) {
             if(any(s>0.0001)) { best=s; break; }
         }
     }
+    [branch] if(overflow && !any(best)) return markerSample(uv);
     return best;
 }""")
 both("        if (valid) {\n            if ((mask_flags & 8u) != 0u) {\n                scene = clean;\n            } else if (alpha > 0.001 || any(hud_layer.rgb > 0.001) || mask.Load(p) > 0.5) {\n                const float3 rec = max(0.0, (m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));\n                scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));\n            }\n        }\n        const float3 ui_rgb = ((mask_flags & 256u) == 0u && valid)\n            ? lerp(hud_layer.rgb, m.rgb, smoothstep(0.95, 0.999, alpha))\n            : hud_layer.rgb;",
@@ -95,6 +100,7 @@ cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_color,cp_hud,cp_mode;","""   
     struct MarkerBox6Dof { float u0,v0,u1,v1,wx,wy,wz; bool hasWorld; };
     MarkerBox6Dof markerBoxes[64]{};
     unsigned markerBoxCount=0;
+    bool markerOverflow=false;
     bool markerValid=false;
     unsigned splitEpoch=0;
     uint32_t markerToken=0;
@@ -121,7 +127,7 @@ warp("""            p.cp_src=tag.res;
             p.hudless=f.cp_color.Get();
             p.hud_match=2;
             ++g_fg.tag_copied;
-        } else if (cp_native_hud::is_suppressed() && cp_native_hud::current(p.w,p.h) &&
+        } else if (p.slot->held[7] &&
                    f.bb_copy && ensure_cp_scene(f,p.cp_direct)) {
             p.cp_src=f.bb_copy;
             p.hudless=f.cp_color.Get();
@@ -137,7 +143,24 @@ cp_after("warp.h","extern Warp g_warp;","void native_hud_events(bool add);")
 cp_after("main.cpp","            cp_sight::events(true);","            native_hud_events(true);")
 cp_after("main.cpp","            cp_sight::events(false);","            native_hud_events(false);")
 warp("void Warp::on_destroy_device(reshade::api::device* device) {",
-     "void native_hud_events(bool add) { cp_native_hud::events(add); }\n\nvoid Warp::on_destroy_device(reshade::api::device* device) {\n    cp_native_hud::reset();")
+     "void native_hud_events(bool add) { cp_native_hud::events(add); }\n\nvoid Warp::on_destroy_device(reshade::api::device* device) {")
+warp("void teardown() {", "namespace cp_native_hud { inline void reset(); }\nvoid teardown() {")
+cp_after("warp.cpp","    wait_idle();\n    release_latewarp(true);", "    cp_native_hud::reset();")
+warp("ComPtr<ID3D12Resource> held[7];", "ComPtr<ID3D12Resource> held[8];")
+cp_after("warp.cpp","    p.present_index = g_fg.index;", """
+    if(g_settings.cp_hud && g_settings.cp_hud_fix && cp_engine::is_cyberpunk())
+        cp_native_hud::seal_copies();
+    if(!g_settings.cp_hud || !g_settings.cp_hud_fix || !g_fg.on || g_overlay_mode)
+        g_frame.nativeHudSuppressed=false;""")
+cp_after("warp.cpp","    if (g_fg.cadence.original()) {\n        TagEntry tag;", """
+        if(cp_native_hud::is_suppressed())
+            p.slot->held[7]=cp_native_hud::acquire(p.w,p.h,p.present_index);
+        f.nativeHudSuppressed=false;""")
+# Reuse the converted HUD through the adjacent generated burst even after a long stall.
+warp("f.mask_index==f.color_index &&\n               ms_since(f.color_time)<100.0)",
+     "f.mask_index==f.color_index &&\n               (f.nativeHudSuppressed || ms_since(f.color_time)<100.0))")
+warp("if (!p.by_index || (f.color_ok && ms_since(f.color_time)>100.0))",
+     "if (!p.by_index || (f.color_ok && ms_since(f.color_time)>100.0 && !(p.generated && f.nativeHudSuppressed && f.color_index+1u==p.present_index)))")
 cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && g_settings.debug_view!=2 &&
        g_settings.cp_hud_fix && f.nativeHudSuppressed && cp_engine::markers_active()) {
@@ -302,17 +325,17 @@ cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=
     f.splitEpoch=ownerEpoch;
     f.splitHistory=false;
     cp_native_hud::note_convert(p.w,p.h);
-    ID3D12Resource* nativeHud=g_settings.cp_hud_fix ? cp_native_hud::current(p.w,p.h) : nullptr;
-    const bool nativeSuppressed=nativeHud && cp_native_hud::is_suppressed();
+    ID3D12Resource* nativeHud=s.held[7].Get();
+    const bool nativeSuppressed=nativeHud!=nullptr;
     f.nativeHudSuppressed=nativeSuppressed;
     const uint32_t hudNits=uint32_t(std::clamp(g_settings.cp_hud_nits,80,1000));
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
     write_srv(p.base+kCpSrv+3,nativeHud,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
-    L->SetComputeRoot32BitConstant(0,(reuseStatic?1u:0u)|(nativeSuppressed?4u:0u)|(hudNits<<8u),4);""")
+    L->SetComputeRoot32BitConstant(0,(reuseStatic?1u:0u)|(g_settings.cp_hud?2u:0u)|(nativeSuppressed?4u:0u)|(hudNits<<8u),4);""")
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
          "Texture2D<float4> previousHUD : register(t2);\nTexture2D<float4> nativeHUD : register(t3);")
-edit("shaders.h","""    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
+fractional = """    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
     float alpha=0;
     float3 hud_rgb=0;
     if (mode!=255) {
@@ -331,7 +354,8 @@ edit("shaders.h","""    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3
             float add_g=max(add_d.r,max(add_d.g,add_d.b));
             hud_rgb=add_d*smoothstep(2.0/255.0,6.0/255.0,add_g);
         }
-    }""","""    float3 rgb=fin;
+    }"""
+native = """    float3 rgb=fin;
     float alpha=0;
     float3 hud_rgb=0;
     [branch] if((reuseStatic & 4u)!=0u) {
@@ -366,6 +390,12 @@ edit("shaders.h","""    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3
                 }
             }
         }
+    }"""
+# Bit 1 is the master checkbox. Turning off only HUD fix must not enable estimation.
+fallback = fractional.replace("float3 rgb=", "rgb=", 1).replace("    float alpha=0;\n    float3 hud_rgb=0;\n", "")
+edit("shaders.h",fractional,native + """
+    else if ((reuseStatic & 2u)==0u) {
+""" + "\n".join("    "+line for line in fallback.splitlines()) + """
     }""")
 edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // previousHUD holds only stationary HUD from the immediately preceding split
     // frame (guarded by ownerEpoch and frame continuity). Keep static HUD pinned.
