@@ -140,7 +140,7 @@ cp_after(
     "warp.cpp",
     "    write_srv(p.base+kBlitSrv+4,sampleSource,sampleSource?typed_format(sampleSource->GetDesc().Format):typed_format(f.format));",
     """    int gun_h0 = -1, gun_h1 = -1;
-    const bool use_gun_fill = g_settings.cp_hud && g_settings.cp_gun_fill && warped && p.masked && !clean && p.cam_match && p.cam.base.ok;
+    const bool use_gun_fill = g_settings.cp_hud && g_settings.cp_gun_fill && warped && p.masked && !clean && p.cam_match && cam.base.ok;
     cp_gun_fill::bind_srvs(cp_gun_fill::g_state, use_gun_fill, w, h, p.base, qpc_now(), gun_h0, gun_h1);"""
 )
 
@@ -148,8 +148,8 @@ cp_after(
 cp_after(
     "warp.cpp",
     "    barrier(L, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);",
-    """    if (g_settings.cp_hud && g_settings.cp_gun_fill && warped && p.masked && in.hudless && p.cam_match && p.cam.base.ok && (!g_fg.on || g_fg.cadence.original())) {
-        cp_gun_fill::record(L, cp_gun_fill::g_state, in.hudless, f.mask.Get(), w, h, f.format, p.cam, p.present_index, qpc_now());
+    """    if (g_settings.cp_hud && g_settings.cp_gun_fill && warped && p.masked && in.hudless && p.cam_match && cam.base.ok && (!g_fg.on || g_fg.cadence.original())) {
+        cp_gun_fill::record(L, cp_gun_fill::g_state, in.hudless, f.mask.Get(), w, h, f.format, cam, p.present_index, qpc_now());
     }"""
 )
 
