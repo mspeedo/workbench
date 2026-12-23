@@ -389,10 +389,22 @@ int main() {
         }
         assert(burst_pace_deadline(p, 111, 0, 4, tc, period, hz) == 0);
         assert(p.active);
+        assert(burst_pace_deadline(p, 111, 3, 4, tc + 3 * period, period, hz) == 0);
         // Single huge hitch (12 ms period vs 4.5 ms EMA) must not inflate period_ema by > 5%.
         const double ema_before = p.period_ema;
-        assert(burst_pace_deadline(p, 112, 0, 4, tc + 4 * period, hz * 12 / 1000, hz) == 0);
+        const int64_t t_pre = tc + 4 * period;
+        assert(burst_pace_deadline(p, 112, 0, 4, t_pre, hz * 12 / 1000, hz) == 0);
+        assert(p.active);
         assert(p.period_ema < ema_before * 1.05);
+        assert(burst_pace_deadline(p, 112, 3, 4, t_pre + 3 * period, period, hz) == 0);
+        // Proactive hitch on slot 0 (>1.35x expected group span) hands off this group + 1 settle group.
+        const int64_t t_hitch = t_pre + 8 * period; // 2.0x group span
+        assert(burst_pace_deadline(p, 113, 0, 4, t_hitch, period, hz) == 0);
+        assert(!p.active);
+        assert(burst_pace_deadline(p, 114, 0, 4, t_hitch + 4 * period, period, hz) == 0);
+        assert(!p.active);
+        assert(burst_pace_deadline(p, 115, 0, 4, t_hitch + 8 * period, period, hz) == 0);
+        assert(p.active);
         // Cold start with period==0 still learns period from consecutive slot-0 timestamps.
         BurstPacer cold{};
         assert(burst_pace_deadline(cold, 200, 0, 6, t0, 0, hz) == 0);

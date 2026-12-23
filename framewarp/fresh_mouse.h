@@ -223,12 +223,19 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
         const bool prev_short = had_prev && (p.last_place + 1 < p.last_size);
         const bool early_slot0 = had_prev && p.period_ema > 0.0 && now > p.group_start &&
             double(now - p.group_start) < 0.75 * double(p.last_size) * p.period_ema;
+        const bool hitch_slot0 = had_prev && p.period_ema > 0.0 && now > p.group_start &&
+            double(now - p.group_start) > 1.35 * double(p.last_size) * p.period_ema;
         const bool overrun = prev_short || early_slot0;
 
         bool skip_group = false;
         if (overrun) {
             p.cooldown = (p.clean_streak <= 4) ? 5u : 0u;
             p.clean_streak = 0;
+            skip_group = true;
+        } else if (hitch_slot0) {
+            // Proactive hitch handoff: let the NVIDIA driver pace this hitched group + 1 settle group
+            // before slot 1..size-1 sleep and risk crossing sl_index + 1 while CPU is ahead of GPU.
+            p.cooldown = std::max(p.cooldown, 1u);
             skip_group = true;
         } else if (p.cooldown > 0) {
             --p.cooldown;
@@ -240,7 +247,7 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
         double measured = 0.0;
         if (period > 0) {
             measured = double(period);
-        } else if (!overrun && p.group_start > 0 && now > p.group_start &&
+        } else if (!overrun && !hitch_slot0 && p.group_start > 0 && now > p.group_start &&
                    (now - p.group_start) <= hz * 150 / 1000) {
             // Fallback when target.interval is unavailable (e.g. stationary mouse / fresh==0):
             // measure picture period directly from consecutive slot-0 arrivals.
