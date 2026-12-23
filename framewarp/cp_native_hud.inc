@@ -16,6 +16,7 @@ struct State {
     std::atomic<uint64_t> stamp_ms{0};
     std::atomic<uint64_t> last_active_ms{0};
     std::atomic<uint64_t> suppressed_ms{0};
+    std::atomic<bool> last_barrier_suppressed{false};
     uint32_t last_token = 0xFFFFFFFFu;
     uint64_t last_copy_ms = 0;
     std::atomic<UINT> target_w{0}, target_h{0};
@@ -40,8 +41,9 @@ inline void pause() {
 
 inline bool is_suppressed() {
     if (!g_settings.cp_hud_fix) return false;
+    if (!g_state.last_barrier_suppressed.load(std::memory_order_acquire)) return false;
     const uint64_t sms = g_state.suppressed_ms.load(std::memory_order_relaxed);
-    return sms != 0 && (GetTickCount64() - sms < 150);
+    return sms != 0 && (GetTickCount64() - sms < 1000);
 }
 
 inline void reset() {
@@ -49,6 +51,7 @@ inline void reset() {
     g_state.ready.store(-1, std::memory_order_release);
     g_state.stamp_ms.store(0, std::memory_order_relaxed);
     g_state.suppressed_ms.store(0, std::memory_order_relaxed);
+    g_state.last_barrier_suppressed.store(false, std::memory_order_release);
     g_state.tex[0].Reset();
     g_state.tex[1].Reset();
     g_state.rtv_heap.Reset();
@@ -62,7 +65,7 @@ inline void reset() {
 inline ID3D12Resource* current(UINT expect_w, UINT expect_h) {
     const int idx = g_state.ready.load(std::memory_order_acquire);
     if (idx < 0 || idx > 1) return nullptr;
-    if (GetTickCount64() - g_state.stamp_ms.load(std::memory_order_relaxed) > 250) return nullptr;
+    if (GetTickCount64() - g_state.stamp_ms.load(std::memory_order_relaxed) > 1000) return nullptr;
     std::lock_guard<std::mutex> lk(g_state.lock);
     if (!g_state.tex[idx] || !g_state.w || !g_state.h) return nullptr;
     if (expect_w && expect_h) {
@@ -167,7 +170,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
 
         const uint64_t lam = g_state.last_active_ms.load(std::memory_order_relaxed);
         bool suppressed = false;
-        if (g_settings.enabled && g_settings.cp_hud_fix && lam && (now - lam < 80)) {
+        if (g_settings.enabled && g_settings.cp_hud_fix && lam && (now - lam < 250)) {
             if (!g_state.rtv_heap) {
                 D3D12_DESCRIPTOR_HEAP_DESC hd{};
                 hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
@@ -214,6 +217,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         g_state.last_token = tok;
         g_state.last_copy_ms = now;
         g_state.stamp_ms.store(now, std::memory_order_relaxed);
+        g_state.last_barrier_suppressed.store(suppressed, std::memory_order_release);
         if (suppressed) {
             g_state.suppressed_ms.store(now, std::memory_order_relaxed);
             if (!g_state.logged_suppress) {

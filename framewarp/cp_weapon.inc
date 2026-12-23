@@ -504,6 +504,16 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         }
     }
     if (pose.qpc == 0 || ms_since(pose.qpc) > 250.0) {
+        if (pose.qpc != 0 && ms_since(pose.qpc) > 2000.0) {
+            std::lock_guard<std::mutex> lk(g_lock);
+            if (g_live_pose.qpc != 0 && ms_since(g_live_pose.qpc) > 2000.0) {
+                for (auto& slot : g_ignored) slot.store(0, std::memory_order_relaxed);
+                g_weapon_cache_count = 0;
+                g_player_rig_addr.store(0, std::memory_order_release);
+                g_player_rig.rig_addr = 0;
+                g_live_pose.qpc = 0;
+            }
+        }
         g_last_active.store(false, std::memory_order_relaxed);
         return false;
     }

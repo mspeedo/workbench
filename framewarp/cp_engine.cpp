@@ -405,6 +405,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     static bool has_prev_yaw = false;
     static double prev_cam_yaw_deg = 0.0;
     static int64_t prev_mouse_x = 0;
+    static int64_t prev_cam_qpc = 0;
     static int64_t last_clamp_qpc = 0;
     static unsigned cam_clamp_streak = 0;
     {
@@ -412,7 +413,8 @@ void* hk_set_frame_camera(void* frame, void* camera) {
         g_input.read(cur_mx, cur_my);
         const int64_t ref_mx = has_look_mouse ? look_x : cur_mx;
         const double cam_yaw_deg = std::atan2(own.fwd.x, own.fwd.y) * (180.0 / 3.14159265358979323846);
-        if (has_prev_yaw && sens_ok && std::fabs(sens_yaw_deg) > 1e-5f) {
+        const bool continuous = has_prev_yaw && prev_cam_qpc != 0 && ms_since(prev_cam_qpc) < 100.0;
+        if (continuous && sens_ok && std::fabs(sens_yaw_deg) > 1e-5f) {
             double dcam = cam_yaw_deg - prev_cam_yaw_deg;
             if (dcam > 180.0) dcam -= 360.0;
             if (dcam < -180.0) dcam += 360.0;
@@ -428,11 +430,12 @@ void* hk_set_frame_camera(void* frame, void* camera) {
             } else if (cam_clamp_streak > 0 && last_clamp_qpc != 0 && ms_since(last_clamp_qpc) > 350.0) {
                 cam_clamp_streak = 0;
             }
-        } else if (!sens_ok) {
+        } else if (!sens_ok || !continuous) {
             cam_clamp_streak = 0;
         }
         prev_cam_yaw_deg = cam_yaw_deg;
         prev_mouse_x = ref_mx;
+        prev_cam_qpc = now_qpc;
         has_prev_yaw = true;
     }
     static int64_t anim_hold_qpc = 0;
@@ -723,8 +726,8 @@ void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc) {
     g_last_warp_qpc.store(present_qpc, std::memory_order_relaxed);
     if (matched_handed_qpc > 0 && present_qpc > matched_handed_qpc) {
         const double us = qpc_ms(present_qpc - matched_handed_qpc) * 1000.0;
-        if (us >= 1000.0 && us <= 100000.0) {
-            const double prev = g_reach_us.load(std::memory_order_relaxed);
+        const double prev = g_reach_us.load(std::memory_order_relaxed);
+        if (us >= 1000.0 && us <= 60000.0 && (prev <= 4000.0 || us <= prev * 1.8)) {
             const double next = prev + 0.15 * (us - prev);
             g_reach_us.store(next, std::memory_order_relaxed);
         }
