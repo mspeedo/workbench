@@ -158,7 +158,27 @@ cp_after("warp.cpp","        L->SetPipelineState(g_dev.pso_near_mask.Get());",
          "        p.nearExclusion=mask_target;")
 Path("src/cp_native_hud.inc").write_text(insert("cp_native_hud.inc"),encoding="utf-8")
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
-warp("void cp_convert(Prep& p,Frame& f,Slot& s) {", '#include "cp_native_hud.inc"\n\nvoid cp_convert(Prep& p,Frame& f,Slot& s) {')
+warp("void cp_select(Prep& p,Frame& f) {", '#include "cp_native_hud.inc"\n\nvoid cp_select(Prep& p,Frame& f) {')
+warp("""            p.cp_src=tag.res;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;
+        }""",
+     """            p.cp_src=tag.res;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;
+        } else if (cp_native_hud::is_suppressed() && cp_native_hud::current(p.w,p.h) &&
+                   f.bb_copy && ensure_cp_scene(f,p.cp_direct)) {
+            p.cp_src=f.bb_copy;
+            p.hudless=f.cp_color.Get();
+            p.hud_match=2;
+            ++g_fg.tag_copied;
+        }""")
+warp("if(seen && ms_since(seen)<100.0 && ensure_fg_snapshots()) cp_select(p,f);",
+     "if(((seen && ms_since(seen)<100.0) || cp_native_hud::is_suppressed()) && ensure_fg_snapshots()) cp_select(p,f);")
+warp("write_srv(p.base+kCpSrv,p.cp_src.Get(),kWarpFormat);",
+     "write_srv(p.base+kCpSrv,p.cp_src.Get(),p.cp_src.Get()==f.bb_copy.Get()?typed_format(f.format):kWarpFormat);")
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
 cp_after("warp.h","extern Warp g_warp;","void native_hud_events(bool add);")
 cp_after("main.cpp","            cp_sight::events(true);","            native_hud_events(true);")
