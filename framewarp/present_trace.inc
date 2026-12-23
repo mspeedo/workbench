@@ -14,13 +14,17 @@ struct PresentRow {
     int subpixel=0, aim_clock=0;
     int64_t aim_time=0;
     float translation=0,orbit=0,mouse_hz=0;
+    float cp_warp_scale=1.f;
+    int cp_hud_suppressed=0,cp_hud_only=0;
     camera::Pose pose{};
     UINT last=0;
     HRESULT count_hr=E_PENDING,stats_hr=E_PENDING;
     DXGI_FRAME_STATISTICS stats{};
 };
 struct PresentTrace {
-    PresentRow rows[4096];
+    std::vector<PresentRow> rows;
+    unsigned max_rows=4096;
+    int64_t max_seconds=5;
     bool visual=false;
     std::vector<unsigned char> strips;
     int64_t start=0,x0=0,y0=0;
@@ -38,7 +42,7 @@ struct PresentTrace {
         FILE* file=_wfopen(path.c_str(),L"wbx");
         bool ok=false;
         if(file) {
-            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green,wm_active,wm_stage,wm_flags,wm_source,wm_regions,wm_boxes,wm_available\n",file);
+            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green,wm_active,wm_stage,wm_flags,wm_source,wm_regions,wm_boxes,wm_available,cp_warp_scale,cp_hud_suppressed,cp_hud_only\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
@@ -68,8 +72,9 @@ struct PresentTrace {
                         std::fwrite(encoded,1,sizeof(encoded),file);
                     }
                 }
-                std::fprintf(file,",%u,%u,%u,%u,%u,%u,%u\n",r.wmActive,r.wmStage,r.wmFlags,
-                    r.wmSource,r.wmRegions,r.wmBoxes,r.wmAvailable);
+                std::fprintf(file,",%u,%u,%u,%u,%u,%u,%u,%.4f,%d,%d\n",r.wmActive,r.wmStage,r.wmFlags,
+                    r.wmSource,r.wmRegions,r.wmBoxes,r.wmAvailable,
+                    r.cp_warp_scale,r.cp_hud_suppressed,r.cp_hud_only);
             }
             ok=!std::ferror(file);
             ok=std::fclose(file)==0 && ok;
@@ -77,30 +82,37 @@ struct PresentTrace {
         logf(Log::info,"Frame Warp trace: %u records, %s %s",n,ok?"saved":"write failed",utf8(path).c_str());
         trace_state.store(ok?2:3);
         start=0;chain=nullptr;n=0;
+        std::vector<PresentRow>().swap(rows);
         std::vector<unsigned char>().swap(strips);
     }
     int64_t due=0;
     void begin(reshade::api::swapchain* sc,uint64_t frame,int64_t entry,bool foreground,int64_t x,int64_t y) {
         row=nullptr;
         const int request=trace_state.load();
-        if(!start && (request==4 || request==5)){
+        if(!start && (request==4 || request==5 || request==6)){
             if(!foreground || g_settings.present_mode){due=0;trace_state.store(0);return;}
             if(!due)due=entry+4*qpc_freq();
             if(entry<due)return;
             due=0;
             start=entry;chain=sc;x0=x;y0=y;n=0;
-            visual=request==5;
+            visual=(request==5);
+            max_rows=(request==6)?24576u:4096u;
+            max_seconds=(request==6)?60:5;
+            rows.clear();
+            rows.reserve(max_rows);
             if(visual)strips.resize(4096*4096);
             trace_state.store(1);
         }
-        if(start && (entry-start>=5*qpc_freq() || n>=4096 || !foreground || g_settings.present_mode)) {
+        if(start && (request==7 || entry-start>=max_seconds*qpc_freq() || n>=max_rows || !foreground || g_settings.present_mode)) {
             save();
             return;
         }
         if(!start || chain!=sc)return;
-        row=&rows[n++];
+        rows.push_back({});
+        row=&rows.back();
+        ++n;
         auto& r=*row;
-        r={};r.entry=entry;r.frame=frame;r.x=x;r.y=y;
+        r.entry=entry;r.frame=frame;r.x=x;r.y=y;
         r.fg=g_fg.on;r.indexed=g_fg.by_index;r.index=g_fg.index;
         if(g_fg.on && g_fg.by_index) {
             r.place=g_fg.cadence.place;r.size=g_fg.cadence.size;r.reported=g_fg.cadence.reported;

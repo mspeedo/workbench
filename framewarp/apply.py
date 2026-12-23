@@ -196,13 +196,18 @@ edit("main.cpp",
             ImGui::Separator();
             const int traceStatus=g_warp.capture_state();
             ImGui::BeginDisabled(traceStatus==1 || traceStatus>=4);
-            if(ImGui::Button("Record frame timing in 4s"))g_warp.request_capture(false);
-            if(ImGui::Button("Record timing + pixel strips in 4s"))g_warp.request_capture(true);
+            if(ImGui::Button("Record frame timing in 4s"))g_warp.request_capture(0);
+            if(ImGui::Button("Record timing + pixel strips in 4s"))g_warp.request_capture(1);
+            if(ImGui::Button("Record 60s diagnostic session in 4s"))g_warp.request_capture(2);
             ImGui::EndDisabled();
-            ImGui::TextWrapped("Records 5 seconds to FrameWarp-*.csv. Pixel strips include 128 x 16 samples before and after each warp.");
+            if(traceStatus==1) {
+                if(ImGui::Button("Stop & save recording"))g_warp.stop_capture();
+            }
+            ImGui::TextWrapped("Timing/pixel captures record 5s; diagnostic session records up to 60s (24576 frames) to FrameWarp-*.csv.");
             switch(g_warp.capture_state()) {
-            case 4: case 5: ImGui::TextDisabled("Close the overlay. Capture starts shortly.");break;
+            case 4: case 5: case 6: ImGui::TextDisabled("Close the overlay. Capture starts shortly.");break;
             case 1: ImGui::TextDisabled("Recording frame timing...");break;
+            case 7: ImGui::TextDisabled("Saving capture...");break;
             case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
             case 3: ImGui::TextWrapped("Could not save capture. Check folder permissions and ReShade.log.");break;
             }
@@ -389,7 +394,8 @@ warp("// Warp in the game's frames: the frame",
      "static std::atomic<int> trace_state{0};\n" + insert("present_trace.inc") + "\n// Warp in the game's frames: the frame")
 warp("void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {", """void Warp::trace_finish(reshade::api::swapchain* sc) { present_trace.finish(sc); }
 int Warp::capture_state() const { return trace_state.load(); }
-void Warp::request_capture(bool visual){trace_state.store(visual?5:4);}
+void Warp::request_capture(int mode){trace_state.store(mode==2?6:(mode==1?5:4));}
+void Warp::stop_capture(){if(trace_state.load()==1)trace_state.store(7);}
 
 void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
     const auto trace_entry=qpc_now();""")
@@ -664,6 +670,9 @@ warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """  
         trace->wmRegions=p.markerCandidates;
         trace->wmBoxes=p.markerBoxes;
         trace->wmAvailable=p.markerAvailable;
+        trace->cp_warp_scale=cp_engine::warp_scale();
+        trace->cp_hud_suppressed=f.nativeHudSuppressed?1:0;
+        trace->cp_hud_only=hudOnly?1:0;
         trace->yaw=submitted.yaw;trace->pitch=submitted.pitch;
         trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
         if (submitted.fresh) {
@@ -1100,7 +1109,7 @@ def remove_section(file,begin,end):
     code=Path("src",file).read_text(encoding="utf-8")
     start=code.index(begin)
     edit(file,code[start:code.index(end,start)],"")
-edit("warp.h","    int capture_state() const;","    int capture_state() const;\n    void request_capture(bool visual);")
+edit("warp.h","    int capture_state() const;","    int capture_state() const;\n    void request_capture(int mode);\n    void stop_capture();")
 remove_section("warp.cpp","bool key_pressed(","// The mouse moves but")
 warp("off (press the toggle key, F8 by default)","off")
 remove_section("main.cpp","    static bool trace_down", "    hud::on_present(")
