@@ -42,7 +42,7 @@ float4 sampleMarker6Dof(float2 uv, bool useEnd) {
 bool markerAt(float2 uv, bool useEnd) {
     [branch] if(!inMarkerBounds(uv)) return false;
     float4 stamp=sampleMarker6Dof(uv,useEnd);
-    return any(stamp>0.0001);
+    return stamp.a>=0 && (stamp.a>0.02 || any(stamp.rgb>0.02));
 }""")
 both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, alpha);
         // For static HUD, output = original + transmission * (warped - clean).
@@ -61,15 +61,19 @@ both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, al
         [branch] if ((mask_flags & (256u|32768u)) && valid) {
             bool underHUD=(mask_flags & 32768u)!=0 && alpha>0.0;
             bool isMarker=false;
-            [branch] if((mask_flags & 256u)!=0 && inMarkerBounds(i.pos.xy/size))
-                isMarker=any(marker_hud.Load(p)!=0);
+            bool repairMarker=false;
+            [branch] if((mask_flags & 256u)!=0 && inMarkerBounds(i.pos.xy/size)) {
+                float4 mkPx=marker_hud.Load(p);
+                isMarker=hud_layer.a>=0 && any(mkPx!=0);
+                repairMarker=isMarker && (mkPx.a>0.02 || any(mkPx.rgb>0.02));
+            }
             if(isMarker) o.ui=0;
-            [branch] if((mask_flags & 8u)==0 && (underHUD || isMarker || (mask_flags & 4096u)!=0)) {
+            [branch] if((mask_flags & 8u)==0 && (underHUD || repairMarker || (mask_flags & 4096u)!=0)) {
                 float2 screen=i.pos.xy/size;
                 float4 ray=float4(screen*float2(2,-2)+float2(-1,1),.99999,1);
                 float w=dot(ray,cleanW);
                 float2 uv=float2(dot(ray,cleanX),dot(ray,cleanY))/max(w,1e-6)*float2(.5,-.5)+.5;
-                bool repair=underHUD || isMarker;
+                bool repair=underHUD || repairMarker;
                 // MFG may carry the old glyph with scene motion or blend
                 // the two UI endpoints. Only sample actual glyph coverage.
                 [branch] if(mask_flags & 4096u) {
@@ -214,7 +218,7 @@ path=Path("src/shaders.h")
 plain,sight=path.read_text(encoding="utf-8").split("constexpr const char* kSightBlit =")
 # Only kBlit compiles ps_compose. Keep the sight variant's t5 for its outline.
 decl="Texture2D<float4> marker_hud : register(t8);"
-repair="                bool repair=underHUD || isMarker;"
+repair="                bool repair=underHUD || repairMarker;"
 assert plain.count(decl)==plain.count(repair)==1
 plain=plain.replace(decl,decl+"\nTexture2D<float> clean_exclusion : register(t5);")
 plain=plain.replace(repair,"""                // Keep the ordinary generated-frame reconstruction at the
@@ -352,8 +356,6 @@ edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // previousH
     }
     hud_out[id.xy]=float4(hud_rgb,alpha);""")
 both("saturate(hud_layer.a)", "saturate(abs(hud_layer.a))")
-both("any(marker_hud.Load(p)!=0)", "hud_layer.a>=0 && any(marker_hud.Load(p)!=0)")
-both("any(stamp>0.0001)", "stamp.a>=0 && any(stamp>0.0001)")
 # Exclude static taps before interpolation to avoid dragging a coloured edge.
 both("float4 sampleMarker6Dof(float2 uv, bool useEnd) {","""float4 markerTap(int2 xy) {
     float4 v=marker_hud.Load(int3(xy,0));
