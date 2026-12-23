@@ -316,6 +316,7 @@ std::atomic<uint64_t> g_ahead_turned{0};
 std::atomic<uint64_t> g_gun_held{0};
 std::atomic<float> g_last_pitch_rad{0.0f};
 std::atomic<bool> g_cam_animated{false};
+std::atomic<int64_t> g_look_blocked_qpc{0};
 
 void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* something, void* actions) {
     void* const res = g_orig_look_turn(self, out, step, zoom, something, actions);
@@ -341,6 +342,8 @@ void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* somet
     const double dt_sec = step ? double(step[0]) : 0.0;
     const double cur_zoom = zoom ? double(*zoom) : 1.0;
     const bool stick_active = (said[2] != 0.0 || said[3] != 0.0);
+    if (!stick_active && std::fabs(said[0]) >= 1.0 && std::fabs(double(out[abi::lookYaw])) < 1e-4)
+        g_look_blocked_qpc.store(qpc, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(g_look_lock);
     g_look.on_look(double(out[abi::lookYaw]), double(out[abi::lookPitch]), said[0], said[1], stick_active, dt_sec, cur_zoom, qpc, raw_x, raw_y);
     return res;
@@ -395,14 +398,20 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     } else {
         no_look_streak = 0;
     }
-    const bool rolled = std::fabs(own.right.z) >= 0.02;
-    g_cam_animated.store(rolled || profile.pause() || no_look_streak >= 2, std::memory_order_relaxed);
+    static int64_t anim_hold_qpc = 0;
+    const bool rolled = std::fabs(own.right.z) >= 0.005;
+    const int64_t blocked_qpc = g_look_blocked_qpc.load(std::memory_order_relaxed);
+    const bool look_blocked = blocked_qpc != 0 && ms_since(blocked_qpc) < 150.0;
+    const bool anim_now = rolled || profile.pause() || no_look_streak >= 2 || look_blocked;
+    if (anim_now) anim_hold_qpc = now_qpc;
+    const bool anim_held = anim_now || (anim_hold_qpc != 0 && ms_since(anim_hold_qpc) < 150.0);
+    g_cam_animated.store(anim_held, std::memory_order_relaxed);
     if (!sens_ok) {
         camera::sensitivity(sens_yaw_deg, sens_pitch_deg, nullptr);
         sens_ok = (!g_settings.sens_auto || camera::measured().yaw_ok) && std::fabs(sens_yaw_deg) > 1e-6f;
     }
 
-    double share = (g_settings.enabled && !profile.pause() && profile.mode != CamDrive)
+    double share = (g_settings.enabled && !profile.pause() && !anim_held && profile.mode != CamDrive)
                        ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f))
                        : 0.0;
     if (share > 0.0 && g_settings.fg_support && !g_settings.fg_fresh_mouse)
