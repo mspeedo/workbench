@@ -39,7 +39,7 @@ inline void pause() {
 }
 
 inline bool is_suppressed() {
-    if (!g_settings.cp_hud_suppress) return false;
+    if (!g_settings.cp_hud_fix) return false;
     const uint64_t sms = g_state.suppressed_ms.load(std::memory_order_relaxed);
     return sms != 0 && (GetTickCount64() - sms < 150);
 }
@@ -93,7 +93,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
                        const reshade::api::resource_usage* old_states,
                        const reshade::api::resource_usage* new_states) {
     if (!cmd_list || !count || !resources || !old_states || !new_states) return;
-    if (!g_settings.cp_hud || g_settings.present_mode || !cp_engine::is_cyberpunk()) return;
+    if (!g_settings.cp_hud || !g_settings.cp_hud_fix || g_settings.present_mode || !cp_engine::is_cyberpunk()) return;
     auto* dev = cmd_list->get_device();
     if (!dev || dev->get_api() != reshade::api::device_api::d3d12) return;
     if (!g_dev.dev) return;
@@ -167,7 +167,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
 
         const uint64_t lam = g_state.last_active_ms.load(std::memory_order_relaxed);
         bool suppressed = false;
-        if (g_settings.enabled && g_settings.cp_hud_suppress && lam && (now - lam < 80)) {
+        if (g_settings.enabled && g_settings.cp_hud_fix && lam && (now - lam < 80)) {
             if (!g_state.rtv_heap) {
                 D3D12_DESCRIPTOR_HEAP_DESC hd{};
                 hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
