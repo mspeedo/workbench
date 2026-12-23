@@ -25,7 +25,7 @@ cp_after("settings.h", "    bool cp_hud = false;",
 """    bool cp_reticle = true;
     bool cp_world_markers = true;
     bool cp_clean_hud = true;
-    int cp_contours = 85;
+    int cp_contours = 0;
     int cp_reticle_nits = 300;
     float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
@@ -81,7 +81,7 @@ edit("main.cpp",
                 s.cp_hud = true;
                 s.cp_reticle = true;
                 s.cp_world_markers = s.cp_clean_hud = true;
-                s.cp_contours = 85;
+                s.cp_contours = 0;
                 s.cp_reticle_nits = 300;
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
