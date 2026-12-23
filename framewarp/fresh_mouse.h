@@ -193,7 +193,7 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
 
 // Software burst present pacer for GPUs/drivers without Hardware Flip Metering (HFM).
 // Slot 0 submits immediately (zero added latency); slots 1..size-1 that arrive in a tight
-// burst are paced at 92% of the smoothed picture period so DXGI FLIP_DISCARD does not
+// burst are paced at 95% of the smoothed picture period so DXGI FLIP_DISCARD does not
 // silently drop generated frames and each slot samples fresher live mouse input.
 struct BurstPacer {
     uint32_t group_index = 0;
@@ -205,22 +205,32 @@ struct BurstPacer {
 
 inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place,
                                    unsigned size, int64_t now, int64_t period, int64_t hz) {
-    if (size < 2 || size > 6 || place >= size || period <= 0 || hz <= 0 || now <= 0) {
+    if (size < 2 || size > 6 || place >= size || hz <= 0 || now <= 0) {
         p.active = false;
         return 0;
     }
-    const double raw_p = std::clamp(double(period), double(hz) * 0.001, double(hz) * 0.025);
     if (place == 0) {
-        p.period_ema = p.period_ema > 0.0 ? (p.period_ema + 0.15 * (raw_p - p.period_ema)) : raw_p;
+        double measured = 0.0;
+        if (period > 0) {
+            measured = double(period);
+        } else if (p.group_start > 0 && now > p.group_start && (now - p.group_start) <= hz * 150 / 1000) {
+            // Fallback when target.interval is unavailable (e.g. stationary mouse / fresh==0):
+            // measure picture period directly from consecutive slot-0 arrivals.
+            measured = double(now - p.group_start) / double(size);
+        }
+        if (measured > 0.0) {
+            const double raw_p = std::clamp(measured, double(hz) * 0.001, double(hz) * 0.025);
+            p.period_ema = p.period_ema > 0.0 ? (p.period_ema + 0.15 * (raw_p - p.period_ema)) : raw_p;
+        }
         p.group_index = index;
         p.group_start = now;
         p.last_submit = now;
-        p.active = true;
+        p.active = p.period_ema > 0.0;
         return 0;
     }
     if (!p.active || p.group_index != index || p.period_ema <= 0.0) return 0;
-    // Leave ~8% headroom so slot size-1 finishes cleanly before the next real game frame.
-    const double pace_step = p.period_ema * 0.92;
+    // Leave ~5% headroom so slot size-1 finishes cleanly before the next real game frame.
+    const double pace_step = p.period_ema * 0.95;
     const int64_t target = p.group_start + std::llround(double(place) * pace_step);
     // Cap any single wait to 1.25x picture period (~18 ms max) to prevent stalls on FPS drops.
     const int64_t max_wait = std::min<int64_t>(std::llround(p.period_ema * 1.25), hz * 18 / 1000);

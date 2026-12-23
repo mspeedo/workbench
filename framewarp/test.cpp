@@ -359,6 +359,23 @@ int main() {
         // If a slot already arrives late (e.g. Hardware Flip Metering), return 0 (no wait).
         assert(burst_pace_deadline(p, 101, 0, 4, t0 + 4 * period, period, hz) == 0);
         assert(burst_pace_deadline(p, 101, 1, 4, t0 + 5 * period, period, hz) == 0);
+        // When period drops to 0 (e.g. stationary mouse / fresh==0), pacing must continue
+        // using wall-clock slot-0 deltas and period_ema instead of shutting off.
+        const int64_t t2 = t0 + 8 * period;
+        assert(burst_pace_deadline(p, 102, 0, 4, t2, 0, hz) == 0);
+        const int64_t z1 = burst_pace_deadline(p, 102, 1, 4, t2 + hz / 2000, 0, hz);
+        const int64_t z2 = burst_pace_deadline(p, 102, 2, 4, z1 + hz / 2000, 0, hz);
+        assert(z1 > t2 + period * 90 / 100 && z1 < t2 + period);
+        assert(z2 > z1 + period * 90 / 100 && z2 < z1 + period);
+        // Cold start with period==0 still learns period from consecutive slot-0 timestamps.
+        BurstPacer cold{};
+        assert(burst_pace_deadline(cold, 200, 0, 6, t0, 0, hz) == 0);
+        assert(!cold.active);
+        const int64_t t_next = t0 + 6 * period;
+        assert(burst_pace_deadline(cold, 201, 0, 6, t_next, 0, hz) == 0);
+        assert(cold.active);
+        const int64_t c1 = burst_pace_deadline(cold, 201, 1, 6, t_next + hz / 2000, 0, hz);
+        assert(c1 > t_next + period * 90 / 100 && c1 < t_next + period);
     }
 
     // Low-polling-rate mouse (125 Hz = 8 ms) keeps adaptive packet cushion so edge interpolation stays bracketed.
