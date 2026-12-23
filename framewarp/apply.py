@@ -1141,3 +1141,4 @@ warp("turn exactly 360 degrees in the game, then press the key again",
 edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
+exec(compile(insert("cp_gun_fill.py"), "cp_gun_fill.py", "exec"))
