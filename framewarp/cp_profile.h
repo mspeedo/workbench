@@ -52,7 +52,7 @@ constexpr unsigned basisRight=0x280,basisUp=0x2a0,basisForward=0x290,basisEye=0x
 constexpr unsigned actionsData=8,actionsCount=0x14,actionStride=0x30,actionValue=0xc;
 constexpr unsigned lookYaw=2,lookPitch=1,frameEye=0x330,frameRotation=0x340;
 constexpr unsigned planeStart=224,planeStride=992,planeRotation=0x10,planeFlags=921,weaponFirst=2,weaponLast=3;
-constexpr unsigned getType=8,classParent=0x10,className=0x18,presentation=0x190,cacheRoot=0x170,widget=0x40,clamped=0x158;
+constexpr unsigned getType=8,classParent=0x10,className=0x18,presentation=0x190,cacheRoot=0x170,widget=0x40,mappinWorldPos=0x138,clamped=0x158;
 constexpr unsigned viewSystem=8,uiCamera=0x60,uiRotation=0x10,projection=0x190,canvasWidth=80,canvasHeight=84;
 constexpr unsigned parent=0x168,proxy=0x148,proxyLayer=0x38,self=8,logic=0x128;
 constexpr unsigned layerLock=0x198,entries=0x150,entryCount=0x15c,capacity=0x158,entryStride=0x130,entryController=0x108,plateWidget=0x198;
@@ -80,7 +80,7 @@ struct Profile {
     uint32_t timestamp,imageSize;
     Site frame,look,planes,update,vehicle;
     Slot cameras[5]; // foot matrix, first person, on foot, driving, transition
-    uint32_t viewTable,systemTable,animPose;
+    uint32_t viewTable,systemTable,animPose,projWorldPos;
     Site MappinUpdate,MappinPosition,Projection,Paint,Allocate,Quad,Triangles,Text;
 };
 inline constexpr Profile pc251{
@@ -103,7 +103,7 @@ inline constexpr Profile pc251{
         {0x482abc8 + 0x20,0x26577b0},
         {0x4829a70 + 0x20,0x26577b0},
     },
-    0x46D82F8,0x47FCB18,0x38AC3B0,
+    0x46D82F8,0x47FCB18,0x38AC3B0,0x1A408A0,
     site("MappinUpdate",0x309E590,"\x40\x55\x57\x41\x57\x48\x8d\xac\x24\x60\xfe\xff\xff\x48\x81\xec"),
     site("MappinPosition",0x309CCB0,"\x48\x89\x5c\x24\x10\x56\x48\x83\xec\x60\x80\xb9\xe3\x00\x00\x00"),
     site("Projection",0x1A40A50,"\x48\x8b\xc4\x48\x89\x58\x10\x48\x89\x70\x18\x55\x57\x41\x56\x48"),

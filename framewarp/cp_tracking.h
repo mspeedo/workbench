@@ -71,20 +71,23 @@ inline void appendCopy(Box* boxes,unsigned& used,Box next) {
 
 struct Region {
     float x0,y0,x1,y1;
-    bool text,extra,chatter;
+    float wx,wy,wz;
+    bool text,extra,chatter,hasWorld;
 };
 struct Regions {
     uint32_t count=0,extras=0;
     // Only the prefix ending at count is initialized and consumed.
     Region regions[256];
-    void append(float x,float y,float right,float bottom,bool text,Kind kind){
+    void append(float x,float y,float right,float bottom,bool text,Kind kind,
+                float wx=0,float wy=0,float wz=0,bool hasWorld=false){
         const bool extra=kind==Kind::Damage || kind==Kind::Total || kind==Kind::Chatter;
         const bool chatter=kind==Kind::Chatter;
         if(extra && extras>=64)return;
         if(count){
             const auto& p=regions[count-1];
             if(p.x0==x && p.y0==y && p.x1==right && p.y1==bottom &&
-               p.text==text && p.extra==extra && p.chatter==chatter)return;
+               p.text==text && p.extra==extra && p.chatter==chatter &&
+               p.hasWorld==hasWorld && (!hasWorld || (p.wx==wx && p.wy==wy && p.wz==wz)))return;
         }
         unsigned index=count;
         if(count==256){
@@ -93,7 +96,7 @@ struct Regions {
             do { --index; } while(index && !regions[index].extra);
             --extras;
         }else ++count;
-        regions[index]={x,y,right,bottom,text,extra,chatter};
+        regions[index]={x,y,right,bottom,wx,wy,wz,text,extra,chatter,hasWorld};
         if(extra)++extras;
     }
 };
