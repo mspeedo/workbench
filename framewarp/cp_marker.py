@@ -21,6 +21,16 @@ both("float filter_rotation; };", """float filter_rotation; row_major float4x4 m
 Texture2D<float4> marker_hud : register(t8);
 StructuredBuffer<float4> marker_boxes : register(t9);""")
 both("SamplerState linear_clamp : register(s0);", """SamplerState linear_clamp : register(s0);
+float3 pqToLin(float3 pq) {
+    float3 p=pow(saturate(pq),32.0/2523.0);
+    float3 num=max(p-3424.0/4096.0,0.0);
+    float3 den=max((2413.0/128.0)-(2392.0/128.0)*p,1e-6);
+    return pow(num/den,16384.0/2610.0)*10000.0;
+}
+float3 linToPq(float3 nits) {
+    float3 x=pow(saturate(nits/10000.0),2610.0/16384.0);
+    return pow((3424.0/4096.0+(2413.0/128.0)*x)/(1.0+(2392.0/128.0)*x),2523.0/32.0);
+}
 bool inMarkerBounds(float2 uv) {
     return all(uv>=markerBounds.xy) && all(uv<markerBounds.zw);
 }
@@ -53,7 +63,7 @@ both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, al
         [branch] if(valid && reduction!=0 && alpha>0.0) {
             float amount=reduction>=100u ? 1.0 : float(reduction)*.01*smoothstep(.025,.30,alpha);
             float extra=(1.0-alpha)*amount;
-            o.ui.rgb+=extra*clean;
+            o.ui.rgb=linToPq(pqToLin(o.ui.rgb)+extra*pqToLin(clean));
             o.ui.a+=extra;
         }
         // Keep all HUD pixels in the background reconstruction above.
@@ -97,14 +107,18 @@ both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch]
         [branch] if(src.w>0 && inMarkerBounds(uv)) {
             item=sampleMarker6Dof(uv,false);
         }
-        // Keep static HUD in front and preserve additive pixels with zero alpha.
+        // Keep static HUD in front and preserve additive pixels with zero alpha (linear HDR PQ).
         if(any(item!=0)) {
             float4 fixedHUD=ui.Load(p);
-            c.rgb+=item.rgb*(1-saturate(fixedHUD.a))-saturate(item.a)*(c.rgb-fixedHUD.rgb);
+            float fa=saturate(fixedHUD.a), ma=saturate(item.a);
+            float3 cLin=pqToLin(c.rgb);
+            float3 mLin=pqToLin(item.rgb);
+            float3 fLin=pqToLin(fixedHUD.rgb);
+            c.rgb=linToPq(max(0.0,cLin+mLin*(1.0-fa)-ma*max(0.0,cLin-fLin)));
             if(debug_view==1) {
                 float mp=max(1.0,max(c.r,max(c.g,c.b)));
-                float ma=max(saturate(item.a),saturate(max(item.r,max(item.g,item.b))));
-                c.rgb=lerp(c.rgb,float3(0,1,0)*mp,0.75*ma);
+                float mA=max(ma,saturate(max(item.r,max(item.g,item.b))));
+                c.rgb=lerp(c.rgb,float3(0,1,0)*mp,0.75*mA);
             }
         }
         }
@@ -203,10 +217,11 @@ both("        float4 hud = ui.Load(p);",
 sight_call="    [branch] if ((mask_flags & 48u)!=0u) sight_over(c.rgb,p,i.pos.xy/size);"
 edit("shaders.h",sight_call,"")
 marker_start="    [branch] if (mask_flags & 8u) {"
-both(marker_start, """    // Fixed screen coordinates, premultiplied PQ including zero-alpha glow.
+both(marker_start, """    // Fixed screen coordinates, premultiplied linear HDR PQ including zero-alpha glow.
     [branch] if(mask_flags & 8u) {
         float4 stationary=ui.Load(p);
-        c.rgb=stationary.rgb+c.rgb*(1-saturate(stationary.a));
+        [branch] if(stationary.a>0.0001 || any(stationary.rgb>0.0001))
+            c.rgb=linToPq(pqToLin(stationary.rgb)+pqToLin(c.rgb)*(1.0-saturate(stationary.a)));
     }
 """+marker_start)
 # Only the sight variant contains sight_over. Draw the marker last in both variants.
@@ -321,8 +336,21 @@ cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=
     L->SetComputeRoot32BitConstant(0,(reuseStatic?1u:0u)|(nativeHud?2u:0u),4);""")
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
-         "Texture2D<float4> previousHUD : register(t2);\nTexture2D<float4> nativeHUD : register(t3);")
-edit("shaders.h","        if (alpha>0.001) {","""        [branch] if((reuseStatic & 2u)!=0u) {
+         """Texture2D<float4> previousHUD : register(t2);
+Texture2D<float4> nativeHUD : register(t3);
+float3 decodePQ(float3 pq) {
+    float3 p=pow(saturate(pq),32.0/2523.0);
+    float3 num=max(p-3424.0/4096.0,0.0);
+    float3 den=max((2413.0/128.0)-(2392.0/128.0)*p,1e-6);
+    return pow(num/den,16384.0/2610.0)*10000.0;
+}""")
+edit("shaders.h","""        if (alpha>0.001) {
+            hud_rgb=saturate(fin-(1.0-alpha)*rgb);
+        } else {
+            float3 add_d=max(0.0,fin-rgb);
+            float add_g=max(add_d.r,max(add_d.g,add_d.b));
+            hud_rgb=add_d*smoothstep(2.0/255.0,6.0/255.0,add_g);
+        }""","""        [branch] if((reuseStatic & 2u)!=0u) {
             uint nw,nh;
             nativeHUD.GetDimensions(nw,nh);
             if(nw>0u && nh>0u) {
@@ -341,7 +369,14 @@ edit("shaders.h","        if (alpha>0.001) {","""        [branch] if((reuseStati
                 alpha=max(alpha,nativeA);
             }
         }
-        if (alpha>0.001) {""")
+        if (alpha>0.001) {
+            hud_rgb=encodePQ(max(0.0,decodePQ(fin)-(1.0-alpha)*decodePQ(rgb)));
+        } else {
+            float3 add_d=max(0.0,decodePQ(fin)-decodePQ(rgb));
+            float3 apart_d=max(0.0,fin-rgb);
+            float add_g=max(apart_d.r,max(apart_d.g,apart_d.b));
+            hud_rgb=encodePQ(add_d*smoothstep(2.0/255.0,6.0/255.0,add_g));
+        }""")
 edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // previousHUD holds only stationary HUD from the immediately preceding split
     // frame (guarded by ownerEpoch and frame continuity). Keep static HUD pinned
     // even when cp_contours rebases previousHUD on a moving scene.
