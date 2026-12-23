@@ -380,6 +380,19 @@ int main() {
         assert(p.active);
         const int64_t r1 = burst_pace_deadline(p, 104, 1, 4, t4 + hz / 2000, period, hz);
         assert(r1 > t4 + period * 85 / 100 && r1 < t4 + period);
+        // A second overrun right after (cut off at place 1 of 4) triggers a 6-group cooldown.
+        int64_t tc = t4 + 2 * period;
+        for (unsigned g = 0; g < 6; ++g) {
+            assert(burst_pace_deadline(p, 105 + g, 0, 4, tc, period, hz) == 0);
+            assert(!p.active);
+            tc += 4 * period;
+        }
+        assert(burst_pace_deadline(p, 111, 0, 4, tc, period, hz) == 0);
+        assert(p.active);
+        // Single huge hitch (12 ms period vs 4.5 ms EMA) must not inflate period_ema by > 5%.
+        const double ema_before = p.period_ema;
+        assert(burst_pace_deadline(p, 112, 0, 4, tc + 4 * period, hz * 12 / 1000, hz) == 0);
+        assert(p.period_ema < ema_before * 1.05);
         // Cold start with period==0 still learns period from consecutive slot-0 timestamps.
         BurstPacer cold{};
         assert(burst_pace_deadline(cold, 200, 0, 6, t0, 0, hz) == 0);

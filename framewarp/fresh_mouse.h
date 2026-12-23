@@ -202,25 +202,40 @@ struct BurstPacer {
     double period_ema = 0.0;
     unsigned last_place = 0;
     unsigned last_size = 0;
+    unsigned cooldown = 0;
+    unsigned clean_streak = 100;
     bool active = false;
 };
 
 inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place,
                                    unsigned size, int64_t now, int64_t period, int64_t hz) {
     if (size < 2 || size > 6 || place >= size || hz <= 0 || now <= 0) {
+        if (place >= size && size >= 2) p.clean_streak = 0;
         p.active = false;
         return 0;
     }
     if (place == 0) {
         // Detect if the previous active group was cut short or this slot 0 arrived early
         // (e.g. after a game hitch or menu exit where tail slots crossed sl_index + 1).
-        // Skip pacing for one recovery group so leftover burst frames drain immediately
-        // instead of cascading across subsequent sl_index groups.
+        // Skip pacing for 1 group on an isolated overrun, or 6 groups (~130 ms) if overruns
+        // repeat while the CPU is temporarily 1 frame ahead of the GPU.
         const bool had_prev = p.active && p.last_size >= 2;
         const bool prev_short = had_prev && (p.last_place + 1 < p.last_size);
         const bool early_slot0 = had_prev && p.period_ema > 0.0 && now > p.group_start &&
             double(now - p.group_start) < 0.75 * double(p.last_size) * p.period_ema;
         const bool overrun = prev_short || early_slot0;
+
+        bool skip_group = false;
+        if (overrun) {
+            p.cooldown = (p.clean_streak <= 4) ? 5u : 0u;
+            p.clean_streak = 0;
+            skip_group = true;
+        } else if (p.cooldown > 0) {
+            --p.cooldown;
+            skip_group = true;
+        } else if (had_prev) {
+            if (p.clean_streak < 100) ++p.clean_streak;
+        }
 
         double measured = 0.0;
         if (period > 0) {
@@ -232,7 +247,10 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
             measured = double(now - p.group_start) / double(size);
         }
         if (measured > 0.0) {
-            const double raw_p = std::clamp(measured, double(hz) * 0.001, double(hz) * 0.025);
+            double raw_p = std::clamp(measured, double(hz) * 0.001, double(hz) * 0.025);
+            // Cap upward single-frame spikes so a 60+ ms game hitch cannot inflate period_ema,
+            // while still allowing real permanent FPS drops to converge smoothly in ~0.25 s.
+            if (p.period_ema > 0.0 && raw_p > p.period_ema * 1.25) raw_p = p.period_ema * 1.25;
             p.period_ema = p.period_ema > 0.0 ? (p.period_ema + 0.15 * (raw_p - p.period_ema)) : raw_p;
         }
         p.group_index = index;
@@ -240,7 +258,7 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
         p.last_submit = now;
         p.last_place = 0;
         p.last_size = size;
-        p.active = !overrun && p.period_ema > 0.0;
+        p.active = !skip_group && p.period_ema > 0.0;
         return 0;
     }
     if (p.group_index == index) p.last_place = place;
