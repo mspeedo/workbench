@@ -415,19 +415,52 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     } else {
         no_look_streak = 0;
     }
-    static int64_t anim_hold_qpc = 0;
-    const bool rolled = std::fabs(own.right.z) >= 0.005;
-    const int64_t blocked_qpc = g_look_blocked_qpc.load(std::memory_order_relaxed);
-    const bool look_blocked = blocked_qpc != 0 && ms_since(blocked_qpc) < 250.0;
-    const bool anim_now = rolled || profile.pause() || no_look_streak >= 2 || look_blocked;
-    if (anim_now) anim_hold_qpc = now_qpc;
-    const bool anim_held = anim_now || (anim_hold_qpc != 0 && ms_since(anim_hold_qpc) < 300.0);
-    g_cam_animated.store(anim_held, std::memory_order_relaxed);
-    const float cur_ws = warp_scale();
     if (!sens_ok) {
         camera::sensitivity(sens_yaw_deg, sens_pitch_deg, nullptr);
         sens_ok = (!g_settings.sens_auto || camera::measured().yaw_ok) && std::fabs(sens_yaw_deg) > 1e-6f;
     }
+    static bool has_prev_yaw = false;
+    static double prev_cam_yaw_deg = 0.0;
+    static int64_t prev_mouse_x = 0;
+    static int64_t last_clamp_qpc = 0;
+    static unsigned cam_clamp_streak = 0;
+    {
+        int64_t cur_mx = 0, cur_my = 0;
+        g_input.read(cur_mx, cur_my);
+        const int64_t ref_mx = has_look_mouse ? look_x : cur_mx;
+        const double cam_yaw_deg = std::atan2(own.fwd.x, own.fwd.y) * (180.0 / 3.14159265358979323846);
+        if (has_prev_yaw && sens_ok && std::fabs(sens_yaw_deg) > 1e-5f) {
+            double dcam = cam_yaw_deg - prev_cam_yaw_deg;
+            if (dcam > 180.0) dcam -= 360.0;
+            if (dcam < -180.0) dcam += 360.0;
+            const double exp_deg = double(ref_mx - prev_mouse_x) * double(sens_yaw_deg);
+            if (std::fabs(exp_deg) >= 0.8 && std::fabs(exp_deg) < 40.0) {
+                const double prog = dcam / exp_deg;
+                if (prog < 0.45) {
+                    cam_clamp_streak = std::min(cam_clamp_streak + 1, 16u);
+                    last_clamp_qpc = now_qpc;
+                } else if (prog >= 0.65) {
+                    cam_clamp_streak = 0;
+                }
+            } else if (cam_clamp_streak > 0 && last_clamp_qpc != 0 && ms_since(last_clamp_qpc) > 350.0) {
+                cam_clamp_streak = 0;
+            }
+        } else if (!sens_ok) {
+            cam_clamp_streak = 0;
+        }
+        prev_cam_yaw_deg = cam_yaw_deg;
+        prev_mouse_x = ref_mx;
+        has_prev_yaw = true;
+    }
+    static int64_t anim_hold_qpc = 0;
+    const bool rolled = std::fabs(own.right.z) >= 0.005;
+    const int64_t blocked_qpc = g_look_blocked_qpc.load(std::memory_order_relaxed);
+    const bool look_blocked = blocked_qpc != 0 && ms_since(blocked_qpc) < 200.0;
+    const bool anim_now = rolled || profile.pause() || no_look_streak >= 2 || look_blocked || cam_clamp_streak >= 2;
+    if (anim_now) anim_hold_qpc = now_qpc;
+    const bool anim_held = anim_now || (anim_hold_qpc != 0 && ms_since(anim_hold_qpc) < 120.0);
+    g_cam_animated.store(anim_held, std::memory_order_relaxed);
+    const float cur_ws = warp_scale();
 
     double share = (g_settings.enabled && !profile.pause() && cur_ws >= 0.999f && profile.mode != CamDrive)
                        ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f))
