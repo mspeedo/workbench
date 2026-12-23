@@ -316,7 +316,6 @@ std::atomic<uint64_t> g_ahead_turned{0};
 std::atomic<uint64_t> g_gun_held{0};
 std::atomic<float> g_last_pitch_rad{0.0f};
 std::atomic<bool> g_cam_animated{false};
-std::atomic<int64_t> g_look_blocked_qpc{0};
 
 void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* something, void* actions) {
     void* const res = g_orig_look_turn(self, out, step, zoom, something, actions);
@@ -343,23 +342,7 @@ void* hk_look_turn(void* self, float* out, float* step, float* zoom, void* somet
     const double cur_zoom = zoom ? double(*zoom) : 1.0;
     const bool stick_active = (said[2] != 0.0 || said[3] != 0.0);
     std::lock_guard<std::mutex> lock(g_look_lock);
-    bool damped = false;
-    if (!stick_active && std::fabs(said[0]) >= 2.0) {
-        const double actual_yaw = std::fabs(double(out[abi::lookYaw]));
-        if (actual_yaw < 1e-4) {
-            damped = true;
-        } else {
-            float exp_yaw = 0.0f, exp_pitch = 0.0f;
-            if (g_look.current_sensitivity(exp_yaw, exp_pitch) && std::fabs(exp_yaw) > 1e-5f) {
-                const double zoom_ratio = (cur_zoom > 0.0 && g_look.zoom > 0.0) ? (g_look.zoom / cur_zoom) : 1.0;
-                const double expected = std::fabs(said[0]) * std::fabs(double(exp_yaw)) * std::clamp(zoom_ratio, 0.25, 4.0);
-                if (actual_yaw < expected * 0.55) damped = true;
-            }
-        }
-    }
-    if (damped) g_look_blocked_qpc.store(qpc, std::memory_order_relaxed);
-    // Avoid overwriting learned hipfire sensitivity with damped climbing/vaulting yaw.
-    const bool suppress_sens = damped || g_cam_animated.load(std::memory_order_relaxed);
+    const bool suppress_sens = g_cam_animated.load(std::memory_order_relaxed);
     g_look.on_look(double(out[abi::lookYaw]), double(out[abi::lookPitch]),
                    suppress_sens ? 0.0 : said[0], suppress_sens ? 0.0 : said[1],
                    stick_active, dt_sec, cur_zoom, qpc, raw_x, raw_y);
@@ -454,9 +437,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     }
     static int64_t anim_hold_qpc = 0;
     const bool rolled = std::fabs(own.right.z) >= 0.005;
-    const int64_t blocked_qpc = g_look_blocked_qpc.load(std::memory_order_relaxed);
-    const bool look_blocked = blocked_qpc != 0 && ms_since(blocked_qpc) < 200.0;
-    const bool anim_now = rolled || profile.pause() || no_look_streak >= 2 || look_blocked || cam_clamp_streak >= 2;
+    const bool anim_now = rolled || profile.pause() || no_look_streak >= 2 || cam_clamp_streak >= 2;
     if (anim_now) anim_hold_qpc = now_qpc;
     const bool anim_held = anim_now || (anim_hold_qpc != 0 && ms_since(anim_hold_qpc) < 120.0);
     g_cam_animated.store(anim_held, std::memory_order_relaxed);
