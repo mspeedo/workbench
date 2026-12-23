@@ -109,7 +109,7 @@ edit("main.cpp",
                 s.hud_max_coverage = 0.40f;
                 s.weapon_mask = false;
                 s.skip_when_cursor = true;
-                s.skip_when_camera_still = true;
+                s.skip_when_camera_still = false;
                 s.skip_when_no_dlss = false;
                 s.debug_view = 0;
                 s.test_yaw = 0.0f;
