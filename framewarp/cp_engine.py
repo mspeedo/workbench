@@ -731,8 +731,10 @@ edit("warp.cpp",
     View sv = v;
     const float ws = cp_engine::warp_scale();
     if (ws < 0.999f) {
-        sv.yaw *= ws;
-        sv.pitch *= ws;
+        const float ly = c.base.ok ? c.base.cp_lead_yaw : 0.0f;
+        const float lp = c.base.ok ? c.base.cp_lead_pitch : 0.0f;
+        sv.yaw = -ly + (sv.yaw + ly) * ws;
+        sv.pitch = -lp + (sv.pitch + lp) * ws;
         sv.eye[0] *= ws;
         sv.eye[1] *= ws;
         sv.eye[2] *= ws;
