@@ -406,13 +406,14 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     if (anim_now) anim_hold_qpc = now_qpc;
     const bool anim_held = anim_now || (anim_hold_qpc != 0 && ms_since(anim_hold_qpc) < 150.0);
     g_cam_animated.store(anim_held, std::memory_order_relaxed);
+    const float cur_ws = warp_scale();
     if (!sens_ok) {
         camera::sensitivity(sens_yaw_deg, sens_pitch_deg, nullptr);
         sens_ok = (!g_settings.sens_auto || camera::measured().yaw_ok) && std::fabs(sens_yaw_deg) > 1e-6f;
     }
 
-    double share = (g_settings.enabled && !profile.pause() && !anim_held && profile.mode != CamDrive)
-                       ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f))
+    double share = (g_settings.enabled && !profile.pause() && profile.mode != CamDrive)
+                       ? double(std::clamp(g_settings.cp_draw_ahead, 0.0f, 1.5f)) * double(cur_ws)
                        : 0.0;
     if (share > 0.0 && g_settings.fg_support && !g_settings.fg_fresh_mouse)
         share *= std::clamp(double(g_settings.fg_advance_percent), 0.0, 100.0) * 0.01;
@@ -718,6 +719,43 @@ bool is_camera_animated() {
     return is_cyberpunk() && g_settings.cp_hud &&
            g_frame_cam_hooked.load(std::memory_order_relaxed) &&
            g_cam_animated.load(std::memory_order_relaxed);
+}
+
+float warp_scale() {
+    if (!is_cyberpunk() || !g_settings.cp_hud || !g_frame_cam_hooked.load(std::memory_order_relaxed))
+        return 1.0f;
+    static std::atomic<int64_t> s_start_qpc{0};
+    static std::atomic<float> s_start_val{1.0f};
+    static std::atomic<float> s_target{1.0f};
+    static std::mutex s_ramp_lock;
+
+    const float want = g_cam_animated.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
+    float cur_target = s_target.load(std::memory_order_relaxed);
+    float cur_start = s_start_val.load(std::memory_order_relaxed);
+    int64_t start_qpc = s_start_qpc.load(std::memory_order_relaxed);
+
+    auto eval = [](float sv, float tv, int64_t sq) -> float {
+        if (sq == 0 || std::fabs(tv - sv) < 1e-4f) return tv;
+        const double dur = (tv < sv) ? 45.0 : 120.0;
+        const double u = std::clamp(ms_since(sq) / dur, 0.0, 1.0);
+        const double sm = u * u * (3.0 - 2.0 * u);
+        return float(sv + (tv - sv) * sm);
+    };
+
+    if (want != cur_target) {
+        std::lock_guard<std::mutex> lk(s_ramp_lock);
+        cur_target = s_target.load(std::memory_order_relaxed);
+        if (want != cur_target) {
+            cur_start = eval(s_start_val.load(std::memory_order_relaxed), cur_target,
+                             s_start_qpc.load(std::memory_order_relaxed));
+            start_qpc = qpc_now();
+            s_start_val.store(cur_start, std::memory_order_relaxed);
+            s_start_qpc.store(start_qpc, std::memory_order_relaxed);
+            s_target.store(want, std::memory_order_release);
+            cur_target = want;
+        }
+    }
+    return eval(cur_start, cur_target, start_qpc);
 }
 
 bool weapon_bounds(float vfov_rad, float aspect, float max_limit,

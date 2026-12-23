@@ -36,6 +36,8 @@ bool live_sensitivity(float& yaw_deg, float& pitch_deg);
 bool is_driving();
 // True while Cyberpunk's camera is rolling or look-locked during a scripted animation (climbing, takedowns, transitions).
 bool is_camera_animated();
+// Smooth [0..1] warp & Draw Ahead scale that ramps cleanly to 0 during climbing/rolling/look-locked animations.
+float warp_scale();
 // Live per-weapon + hand screen-space bounding box and dynamic depth limit (Option A).
 // Returns true when active; out_empty=true means holstered (protect 0 pixels).
 bool weapon_bounds(float vfov_rad, float aspect, float max_limit,

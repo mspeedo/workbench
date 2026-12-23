@@ -723,7 +723,22 @@ cp_after("warp.cpp", "const char* skip_reason(bool foreground) {\n    const bool
         g_frame.splitHistory=false;
     }""")
 cp_after("warp.cpp", "    if (!testing && camera_ignores_mouse()) return camera::follow_reason();",
-         '    if (driving) return "paused: driving (Cyberpunk 2077)";\n    if (!testing && cp_engine::is_camera_animated()) return "paused: camera animation (Cyberpunk 2077)";')
+         '    if (driving) return "paused: driving (Cyberpunk 2077)";')
+edit("warp.cpp",
+     "void write_matrix_view(float* dst, const CamParams& c, const View& v) {\n    if (!dst) return;\n    float m[32];\n    build_matrix(m, c, v);",
+     """void write_matrix_view(float* dst, const CamParams& c, const View& v) {
+    if (!dst) return;
+    View sv = v;
+    const float ws = cp_engine::warp_scale();
+    if (ws < 0.999f) {
+        sv.yaw *= ws;
+        sv.pitch *= ws;
+        sv.eye[0] *= ws;
+        sv.eye[1] *= ws;
+        sv.eye[2] *= ws;
+    }
+    float m[32];
+    build_matrix(m, c, sv);""")
 
 # Preserve last HUD status in the ReShade panel when Cyberpunk 2077 enhancements are active even if generic hud_enable is OFF.
 warp("if (g_settings.hud_enable && g_status.fg_on == g_fg.on && overlay_mode == g_status.overlay_mode) {",
