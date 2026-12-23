@@ -26,6 +26,8 @@ cp_after("settings.h", "    bool cp_hud = false;",
     bool cp_world_markers = true;
     bool cp_clean_hud = true;
     int cp_contours = 0;
+    bool cp_hud_suppress = true;
+    int cp_hud_nits = 250;
     int cp_reticle_nits = 300;
     float cp_draw_ahead = 1.00f;
     bool cp_gun_still = true;
@@ -38,6 +40,8 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkWorldMarkerFix", s.cp_world_markers);
     f("CyberpunkCleanHUD", s.cp_clean_hud);
     f("CyberpunkHUDContours", s.cp_contours);
+    f("CyberpunkHUDSuppress", s.cp_hud_suppress);
+    f("CyberpunkHUDNits", s.cp_hud_nits);
     f("CyberpunkReticleNits", s.cp_reticle_nits);
     f("CyberpunkDrawAhead", s.cp_draw_ahead);
     f("CyberpunkGunStill", s.cp_gun_still);
@@ -48,6 +52,7 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
     s.cp_contours = std::clamp(s.cp_contours, 0, 100);
+    s.cp_hud_nits = std::clamp(s.cp_hud_nits, 80, 1000);
     s.cp_reticle_nits = std::clamp(s.cp_reticle_nits, 0, 2000);
     s.near_exclude_dilate = std::clamp(s.near_exclude_dilate, 0, 8);""")
 
@@ -82,6 +87,8 @@ edit("main.cpp",
                 s.cp_reticle = true;
                 s.cp_world_markers = s.cp_clean_hud = true;
                 s.cp_contours = 0;
+                s.cp_hud_suppress = true;
+                s.cp_hud_nits = 250;
                 s.cp_reticle_nits = 300;
                 s.cp_draw_ahead = 1.00f;
                 s.cp_gun_still = true;
@@ -142,6 +149,12 @@ edit("main.cpp",
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
             changed(ImGui::Checkbox("Dynamic weapon bounds", &s.cp_weapon_bounds));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracks the live 2.51 weapon & hand skeleton to protect only the equipped gun's screen area and depth (0%% protected when holstered). Falls back to First-person near exclusion if unavailable.");
+            changed(ImGui::Checkbox("Pre-FG native HUD suppression (experimental)", &s.cp_hud_suppress));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Captures Cyberpunk's native RGBA8 HUD surface and clears it before DLSS-G so Frame Generation runs on a 100%% HUD-free 3D scene (eliminating minimap shaking and marker halos), then composites the HUD cleanly after Frame Warp.");
+            ImGui::BeginDisabled(!s.cp_hud_suppress);
+            changed(ImGui::SliderInt("Native HUD brightness", &s.cp_hud_nits, 80, 600, "%d nits", ImGuiSliderFlags_AlwaysClamp));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("HDR10 UI brightness (Paper White) used when compositing the suppressed native HUD surface.");
+            ImGui::EndDisabled();
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
                 if (!cs.native_build) ImGui::TextWrapped("Unverified game build. Native camera, look and marker hooks disabled. See ReShade.log.");
@@ -176,9 +189,6 @@ edit("main.cpp",
                     cs.marker_state == 5 ? "paused in vehicle" :
                     cs.marker_state < 0 ? "unavailable" : "idle",
                     cs.marker_last_count);
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Probe HUD composite"))
-                    r2w::request_hud_probe();
             } else {
                 ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
             }

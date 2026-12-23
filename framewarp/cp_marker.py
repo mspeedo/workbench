@@ -44,6 +44,18 @@ bool markerAt(float2 uv, bool useEnd) {
     float4 stamp=sampleMarker6Dof(uv,useEnd);
     return stamp.a>=0 && (stamp.a>0.02 || any(stamp.rgb>0.02));
 }""")
+both("        if (valid) {\n            if ((mask_flags & 8u) != 0u) {\n                scene = clean;\n            } else if (alpha > 0.001 || any(hud_layer.rgb > 0.001) || mask.Load(p) > 0.5) {\n                const float3 rec = max(0.0, (m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));\n                scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));\n            }\n        }\n        const float3 ui_rgb = ((mask_flags & 256u) == 0u && valid)\n            ? lerp(hud_layer.rgb, m.rgb, smoothstep(0.95, 0.999, alpha))\n            : hud_layer.rgb;",
+     """        if (valid && (mask_flags & 8388608u) == 0u) {
+            if ((mask_flags & 8u) != 0u) {
+                scene = clean;
+            } else if (alpha > 0.001 || any(hud_layer.rgb > 0.001) || mask.Load(p) > 0.5) {
+                const float3 rec = max(0.0, (m.rgb - hud_layer.rgb) / max(1.0 - alpha, 0.25));
+                scene = lerp(rec, clean, smoothstep(0.60, 0.85, alpha));
+            }
+        }
+        const float3 ui_rgb = ((mask_flags & (256u|8388608u)) == 0u && valid)
+            ? lerp(hud_layer.rgb, m.rgb, smoothstep(0.95, 0.999, alpha))
+            : hud_layer.rgb;""")
 both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, alpha);
         // For static HUD, output = original + transmission * (warped - clean).
         // Change only the transmission term. Rebase premultiplied RGB on
@@ -68,7 +80,7 @@ both("        o.ui = float4(ui_rgb, alpha);","""        o.ui = float4(ui_rgb, al
                 repairMarker=isMarker && (mkPx.a>0.02 || any(mkPx.rgb>0.02));
             }
             if(isMarker) o.ui=0;
-            [branch] if((mask_flags & 8u)==0 && (underHUD || repairMarker || (mask_flags & 4096u)!=0)) {
+            [branch] if((mask_flags & (8u|8388608u))==0 && (underHUD || repairMarker || (mask_flags & 4096u)!=0)) {
                 float2 screen=i.pos.xy/size;
                 float4 ray=float4(screen*float2(2,-2)+float2(-1,1),.99999,1);
                 float w=dot(ray,cleanW);
@@ -114,7 +126,6 @@ both("    const float peak = max(1.0, max(c.r, max(c.g, c.b)));","""    [branch]
         }
     }
     const float peak = max(1.0, max(c.r, max(c.g, c.b)));""")
-cp_after("warp.cpp","#include <vector>","#include <unordered_map>")
 cp_after("warp.cpp","    ComPtr<ID3D12Resource> cp_readback;","""    ComPtr<ID3D12Resource> marker_boxes;
     float* marker_boxes_ptr = nullptr;""")
 cp_after("warp.cpp","        write_matrix(s.matrix_ptr, CamParams{}, 0, 0);\n        s.fence_value = 0;\n        s.active = false;","""        s.marker_boxes = make_buffer(129 * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -149,11 +160,11 @@ Path("src/cp_native_hud.inc").write_text(insert("cp_native_hud.inc"),encoding="u
 Path("src/cp_marker_layer.inc").write_text(insert("cp_marker_layer.inc"),encoding="utf-8")
 warp("void cp_convert(Prep& p,Frame& f,Slot& s) {", '#include "cp_native_hud.inc"\n\nvoid cp_convert(Prep& p,Frame& f,Slot& s) {')
 warp("bool record_compose(Prep& p,", '#include "cp_marker_layer.inc"\n\nbool record_compose(Prep& p,')
-cp_after("warp.h","extern Warp g_warp;","void native_hud_events(bool add);\nvoid request_hud_probe();")
+cp_after("warp.h","extern Warp g_warp;","void native_hud_events(bool add);")
 cp_after("main.cpp","            cp_sight::events(true);","            native_hud_events(true);")
 cp_after("main.cpp","            cp_sight::events(false);","            native_hud_events(false);")
 warp("void Warp::on_destroy_device(reshade::api::device* device) {",
-     "void native_hud_events(bool add) { cp_native_hud::events(add); }\nvoid request_hud_probe() { cp_native_hud::request_probe(); }\n\nvoid Warp::on_destroy_device(reshade::api::device* device) {\n    cp_native_hud::reset();")
+     "void native_hud_events(bool add) { cp_native_hud::events(add); }\n\nvoid Warp::on_destroy_device(reshade::api::device* device) {\n    cp_native_hud::reset();")
 cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    float markerEnd[8]{};
     if(p.cp_src) f.markerValid=false;
     if(cp_frac && markerCam && p.by_index && !g_overlay_mode && g_settings.debug_view!=2 &&
@@ -167,7 +178,7 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    
             uploadMarkerParallax(p.slot->marker_boxes_ptr,p.markerBounds,*markerCam,f,p);
             p.markerStage=6;
             p.markerFlags=256u;
-            if(p.generated) {
+            if(p.generated && !f.nativeHudSuppressed) {
                 p.markerFlags|=4096u;
                 if(markerEndpoint(markerEnd,f,p)) p.markerFlags|=8192u;
             }
@@ -177,13 +188,17 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    
     // Apply the same coverage decision to extraction and final marker redraw.
     p.scopeCoverage=CpEncoding::scopeCoverage(cp_frac && f.scopeMask && g_settings.cp_reticle && p.by_index,
         f.scopeIndex,f.mask_index,f.color_index,p.present_index,p.generated);
-    // Compose-only bits 16..22, never passed to the final marker draw.
-    unsigned hudFlags=frac_hud && markerCam
-        ? (unsigned(g_settings.cp_contours)<<16) : 0u;
-    if(frac_hud && p.generated && markerCam && p.by_index && f.color_index+1==p.present_index &&
-       f.mask_index==f.color_index && g_settings.cp_clean_hud &&
-       (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
-        hudFlags|=32768u;
+    // Compose-only bits 16..23, never passed to the final marker draw.
+    unsigned hudFlags=0u;
+    if(f.nativeHudSuppressed) {
+        hudFlags=8388608u;
+    } else {
+        hudFlags=frac_hud && markerCam ? (unsigned(g_settings.cp_contours)<<16) : 0u;
+        if(frac_hud && p.generated && markerCam && p.by_index && f.color_index+1==p.present_index &&
+           f.mask_index==f.color_index && g_settings.cp_clean_hud &&
+           (p.markerFlags || staticHudCamera(p.slot->matrix_ptr,*markerCam)))
+            hudFlags|=32768u;
+    }
     // Compose t5 and final blit t5 live in separate descriptor tables.
     auto* exclusion=(hudFlags & 32768u) && p.cp_direct ? p.nearExclusion : nullptr;
     if(exclusion)hudFlags|=16384u;
@@ -310,7 +325,7 @@ warp("record_compose(p, f.gen.Get(), f.ui.Get(), kNpsr)", "record_compose(p, f.g
 
 # The previous split contains only stationary HUD at screen coordinates.
 # Read it before compose overwrites f.ui. Never use an unsplit UI as history.
-cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;")
+cp_after("warp.cpp","    bool markerValid=false;", "    bool splitHistory=false;\n    bool nativeHudSuppressed=false;")
 cp_after("warp.cpp","    ++g_fg.composed;", "    f.splitHistory=cp_frac && g_settings.cp_world_markers && cp_engine::markers_active() && p.markerFlags!=0 && ui_target==f.ui.Get();")
 cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=cp_engine::marker_epoch();
     const bool reuseStatic=ownerEpoch==f.splitEpoch && g_fg.on && f.splitHistory && f.markerValid && f.markerToken==f.color_index && f.ui &&
@@ -319,14 +334,58 @@ cp_after("warp.cpp","    s.held[0]=p.cp_src;", """    const unsigned ownerEpoch=
         g_settings.cp_world_markers && cp_engine::markers_active();
     f.splitEpoch=ownerEpoch;
     f.splitHistory=false;
-    cp_native_hud::set_target_dims(p.w,p.h);
+    cp_native_hud::note_convert(p.w,p.h);
     ID3D12Resource* nativeHud=cp_native_hud::current(p.w,p.h);
+    const bool nativeSuppressed=nativeHud && cp_native_hud::is_suppressed();
+    f.nativeHudSuppressed=nativeSuppressed;
+    const uint32_t hudNits=uint32_t(std::clamp(g_settings.cp_hud_nits,80,1000));
     write_srv(p.base+kCpSrv+2,reuseStatic?f.ui.Get():nullptr,kWarpFormat);
-    write_srv(p.base+kCpSrv+3,nativeHud,DXGI_FORMAT_R8G8B8A8_UNORM);
-    L->SetComputeRoot32BitConstant(0,(reuseStatic?1u:0u)|(nativeHud?2u:0u),4);""")
+    write_srv(p.base+kCpSrv+3,nativeHud,nativeSuppressed?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM);
+    L->SetComputeRoot32BitConstant(0,(reuseStatic?1u:0u)|(nativeHud?2u:0u)|(nativeSuppressed?4u:0u)|(hudNits<<8u),4);""")
 edit("shaders.h","uint probe; float pin_threshold;", "uint probe; float pin_threshold; uint reuseStatic;")
 cp_after("shaders.h","Texture2D<float4> finished : register(t1);",
          "Texture2D<float4> previousHUD : register(t2);\nTexture2D<float4> nativeHUD : register(t3);")
+edit("shaders.h","""    float3 rgb=mode==255 ? fin : encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
+    float alpha=0;
+    float3 hud_rgb=0;
+    if (mode!=255) {""","""    float3 rgb=fin;
+    float alpha=0;
+    float3 hud_rgb=0;
+    [branch] if((reuseStatic & 4u)!=0u) {
+        uint nw,nh;
+        nativeHUD.GetDimensions(nw,nh);
+        if(nw>0u && nh>0u) {
+            float2 uv=(float2(id.xy)+0.5)/float2(dims);
+            float cx=uv.x-0.5, cy2=(uv.y-0.5)*2.0;
+            float2 d=float2(uv.x-(cy2*cy2)*cx*0.009017, uv.y-(cx*cx*2.0)*cy2*0.084242);
+            if(all(d>=0.0) && all(d<=1.0)) {
+                float2 fxy=d*float2(nw,nh)-0.5;
+                int2 b0=clamp(int2(floor(fxy)),int2(0,0),int2(nw-1u,nh-1u));
+                int2 b1=min(b0+int2(1,1),int2(nw-1u,nh-1u));
+                float2 fr=saturate(fxy-float2(b0));
+                float4 n00=nativeHUD.Load(int3(b0.x,b0.y,0));
+                float4 n10=nativeHUD.Load(int3(b1.x,b0.y,0));
+                float4 n01=nativeHUD.Load(int3(b0.x,b1.y,0));
+                float4 n11=nativeHUD.Load(int3(b1.x,b1.y,0));
+                float4 nhv=lerp(lerp(n00,n10,fr.x),lerp(n01,n11,fr.x),fr.y);
+                alpha=saturate(nhv.a);
+                if(alpha>0.0005 || any(nhv.rgb>0.0005)) {
+                    float3 straight=alpha>0.0005 ? nhv.rgb/alpha : nhv.rgb;
+                    if(mode==7u || mode==0u) {
+                        hud_rgb=alpha>0.0005 ? encodeSRGB(straight*2.0)*alpha : encodeSRGB(nhv.rgb*2.0);
+                    } else {
+                        const float3x3 bt709_to_2020=float3x3(0.627404,0.329283,0.043313,
+                            0.069097,0.919540,0.011363,0.016391,0.088013,0.895596);
+                        float nits=float((reuseStatic>>8u)&2047u)*2.0;
+                        float3 lin2020=mul(bt709_to_2020,max(straight,0.0))*nits;
+                        hud_rgb=alpha>0.0005 ? encodePQ(lin2020)*alpha : encodePQ(lin2020);
+                    }
+                }
+            }
+        }
+    } else {
+        rgb=mode==255 ? fin : encodeScene(scene.Load(int3(id.xy,0)).rgb,mode);
+        if (mode!=255) {""")
 edit("shaders.h","        if (alpha>0.001) {","""        [branch] if((reuseStatic & 2u)!=0u) {
             uint nw,nh;
             nativeHUD.GetDimensions(nw,nh);
@@ -347,6 +406,7 @@ edit("shaders.h","        if (alpha>0.001) {","""        [branch] if((reuseStati
             }
         }
         if (alpha>0.001) {""")
+edit("shaders.h","    converted[id.xy]=float4(rgb,alpha);","    }\n    converted[id.xy]=float4(rgb,alpha);")
 edit("shaders.h","    hud_out[id.xy]=float4(hud_rgb,alpha);","""    // previousHUD holds only stationary HUD from the immediately preceding split
     // frame (guarded by ownerEpoch and frame continuity). Keep static HUD pinned
     // even when cp_contours rebases previousHUD on a moving scene.
