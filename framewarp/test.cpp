@@ -14,28 +14,27 @@
 int main() {
     {
         using namespace r2w;
-        FreshMouse source{};
-        source.marker=1000;
-        source.x=100;
-        source.to_marker_yaw=.003f;
+        HybridClock clock;
+        const int64_t hz=1000000;
+        assert(clock.advance(100000,55000,hz,1.f));
+        float last=0;
+        for(int i=1;i<=200;++i) {
+            const int64_t stamp=55000+(i/3)*8400;
+            assert(clock.advance(100000+2800*i,stamp,hz,1.f));
+            const float base=float(stamp-55000)*.000002f;
+            float yaw=float(clock.aim-stamp)*.000002f,pitch=0;
+            assert(clock.compose(2.4f,.35f,true,false,true,1,0,yaw,pitch));
+            assert(clock.bx>0 && clock.bx<.014f);
+            assert(base+yaw>last && base+yaw-last<.012f);
+            last=base+yaw;
+        }
         float yaw=0,pitch=0;
-        auto refresh=[&](int64_t now,int64_t x) {
-            return hybrid_rotation(source,now,1000,x,0,.001f,.001f,1.f,2.4f,.35f,true,false,yaw,pitch);
-        };
-        assert(refresh(1010,101) && std::abs(yaw-.004f)<1e-6f);
-        assert(refresh(1013,103) && std::abs(yaw-.006f)<1e-6f);
-        assert(refresh(1016,103) && std::abs(yaw-.006f)<1e-6f);
-        // The new camera already turned by .005. With no mouse movement
-        // the composed orientation must stay at .006 across the handover.
-        source.x=102;source.marker=1014;source.to_marker_yaw=0;
-        assert(refresh(1019,103) && std::abs(.005f+yaw-.006f)<1e-6f);
-        assert(refresh(1022,101) && yaw<0);
-        const float saved=yaw;
-        assert(!refresh(1013,100) && yaw==saved);
-        assert(!refresh(1115,100) && yaw==saved);
-        assert(refresh(1025,100000) && yaw>0 && yaw<.045f);
-        source.marker=0;
-        assert(!refresh(1028,100));
+        const float lead=clock.bx;
+        assert(clock.compose(2.4f,.35f,true,false,false,0,0,yaw,pitch));
+        assert(yaw>0 && yaw<lead);
+        assert(clock.advance(710000,665000,hz,1.f) && clock.bx==0 && clock.aim==665000);
+        assert(clock.advance(713000,664000,hz,1.f) && clock.aim==664000);
+        assert(!clock.advance(820000,664000,hz,1.f) && clock.aim==0);
     }
     {
         using namespace r2w::cp_tracking;

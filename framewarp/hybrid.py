@@ -4,12 +4,12 @@ warp('#include "fresh_mouse.h"', '#include "fresh_mouse.h"\n#include "hybrid.h"'
 edit("settings.h","// 1: own presentation in an overlay,", "// 2: hybrid, 1: own presentation in an overlay,")
 edit("main.cpp",'''        const char* modes[] = {"In the game's frames (game frame rate)", "Own presentation (display refresh rate)"};
         int mode = s.present_mode != 0 ? 1 : 0;
-        if (ImGui::Combo("Presentation", &mode, modes, 2, -1)) {''','''        const char* modes[] = {"In the game's frames (game frame rate)", "Own presentation (display refresh rate)", "Hybrid 360 (experimental)"};
+        if (ImGui::Combo("Presentation", &mode, modes, 2, -1)) {''','''        const char* modes[] = {"In the game's frames (game frame rate)", "Own presentation (display refresh rate)", "Hybrid 360 V2 (experimental)"};
         int mode = s.present_mode==2 ? 2 : (s.present_mode ? 1 : 0);
         if (ImGui::Combo("Presentation", &mode, modes, 3, -1)) {''')
 edit("main.cpp",'''        if (st.fg_on) {
             ImGui::PushStyleColor(ImGuiCol_Text, s.present_mode ?''','''        if (s.present_mode==2) {
-            ImGui::TextWrapped("Hybrid 360 uses display refresh and fresh first-person mouse rotation with FG. The latency slider controls underlying camera motion. Cyberpunk native HUD, marker and sight fixes require in-game presentation.");
+            ImGui::TextWrapped("Hybrid V2 spreads first-person camera motion across refreshes. Fresh mouse adds a limited lead. The slider affects fallback motion. Cyberpunk native HUD, marker and sight fixes require in-game presentation.");
             if (!st.fg_on) ImGui::TextDisabled("Waiting for Frame Generation. Using ordinary presentation.");
             if (ImGui::Button("Configure hybrid test")) {
                 s.enabled=true;
@@ -31,7 +31,7 @@ edit("main.cpp",'''        if (st.fg_on) {
         } else if (st.fg_on) {
             ImGui::PushStyleColor(ImGuiCol_Text, s.present_mode ?''')
 edit("main.cpp","            else if (st.fg_on)\n                ImGui::TextWrapped(\"At 0%% each new picture",'''            else if (s.present_mode==2 && st.fg_on)
-                ImGui::TextWrapped("Start at 0%%. Live rotation uses the latest input at every eligible refresh.");
+                ImGui::TextWrapped("Start at 0%%. Hybrid V2 uses automatic rotation timing.");
             else if (st.fg_on)
                 ImGui::TextWrapped("At 0%% each new picture''')
 cp_after("warp.h","    int capture_state() const;", "    int hybrid_capture(bool start) const;")
@@ -40,6 +40,7 @@ cp_after("warp.cpp","int Warp::capture_state() const { return trace_state.load()
     return hybrid_state.load();
 }""")
 cp_after("warp.cpp","struct CamParams {","""    FreshMouse hybrid;
+    bool hybridPose=false;
     uint32_t sourceToken=0,sourcePlace=0,sourceSize=0;""")
 # Reuse the in-game path's exact Reflex timestamp and interpolated pose checks.
 code=Path("src/warp.cpp").read_text(encoding="utf-8")
@@ -52,34 +53,72 @@ cp_after("warp.cpp","    const bool keep_picture = protect_unmasked_picture(p, c
         cam.sourcePlace=g_fg.cadence.place;
         cam.sourceSize=g_fg.cadence.size;
     }''')
-reference=reference.replace('if (g_settings.fg_fresh_mouse','if (g_settings.present_mode==2 && cam.refresh.lead>0 && g_settings.fg_fresh_mouse')
+# Accept an extra endpoint only with a matched, continuous camera pair.
+warp("const CamParams& c, GameTarget& target) {","const CamParams& c, GameTarget& target, bool endpoint=false) {")
+warp("cadence.place >= cadence.size) return skip(misses.cadence);",
+     "(cadence.place >= cadence.size && !endpoint)) return skip(misses.cadence);")
+warp("if (!game_target(p, cam, cam.refresh)) {","""const bool endpoint=g_settings.present_mode==2 && g_fg.cadence.place==g_fg.cadence.size &&
+            g_fg.current_ok && cam.base.ok && cam.base.t==g_fg.current.base.t &&
+            g_settings.follow_game_camera && !cam.direct && !cam.base.ngx &&
+            p.cam_match==2 && p.cam.has_index && p.cam.index==p.present_index;
+        if (!game_target(p, cam, cam.refresh, endpoint)) {""")
+reference="""        cam.hybridPose=g_settings.present_mode==2 && cam.refresh.lead>0 && cam.refresh.follow &&
+            !cam.direct && !cam.base.ngx && cam.extra_yaw==0 && cam.orbit==0 && !cam.missing_subject_depth &&
+            p.cam_match==2 && p.cam.has_index && p.cam.index==p.present_index;
+"""+reference.replace("if (g_settings.fg_fresh_mouse", "if (cam.hybridPose && g_settings.fg_fresh_mouse")
+edit("camera.h","    bool smooth_picture = false;", "    bool smooth_picture = false;\n    bool hybrid = false;")
+edit("camera.cpp","    if (in_game || base.ngx) {\n        // Even a later camera", """    if (options.hybrid) {
+        const auto lo=std::min(qpc,base.t), hi=std::max(qpc,base.t);
+        if(s[0].t>lo || s[n-1].t<base.t || qpc-s[n-1].t>qpc_freq()*12/1000)return false;
+        for(int i=1;i<n && s[i-1].t<hi;++i)
+            if(s[i].t>lo && (s[i].t-s[i-1].t>qpc_freq()/10 || cut(i)))return false;
+        if(qpc>s[n-1].t && (n<2 || cut(n-1) || s[n-1].t-s[n-2].t>qpc_freq()/10))return false;
+    }
+    if (in_game || base.ngx) {
+        // Even a later camera""")
+cp_after("warp.cpp","    const auto hide_presenter = [&](const char* reason) {","        timeline={};")
+cp_after("warp.cpp","                current_gen = g_pub.generation;","                timeline={};")
 cp_after("warp.cpp","        st.movement_warped = cam.refresh.move;",reference+'''                cam.hybrid=ref;
             }
         }''')
 warp("void presenter_loop(Overlay& overlay, HANDLE timer) {",insert("hybrid_trace.inc")+"""
 void presenter_loop(Overlay& overlay, HANDLE timer) {
-    HybridTrace trace;""")
+    HybridTrace trace;
+    HybridClock timeline;""")
 cp_after("warp.cpp","        ++sequence;\n        overlay.pump();","        trace.tick();")
 cp_after("warp.cpp","                    works.add(double(t[1] - t[0]) * 1000.0 / double(g_pres.ts_freq));","""                    trace.gpu(pi,ps.submitted,start,double(t[1]-t[0])*1000.0/double(g_pres.ts_freq));""")
 warp("        in.route = select_route(shown.cam, h, sequence,", """        // Grouped sources keep their fixed translation and camera fallback.
         // Only rotation is replaced, just before submission on the live path.
-        const bool hybrid = g_settings.present_mode==2 && g_settings.fg_fresh_mouse &&
-            shown.cam.grouped && fixed_view.valid && shown.cam.hybrid.marker &&
-            fresh_marker_valid(shown.cam.hybrid.marker,shown.cam.hybrid.marker,aim_now,qpc_freq()) &&
-            !cp_engine::is_driving() && !cp_engine::is_camera_animated() && camera::follows_mouse()==1;
+        camera::Motion motion;
+        camera::MotionOptions options;
+        options.hybrid=true;
+        const bool hybrid = g_settings.present_mode==2 && shown.cam.hybridPose && shown.cam.grouped &&
+            !cp_engine::is_driving() && !cp_engine::is_camera_animated() && camera::follows_mouse()==1 &&
+            timeline.advance(aim_now,shown.cam.base.t,qpc_freq(),shown.cam.vfov) &&
+            camera::motion_at(timeline.aim,shown.cam.base,true,motion,options);
+        if(!hybrid)timeline={};
         in.route = hybrid ? WarpRoute::live : select_route(shown.cam, h, sequence,""")
 warp("""        else if (fixed_refresh)
             write_matrix_view(ps.matrix_ptr, shown.cam, fixed_view);""","""        else if (fixed_refresh) {
             if (hybrid) {
                 int64_t x=0,y=0;
-                const int64_t packet=g_input.read(x,y);
-                const int64_t now=qpc_now();
                 const auto& c=shown.cam;
-                if (hybrid_rotation(c.hybrid,now,qpc_freq(),x,y,c.yaw_per_count,c.pitch_per_count,
-                                    c.vfov,c.aspect,c.max_angle,g_settings.edge_blur>.01f,c.bars_cover_yaw,
-                                    fixed_view.yaw,fixed_view.pitch)) {
-                    fixed_view.fresh=true;
-                    fixed_view.sampled=false;
+                const bool mouse=g_settings.fg_fresh_mouse && c.hybrid.marker;
+                const int64_t packet=mouse?g_input.read(x,y):0;
+                const int64_t now=qpc_now();
+                float rawX=0,rawY=0;
+                const bool fresh=mouse && fresh_rotation(c.hybrid,now,qpc_freq(),x,y,
+                    c.yaw_per_count,c.pitch_per_count,rawX,rawY);
+                if (timeline.compose(c.aspect,c.max_angle,g_settings.edge_blur>.01f,c.bars_cover_yaw,
+                                     fresh,rawX,rawY,motion.yaw,motion.pitch)) {
+                    fixed_view.valid=true;
+                    fixed_view.yaw=motion.yaw;
+                    fixed_view.pitch=motion.pitch;
+                    fixed_view.fresh=fresh;
+                    fixed_view.sampled=motion.sampled;
+                    fixed_view.pan.aim_time=timeline.aim;
+                    fixed_view.pan.bias_x=timeline.bx;
+                    fixed_view.pan.bias_y=timeline.by;
                     fixed_view.pan.time=now;
                     fixed_view.pan.marker=packet;
                     fixed_view.pan.x=x-c.hybrid.x;
