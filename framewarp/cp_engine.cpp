@@ -459,14 +459,13 @@ void* hk_set_frame_camera(void* frame, void* camera) {
         sens_ok && warp_active && reach_sec >= 0.001 && reach_sec <= 0.100) {
         // Estimate short-window mouse velocity (5 ms window, zeroed once mouse stops).
         int64_t cur_ix = 0, cur_iy = 0;
-        g_input.read(cur_ix, cur_iy);
+        const int64_t last_ev = g_input.read(cur_ix, cur_iy);
         double unread_x = has_look_mouse ? double(cur_ix - look_x) : 0.0;
         double unread_y = has_look_mouse ? double(cur_iy - look_y) : 0.0;
         if (std::fabs(unread_x) > 500.0 || std::fabs(unread_y) > 500.0) unread_x = unread_y = 0.0;
 
         double vel_x = 0.0, vel_y = 0.0;
         const int64_t hz = qpc_freq();
-        const int64_t last_ev = g_input.last_event_qpc();
         const double pkt = camera::mouse_packet_period_qpc();
         const int64_t win_ticks = std::max<int64_t>(1, hz * 5 / 1000);
         const int64_t hold_ticks = std::max(win_ticks, int64_t(std::llround(pkt * 1.5)));

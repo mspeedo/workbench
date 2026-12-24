@@ -1,5 +1,6 @@
 #include "src/fg_lead.h"
 #include <cassert>
+#include <thread>
 #include "src/side_bars.h"
 #include "src/fresh_mouse.h"
 #include "src/input_fusion.h"
@@ -514,6 +515,33 @@ int main() {
                 prev = cur; have_prev = true;
             }
         }
+    }
+
+    // A packet arriving mid-read must never mix counts and timestamps.
+    {
+        MouseSnapshot snap;
+        std::atomic<unsigned> ready{0};
+        std::atomic<bool> done{false};
+        constexpr int64_t packets = 200000;
+        auto reader = [&] {
+            int64_t x=0,y=0,previous=0;
+            ready.fetch_add(1);
+            do {
+                const auto t = snap.read(x,y);
+                assert(t >= previous && t == x*17 && y == -3*x);
+                previous=t;
+            } while (!done.load());
+        };
+        std::thread present(reader), latch(reader);
+        while (ready.load()!=2) std::this_thread::yield();
+        for (int64_t i=1;i<=packets;++i) snap.publish(i,-3*i,17*i,i);
+        done.store(true);
+        present.join();
+        latch.join();
+        int64_t x=0,y=0;
+        const auto t = snap.read(x,y);
+        assert(x==packets && y==-3*packets && t==17*packets);
+        assert(snap.last_event_qpc()==t && snap.events()==packets);
     }
 
     // In-process foreground GameInput delta tracking, timestamp mapping, and polling rate estimation.

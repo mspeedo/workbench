@@ -278,13 +278,9 @@ void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y) {
     if (event_qpc <= 0) return;
     std::lock_guard<std::mutex> lock(g_mouse_mutex);
     if (g_edge_n > 0) {
-        MouseSample& last = g_edges[(g_edge_next + kMouse - 1) % kMouse];
-        if (x == last.x && y == last.y) return;
-        if (event_qpc <= last.qpc) {
-            last.x = x;
-            last.y = y;
-            return;
-        }
+        const MouseSample& last = g_edges[(g_edge_next + kMouse - 1) % kMouse];
+        // The GameInput callback and render threads can arrive out of order.
+        if (event_qpc <= last.qpc || (x == last.x && y == last.y)) return;
         const double dt = double(event_qpc - last.qpc);
         const double max_dt = double(qpc_freq()) * 0.025;
         if (dt > 0.0 && dt <= max_dt) {
@@ -402,14 +398,19 @@ void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchai
 warp("    if (foreground) handle_keys();", """    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
 
 warp("bool latch_once() {", "std::atomic<bool> g_fresh_poll{false};\n\nbool latch_once() {")
-warp("    camera::record_mouse(now, x, y);",
-     "    camera::record_mouse(now, x, y);\n    camera::record_mouse_event(g_input.last_event_qpc(), x, y);")
+warp("""    g_input.read(x, y);
+    const int64_t now = qpc_now();
+    camera::record_mouse(now, x, y);""", """    const int64_t packet_qpc = g_input.read(x, y);
+    const int64_t now = qpc_now();
+    camera::record_mouse(now, x, y);
+    camera::record_mouse_event(packet_qpc, x, y);""")
+warp("    g_input.read(mx, my);", "    const int64_t packet_qpc = g_input.read(mx, my);")
 warp("        due.QuadPart = busy ? -5000 : -10000;  // 0.5 ms while a frame waits for the GPU, else 1 ms",
      "        due.QuadPart = (busy || g_fresh_poll.load(std::memory_order_relaxed)) ? -5000 : -10000;  // 0.5 ms while active or Fresh FG")
 warp("    g_hist_qpc[frame % 32] = qpc_now();",
      """    g_hist_qpc[frame % 32] = qpc_now();
     camera::record_mouse(g_hist_qpc[frame % 32], mx, my);
-    camera::record_mouse_event(g_input.last_event_qpc(), mx, my);
+    camera::record_mouse_event(packet_qpc, mx, my);
     g_fresh_poll.store(g_fg.on && g_settings.fg_fresh_mouse, std::memory_order_relaxed);""")
 
 warp("    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)", """    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)
@@ -577,7 +578,9 @@ warp("        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target
         }
         return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target.reach), fg, phase);""")
 
-warp("        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);",
+warp("""        int64_t x, y;
+        g_input.read(x, y);
+        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);""",
      """        static thread_local BurstPacer burst_pacer;
         static thread_local HANDLE pace_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (g_fg.on && g_fg.by_index && g_settings.fg_burst_pace && !observe && timed && g_fg.cadence.size >= 2) {
@@ -602,14 +605,20 @@ warp("        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : ga
                     break;
                 }
                 while (qpc_now() < deadline) _mm_pause();
-                g_input.read(x, y);
             }
         } else {
             burst_pacer.active = false;
         }
+    }
+    // Keep pacing and the single ReShade flush ahead of the final packet.
+    // The slot matrix remains writable until our list is submitted below.
+    queue->flush_immediate_command_list();
+    if (warped && !clean) {
+        int64_t x, y;
+        const int64_t packet_qpc = g_input.read(x, y);
         const int64_t submit_now = qpc_now();
         camera::record_mouse(submit_now, x, y);
-        camera::record_mouse_event(g_input.last_event_qpc(), x, y);
+        camera::record_mouse_event(packet_qpc, x, y);
         submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(submit_now, cam, target, x, y);""")
 
 warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
@@ -649,8 +658,7 @@ warp("""        write_matrix_view(s.matrix_ptr, cam, submitted);
     if (filter_candidate) {
         s.matrix_ptr[32]=filtered?1.f:0.f;
         _mm_sfence();
-    }
-    queue->flush_immediate_command_list();""")
+    }""")
 warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """    if (trace) {
         trace->submit=qpc_now();
         trace->subpixel=filtered;
@@ -787,10 +795,10 @@ public:
     bool start();
     void stop();
     bool alive() const { return gi_active_.load(std::memory_order_acquire); }
-    // Running sums of raw mouse counts (right/down positive), tear-free across X/Y.
-    void read(int64_t& x, int64_t& y) const;
-    int64_t events() const { return snap_events_.load(std::memory_order_acquire); }
-    int64_t last_event_qpc() const { return snap_qpc_.load(std::memory_order_acquire); }
+    // Returns the packet timestamp for these exact cumulative X/Y counts.
+    int64_t read(int64_t& x, int64_t& y) const { return snapshot_.read(x, y); }
+    int64_t events() const { return snapshot_.events(); }
+    int64_t last_event_qpc() const { return snapshot_.last_event_qpc(); }
     const char* status() const;
     double measured_hz() const;
 
@@ -815,11 +823,7 @@ private:
     int64_t last_qpc_ = 0;
     int64_t events_ = 0;
 
-    mutable std::atomic<uint64_t> snap_seq_{0};
-    mutable std::atomic<int64_t> snap_x_{0};
-    mutable std::atomic<int64_t> snap_y_{0};
-    mutable std::atomic<int64_t> snap_qpc_{0};
-    mutable std::atomic<int64_t> snap_events_{0};
+    mutable MouseSnapshot snapshot_;
 
     char err_buf_[128]{};
 };
@@ -842,13 +846,7 @@ InputClient::InputClient() {
 }
 
 void InputClient::publish_locked() const {
-    const uint64_t s = snap_seq_.load(std::memory_order_relaxed);
-    snap_seq_.store(s + 1, std::memory_order_release);
-    snap_x_.store(acc_x_, std::memory_order_relaxed);
-    snap_y_.store(acc_y_, std::memory_order_relaxed);
-    snap_qpc_.store(last_qpc_, std::memory_order_relaxed);
-    snap_events_.store(events_, std::memory_order_relaxed);
-    snap_seq_.store(s + 2, std::memory_order_release);
+    snapshot_.publish(acc_x_, acc_y_, last_qpc_, events_);
 }
 
 void CALLBACK InputClient::gi_callback_thunk(uint64_t, void* context, gi_v0::IReading* reading, bool) {
@@ -993,21 +991,6 @@ void InputClient::stop() {
     AcquireSRWLockExclusive(&lock_);
     std::snprintf(err_buf_, sizeof(err_buf_), "%s", "stopped");
     ReleaseSRWLockExclusive(&lock_);
-}
-
-void InputClient::read(int64_t& x, int64_t& y) const {
-    for (;;) {
-        const uint64_t s0 = snap_seq_.load(std::memory_order_acquire);
-        if (s0 & 1ULL) continue;
-        const int64_t rx = snap_x_.load(std::memory_order_relaxed);
-        const int64_t ry = snap_y_.load(std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_acquire);
-        if (snap_seq_.load(std::memory_order_relaxed) == s0) {
-            x = rx;
-            y = ry;
-            return;
-        }
-    }
 }
 
 double InputClient::measured_hz() const {

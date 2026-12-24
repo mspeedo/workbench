@@ -1,9 +1,47 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
 namespace r2w {
+
+// GameInput writers are serialized by InputClient's existing SRW lock.
+// Present and latch threads retry only when a packet overlaps the read.
+class MouseSnapshot {
+    std::atomic<uint64_t> seq_{0};
+    std::atomic<int64_t> x_{0}, y_{0}, qpc_{0}, events_{0};
+public:
+    void publish(int64_t x, int64_t y, int64_t qpc, int64_t events) {
+        const auto seq = seq_.load(std::memory_order_relaxed);
+        seq_.store(seq + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        x_.store(x, std::memory_order_relaxed);
+        y_.store(y, std::memory_order_relaxed);
+        qpc_.store(qpc, std::memory_order_relaxed);
+        events_.store(events, std::memory_order_relaxed);
+        seq_.store(seq + 2, std::memory_order_release);
+    }
+
+    int64_t read(int64_t& x, int64_t& y) const {
+        for (;;) {
+            const auto seq = seq_.load(std::memory_order_acquire);
+            if (seq & 1u) continue;
+            const auto rx = x_.load(std::memory_order_relaxed);
+            const auto ry = y_.load(std::memory_order_relaxed);
+            const auto packet = qpc_.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (seq_.load(std::memory_order_relaxed) != seq) continue;
+            x = rx;
+            y = ry;
+            return packet;
+        }
+    }
+
+    int64_t events() const { return events_.load(std::memory_order_acquire); }
+    int64_t last_event_qpc() const { return qpc_.load(std::memory_order_acquire); }
+};
+
 
 // Tracks per-device cumulative mouse counters (GameInputMouseState::positionX/Y)
 // and emits clean relative deltas without cross-device jumps or reconnect spikes.
