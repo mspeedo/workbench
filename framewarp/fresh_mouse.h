@@ -106,19 +106,20 @@ inline void soft_limit_2d(float& yaw, float& pitch, float yaw_limit, float pitch
 }
 
 // Advance a causal virtual aim timestamp at the smoothed display picture cadence.
-// Unifies burst-submitted, semi-burst, and evenly-paced (HFM) MFG without mode
-// switches or IIR motion lag: the last picture of a group stays within ~1 ms of
-// live input (with 1000+ Hz foreground capture) while earlier pictures sample
-// packet-edge interpolated mouse history at their uniform display phase.
+// Follow the packet cadence and recover toward live input as timing allows.
+// When a burst exhausts the buffer, the clock cannot advance beyond now.
 inline bool aim_clock_step(PanSample& cur, const PanSample& prev, bool continuous,
                            int64_t now, int64_t period, int64_t hz,
-                           unsigned place, unsigned size, double pkt_period = 0.0) {
+                           unsigned place, unsigned size, double pkt_period = 0.0, int max_delay_ms = 20) {
     if (size < 2 || size > 6 || place >= size || period <= 0 || hz <= 0 || now <= 0) return false;
+    // Bound the age of the requested history sample on every path. Keep
+    // normal cadence whenever it fits inside the configured buffer.
+    const int64_t max_lag = hz * std::clamp(max_delay_ms, 1, 40) / 1000;
     const double raw_p = double(period);
     if (!continuous || !prev.clock_valid || prev.period_ema <= 0.0) {
         cur.period_ema = raw_p;
         const int64_t lead_back = std::llround(double(size - 1 - place) * raw_p);
-        cur.aim_time = now - lead_back;
+        cur.aim_time = now - std::min(lead_back, max_lag);
         cur.group_min_slack = double(now - cur.aim_time);
         cur.slack_pull = 0.0;
         cur.clock_valid = true;
@@ -145,7 +146,6 @@ inline bool aim_clock_step(PanSample& cur, const PanSample& prev, bool continuou
         cur.slack_pull = prev.slack_pull;
     }
     int64_t candidate = prev.aim_time + std::llround(cur.period_ema + cur.slack_pull);
-    const int64_t max_lag = std::max<int64_t>(std::llround(double(size) * cur.period_ema), hz * 40 / 1000);
     if (candidate < now - max_lag) candidate = now - max_lag;
     if (candidate > now) candidate = now;
     const double slack = double(now - candidate);

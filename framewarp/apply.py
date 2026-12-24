@@ -37,6 +37,7 @@ edit("settings.cpp", "void save_settings() {", """void load_settings() {
     auto& s = g_settings;
     s.fg_advance_percent = std::clamp(s.fg_advance_percent, 10, 100);
     s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);
+    s.fg_smoothing_ms = std::clamp(s.fg_smoothing_ms, 1, 40);
 }
 
 void save_settings() {""")
@@ -165,12 +166,14 @@ Path("src/fresh_mouse.h").write_text(insert("fresh_mouse.h"), encoding="utf-8")
 
 edit("settings.h", "int fg_advance_percent = 100;", """bool fg_fresh_mouse = true;
     bool fg_aim_clock = true;
+    int fg_smoothing_ms = 20;
     bool fg_burst_pace = true;
     bool fg_subpixel = true;
     int fg_advance_percent = 100;""")
 edit("settings.cpp", 'f("FGMaxLeadMs", s.fg_max_ms);', '''f("FGMaxLeadMs", s.fg_max_ms);
     f("FGFreshMouse", s.fg_fresh_mouse);
     f("FGAimClock", s.fg_aim_clock);
+    f("FGMouseSmoothingMaxMs", s.fg_smoothing_ms);
     f("FGBurstPace", s.fg_burst_pace);
     f("FGSubpixel", s.fg_subpixel);''')
 edit("warp.h", "double fg_budget_ms", """bool fresh_mouse_used = false;
@@ -219,9 +222,14 @@ edit("main.cpp",
 
 edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''            changed(ImGui::Checkbox("Fresh mouse sampling (FG)", &s.fg_fresh_mouse));
             if (s.fg_fresh_mouse) {
-                changed(ImGui::Checkbox("Causal virtual aim clock", &s.fg_aim_clock));
+                changed(ImGui::Checkbox("Mouse smoothing", &s.fg_aim_clock));
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Sample packet-edge interpolated mouse history at uniform display cadence (~1 ms cushion at 1000 Hz) with continuous marker-bias reconciliation. Disable for unfiltered live fresh rotation.");
+                    ImGui::SetTooltip("Smooth small turns by interpolating mouse input between packets. Disable to use live mouse counts.");
+                if (s.fg_aim_clock) {
+                    changed(ImGui::SliderInt("Max smoothing delay", &s.fg_smoothing_ms, 1, 40, "%d ms", ImGuiSliderFlags_AlwaysClamp));
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Limits how far back smoothing samples mouse history, including on restart. Lower values can make bursts less smooth. Rendering and display delay are separate.");
+                }
                 changed(ImGui::Checkbox("Burst present pacing (FG)", &s.fg_burst_pace));
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Space burst-submitted FG pictures evenly across the frame interval (slot 0 submits immediately) to sample fresh 1000 Hz input right before each flip.");
@@ -238,6 +246,7 @@ edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''     
             if (ImGui::Button("Reset FG timing")) {
                 s.fg_fresh_mouse = true;
                 s.fg_aim_clock = true;
+                s.fg_smoothing_ms = 20;
                 s.fg_burst_pace = true;
                 s.fg_subpixel = true;''')
 
@@ -443,6 +452,7 @@ warp("    float reach = 1.0f;   // ... then this share of the rest of the way to
     unsigned fresh_place = 0;
     int64_t interval = 0;
     bool aim_clock = false;
+    int smoothing_ms = 20;
     bool rotation_only = false;
     unsigned fresh_size = 0;
     uint64_t fresh_frame = 0;""")
@@ -500,6 +510,7 @@ warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_m
                 target.fresh_frame = frame;
                 target.fresh_size = g_fg.cadence.size;
                 target.aim_clock = g_settings.fg_aim_clock;
+                target.smoothing_ms = g_settings.fg_smoothing_ms;
                 target.fresh_place = g_fg.cadence.place;
                 target.interval = (end.t - g_fg.prev.base.t) / target.fresh_size;
             }
@@ -533,7 +544,8 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                         prev.marker == target.fresh.marker;
                     const bool cont = first || next;
                     if (aim_clock_step(v.pan, prev, cont, now, target.interval, qpc_freq(),
-                                       target.fresh_place, target.fresh_size, camera::mouse_packet_period_qpc())) {
+                                       target.fresh_place, target.fresh_size, camera::mouse_packet_period_qpc(),
+                                       target.smoothing_ms)) {
                         if (cont) {
                             v.pan.step_x = first ? v.pan.remaining_yaw / (target.fresh_size - 1)
                                                  : prev.remaining_yaw - v.pan.remaining_yaw;

@@ -381,6 +381,38 @@ int main() {
         assert(std::fabs((dy/dp) - (.04f/.03f)) < 1e-6f);
     }
 
+    // Enforce the mouse history limit on reset, bursts and stalls.
+    for (int cap : {1, 5, 20, 40}) {
+        constexpr int64_t hz = 10000000;
+        const int64_t limit = cap * hz / 1000;
+        for (unsigned size = 2; size <= 6; ++size) {
+            for (unsigned slot = 0; slot < size; ++slot) {
+                PanSample start{};
+                assert(aim_clock_step(start, {}, false, hz, hz/100, hz, slot, size, 0, cap));
+                const int64_t wanted = (size-1-slot)*(hz/100);
+                assert(hz-start.aim_time == std::min(wanted, limit));
+                assert(start.group_min_slack == double(hz-start.aim_time));
+            }
+            PanSample prev{};
+            int64_t now = hz;
+            for (unsigned i = 0; i < 120; ++i) {
+                now += i % size ? hz/10000 : hz*49/1000;
+                PanSample cur{};
+                assert(aim_clock_step(cur, prev, i != 0, now, hz/200, hz, i%size, size, hz/125, cap));
+                assert(cur.aim_time >= prev.aim_time && cur.aim_time <= now);
+                assert(now-cur.aim_time <= limit);
+                prev = cur;
+            }
+        }
+    }
+    {
+        PanSample prev{}, cur{};
+        assert(aim_clock_step(prev, {}, false, 100000, 6000, 1000000, 0, 6));
+        assert(prev.aim_time == 80000);
+        assert(aim_clock_step(cur, prev, true, 101000, 6000, 1000000, 1, 6, 0, 5));
+        assert(cur.aim_time == 96000);
+    }
+
     // Causal virtual aim clock + continuous marker bias across burst, semi-burst, and HFM.
     for (unsigned size : {2u, 3u, 4u, 6u}) {
         constexpr int64_t hz = 10000000;
