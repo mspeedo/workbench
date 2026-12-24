@@ -157,6 +157,7 @@ cp_after("warp.cpp","    p.present_index = g_fg.index;", """
     if(!g_settings.cp_hud || !g_settings.cp_hud_fix || !g_fg.on || g_overlay_mode) {
         if(g_frame.nativeHudSuppressed || g_frame.hudHistory.ready) cp_native_hud::pause();
         g_frame.nativeHudSuppressed=false;
+        g_frame.markerValid=false;
         g_frame.hudHistory={};
     }""")
 cp_after("warp.cpp","    if (g_fg.cadence.original()) {\n        TagEntry tag;", """
@@ -172,6 +173,7 @@ cp_after("warp.cpp","        if (!p.cp_src && p.by_index && ensure_fg_snapshots(
         const bool suppressed=cp_native_hud::is_suppressed();
         if(!suppressed || (p.hudSerial && history.epoch!=p.hudEpoch)) {
             history={};
+            f.markerValid=false;
             f.markerBoxCount=0;
             f.splitHistory=false;
             f.nativeHudSuppressed=false;
@@ -201,12 +203,14 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    
        g_settings.cp_hud_fix && f.nativeHudSuppressed && cp_engine::markers_active()) {
         p.markerStage=1;
         if(p.cp_src && p.hasMarkerList) captureMarkerHUD(p,f);
-        if(f.markerValid)p.markerStage=5;
-        // Record the actual failed gate without rereading the ownership epoch.
+        // Widget rebinding affects the next capture, not the pixels, signed
+        // mask and pose already captured together. Never retag this snapshot.
+        if(f.markerValid) {
+            p.markerStage=5;
+            if(p.trace)p.trace->wmOwnerChanged=f.splitEpoch!=cp_engine::marker_epoch();
+        }
         if(!f.markerValid) {
             if(p.trace)p.trace->wmResult=p.markerStage==4?"texture":p.markerStage==3?"filtered":"no_layer";
-        } else if(f.splitEpoch!=cp_engine::marker_epoch()) {
-            if(p.trace)p.trace->wmResult="epoch";
         } else if(f.markerToken!=f.color_index) {
             if(p.trace)p.trace->wmResult="color";
         } else if(f.mask_index!=f.color_index) {
@@ -264,7 +268,7 @@ warp("frac_hud ? (4u | (real_hudless ? 8u : 0u))", "frac_hud ? (4u | hudFlags | 
 cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u)) : 0u);",
          "    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
 cp_after("warp.cpp","    if (const char* skip = skip_reason(foreground)) {",
-         "        cp_native_hud::pause();\n        g_frame.hudHistory={};\n        g_frame.markerBoxCount=0;\n        g_frame.splitHistory=false;")
+         "        cp_native_hud::pause();\n        g_frame.hudHistory={};\n        g_frame.markerValid=false;\n        g_frame.markerBoxCount=0;\n        g_frame.splitHistory=false;")
 warp("    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
      """    const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();
     const bool warped = !big_ui && !cpDriving && timed && evaluate_latewarp(L, in);
