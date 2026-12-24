@@ -4,6 +4,16 @@ Use only in offline single-player games. Install current ReShade 6.x with full a
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
+## Hybrid 360 prototype
+
+Choose **Presentation → Hybrid 360 (experimental)**, then **Configure hybrid test**. Use borderless mode, first-person camera and a display set to 360 Hz. Start with fixed 4× MFG. The presenter follows actual display refresh. The button sets one queued frame, no additional FPS cap, 0% base prediction, FG support, Reflex markers, fresh mouse, camera following and generic Streamline HUD. It leaves the game and MFG multiplier unchanged. These settings share the usual INI.
+
+Each eligible presenter submission samples current mouse counts after command recording and replaces rotation relative to the captured camera and Reflex marker. It retains the ordinary presenter's underlying translation, source selection and depth. Direct DLSS, an unmatched or stale reference (over 100 ms), protected HUD gaps, orbiting cameras or unreliable camera tracking use the existing presenter fallback. The in-game aim clock and burst pacer are not used here. Cyberpunk native HUD separation, marker redraw and reticle stabilization remain exclusive to in-game presentation. Expect possible HUD movement and uneven object animation.
+
+For comparison, uncheck **Fresh mouse per refresh** in the same scene. Use **Record 20s presenter trace in 4s** and close the overlay. Pan slowly, reverse and turn rapidly. Each Hybrid360-*.csv next to the addon contains successful presenter submissions. Source sequence changes identify new pictures. Repeat starts at zero. Fresh indicates a live mouse correction. Mouse deltas are relative to the source marker. Angles are radians before the Cyberpunk warp scale. Times use a common local origin. Missing timestamps are −99999 and unavailable GPU measurements are −1, including the last pending slots. GPU work and queue wait cover the presenter only. Present return time does not measure scanout. Saving can cause a hitch after recording.
+
+To return to normal Cyberpunk play, apply the recommended Cyberpunk settings and restore any custom changes or restore the backed-up INI with the game closed.
+
 ## MFG Unlock
 
 Use the MFG Unlock tab in ReShade. Enable DLSS Frame Generation in the game and leave the multiplier under game control for the benchmark. For a game with only an on/off switch, choose a fixed multiplier from 2× through 6× in the tab. Dynamic MFG takes priority over fixed settings and needs a compatible Streamline runtime and driver. Turn Dynamic off before comparing fixed multipliers. Keep Frame Warp disabled for an MFG-only test. For a Frame Warp-only test leave game FG off.

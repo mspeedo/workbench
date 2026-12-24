@@ -10,7 +10,33 @@
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
+#include "src/hybrid.h"
 int main() {
+    {
+        using namespace r2w;
+        FreshMouse source{};
+        source.marker=1000;
+        source.x=100;
+        source.to_marker_yaw=.003f;
+        float yaw=0,pitch=0;
+        auto refresh=[&](int64_t now,int64_t x) {
+            return hybrid_rotation(source,now,1000,x,0,.001f,.001f,1.f,2.4f,.35f,true,false,yaw,pitch);
+        };
+        assert(refresh(1010,101) && std::abs(yaw-.004f)<1e-6f);
+        assert(refresh(1013,103) && std::abs(yaw-.006f)<1e-6f);
+        assert(refresh(1016,103) && std::abs(yaw-.006f)<1e-6f);
+        // The new camera already turned by .005. With no mouse movement
+        // the composed orientation must stay at .006 across the handover.
+        source.x=102;source.marker=1014;source.to_marker_yaw=0;
+        assert(refresh(1019,103) && std::abs(.005f+yaw-.006f)<1e-6f);
+        assert(refresh(1022,101) && yaw<0);
+        const float saved=yaw;
+        assert(!refresh(1013,100) && yaw==saved);
+        assert(!refresh(1115,100) && yaw==saved);
+        assert(refresh(1025,100000) && yaw>0 && yaw<.045f);
+        source.marker=0;
+        assert(!refresh(1028,100));
+    }
     {
         using namespace r2w::cp_tracking;
         struct SlotTest : HudStamp {
