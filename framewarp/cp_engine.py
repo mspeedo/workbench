@@ -72,7 +72,7 @@ edit("main.cpp",
                 s.fg_advance_percent = 100;
                 s.fg_max_ms = 0;
                 s.fg_fresh_mouse = true;
-                s.fg_aim_clock = false;
+                s.fg_aim_clock = true;
                 s.fg_burst_pace = true;
                 s.fg_subpixel = true;
                 s.clean_warp = 1;
@@ -118,7 +118,7 @@ edit("main.cpp",
                 cp_preset_qpc = qpc_now();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", "Applies Cyberpunk 2077 HDR10 + MFG settings with Draw Ahead 100%, fresh mouse sampling on and Causal virtual aim clock off. Disables overridden generic HUD/weapon options and saves Reflex2Warp.ini immediately.");
+                ImGui::SetTooltip("%s", "Applies Cyberpunk 2077 HDR10 + MFG settings with Draw Ahead 100%, fresh mouse sampling on and Causal virtual aim clock on. Disables overridden generic HUD/weapon options and saves Reflex2Warp.ini immediately.");
             if (cp_preset_qpc && ms_since(cp_preset_qpc) < 8000.0) {
                 ImGui::TextColored(kGood, "Recommended Cyberpunk 2077 settings applied and saved.");
             }
