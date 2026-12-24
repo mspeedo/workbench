@@ -267,8 +267,15 @@ warp("gpu_at(table), !f.native_ui, f.mask_slot, previous, g_overlay_mode,",
 warp("frac_hud ? (4u | (real_hudless ? 8u : 0u))", "frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u))")
 cp_after("warp.cpp","frac_hud ? (4u | hudFlags | p.markerFlags | (real_hudless ? 8u : 0u)) : 0u);",
          "    if(p.markerFlags) L->SetGraphicsRoot32BitConstants(0,4,p.markerBounds,16);")
+cp_after("warp.cpp","    fg::Menu menu;", "    cp_tracking::MenuHandoff cpMenu;")
 cp_after("warp.cpp","    if (const char* skip = skip_reason(foreground)) {",
          "        cp_native_hud::pause();\n        g_frame.hudHistory={};\n        g_frame.markerValid=false;\n        g_frame.markerBoxCount=0;\n        g_frame.splitHistory=false;")
+warp("    if (const char* skip = skip_reason(foreground)) {", """    const char* skip = skip_reason(foreground);
+    if (!skip && cp_native_hud::menu_passthrough()) {
+        skip="paused: Cyberpunk menu (native UI)";
+        if(present_trace.row)present_trace.row->cpMenu=true;
+    }
+    if (skip) {""")
 warp("    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
      """    const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();
     const bool warped = !big_ui && !cpDriving && timed && evaluate_latewarp(L, in);

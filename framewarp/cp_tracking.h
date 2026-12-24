@@ -50,6 +50,28 @@ int chooseHud(const T (&pool)[N], int latest, int displayed, uint32_t wanted) {
     return displayed;
 }
 
+// In CP menus Reflex tokens keep advancing without interpolation. A stall,
+// a repeated token or a single short batch is insufficient evidence.
+struct MenuHandoff {
+    uint32_t previous=0;
+    unsigned singles=0;
+    int64_t evaluation=0;
+    bool active=false;
+
+    bool observe(uint32_t token,unsigned place,unsigned size,bool reported,int64_t stamp) {
+        if(place || reported || !stamp) {
+            if(singles || active) *this={};
+            return false;
+        }
+        if(stamp!=evaluation) *this={};
+        if(active) return true;
+        singles=(singles && token==previous+1u) ? singles+1 : 1;
+        previous=token;
+        evaluation=stamp;
+        return singles>=3 && size==1;
+    }
+};
+
 // A missing capture is different from a fresh HUD with no markers.
 // Tolerate two missing classifications, then allow an empty scene to replace it.
 struct HudHistory {

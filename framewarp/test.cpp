@@ -74,6 +74,31 @@ int main() {
         assert(hud.hold(3,true,true));
         assert(!hud.hold(4,true,true));
         assert(!hud.hold(5,true,false));
+        // CP menu entry: two completed one-picture groups while the
+        // estimated size is still 6, then a confirmed size of 1.
+        MenuHandoff menu{};
+        assert(!menu.observe(23242,5,6,false,900));
+        assert(!menu.observe(23243,0,6,false,900));
+        assert(!menu.observe(23244,0,6,false,900));
+        assert(menu.observe(23245,0,1,false,900));
+        menu.active=true;
+        assert(menu.observe(23246,0,1,false,900));
+        assert(!menu.observe(23247,0,1,false,901) && !menu.active);
+        // Live interpolation, repeated tokens, index gaps and batch reports
+        // must never turn a hitch into a menu transition.
+        for(unsigned i=0;i<100;++i)assert(!menu.observe(i,0,1,false,1000+i));
+        for(unsigned i=0;i<100;++i)assert(!menu.observe(99,0,1,false,1099));
+        assert(!menu.observe(103,0,1,false,1099));
+        assert(!menu.observe(104,0,1,false,1099));
+        assert(!menu.observe(105,0,6,true,1099));
+        for(unsigned i=106;i<120;++i)
+            for(unsigned slot=0;slot<6;++slot)
+                assert(!menu.observe(i,slot,6,false,1099));
+        assert(!menu.observe(0xfffffffeu,0,6,false,1100));
+        assert(!menu.observe(0xffffffffu,0,6,false,1100));
+        assert(menu.observe(0,0,1,false,1100));
+        menu.active=true;
+        assert(!menu.observe(0,1,1,false,1100) && !menu.active);
         struct Box {struct {unsigned left,top,right,bottom;} box;float wx,wy,wz;bool hasWorld,extra;};
         struct Prior {float wx,wy,wz,u0,v0;bool hasWorld,extra;};
         Box boxes[70]{};

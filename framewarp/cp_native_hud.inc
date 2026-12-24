@@ -26,6 +26,7 @@ struct State {
     std::atomic<bool> last_barrier_suppressed{false};
     uint32_t last_token = 0xFFFFFFFFu;
     uint64_t last_copy_ms = 0;
+    bool replayed = false;
     std::atomic<UINT> target_w{0}, target_h{0};
     bool logged = false;
     bool logged_suppress = false;
@@ -68,7 +69,38 @@ inline void reset() {
     g_state.w = g_state.h = 0;
     g_state.last_token = 0xFFFFFFFFu;
     g_state.last_copy_ms = 0;
+    g_state.replayed = false;
     g_state.logged = g_state.logged_suppress = false;
+}
+
+// Keep tracking FG during the normal one-second timeout. The game has already
+// drawn its menu directly into the scene, so stop overlaying the old HUD.
+inline bool menu_passthrough() {
+    auto& menu=g_fg.cpMenu;
+    if(!g_fg.on || !g_settings.cp_hud || !g_settings.cp_hud_fix ||
+       g_settings.present_mode || !cp_engine::is_cyberpunk()) {
+        menu={};
+        return false;
+    }
+    const auto& c=g_fg.cadence;
+    if(!g_fg.by_index) {
+        menu.singles=0;
+        if(menu.evaluation!=hooks::g_info.fg_qpc.load())menu={};
+        return menu.active;
+    }
+    if(!menu.observe(g_fg.index,c.place,c.size,c.reported,hooks::g_info.fg_qpc.load()))return false;
+    if(menu.active)return true;
+    const auto& history=g_frame.hudHistory;
+    if(!history.ready || !g_frame.nativeHudSuppressed)return false;
+    // Only the transition takes the capture lock. Never skip a cleared HUD
+    // still waiting for submission, a newer capture, or a pool-pressure replay.
+    std::lock_guard<std::mutex> lk(g_state.lock);
+    if(!is_suppressed() || g_state.pending.load() || g_state.replayed ||
+       history.epoch!=g_state.epoch || history.serial!=g_state.serial ||
+       menu.evaluation!=hooks::g_info.fg_qpc.load())return false;
+    pause();
+    menu.active=true;
+    return true;
 }
 
 inline ComPtr<ID3D12Resource> acquire(UINT w, UINT h, uint32_t token, Prep& p) {
@@ -194,6 +226,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
         if (!has_tok && now - g_state.last_copy_ms < 2) return;
 
         const auto passThrough = [] {
+            g_state.replayed=false;
             g_state.replayable.store(false,std::memory_order_release);
             g_state.last_barrier_suppressed.store(false, std::memory_order_release);
             g_state.displayed = g_state.latest = -1;
@@ -250,6 +283,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
             L->ResourceBarrier(1,&change);
             g_state.last_token=tok;
             g_state.last_copy_ms=now;
+            g_state.replayed=true;
         };
         if (next < 0) { replayOrPass(); return; }
         auto& capture = g_state.pool[next];
@@ -316,6 +350,7 @@ inline void on_barrier(reshade::api::command_list* cmd_list, uint32_t count,
 
         g_state.last_token = tok;
         g_state.last_copy_ms = now;
+        g_state.replayed=false;
         capture.serial = capture.fence = 0;
         capture.indexed = has_tok;
         capture.token = tok;
