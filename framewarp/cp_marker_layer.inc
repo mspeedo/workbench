@@ -184,7 +184,10 @@ static bool nativeInk(float* m,const CamParams& cam,const cp_engine::MarkerCamer
 // matrix only reaches its interpolated render camera. Complete the turn
 // back to the real render camera, then to that token's pre-lead ink pose.
 static bool markerCamera(float* buffer,const CamParams& cam,Frame& f,const Prep& p) {
-    if(!buffer) return false;
+    if(!buffer) {
+        if(p.trace)p.trace->wmResult="buffer";
+        return false;
+    }
     View phase{};
     if(p.generated || p.holdHud) {
         // Reproject from the retained camera even on a missed real picture.
@@ -192,7 +195,11 @@ static bool markerCamera(float* buffer,const CamParams& cam,Frame& f,const Prep&
         auto anchor=f.markerPose;
         if(p.holdHud && cam.base.t>=anchor.t) anchor.t=cam.base.t;
         if(!camera::marker_delta(anchor,cam.base,phase.yaw,phase.pitch)) {
-            if(!p.holdHud || !f.hasMarkerMatrix)return false;
+            if(!p.holdHud || !f.hasMarkerMatrix) {
+                if(p.trace)p.trace->wmResult="pose";
+                return false;
+            }
+            if(p.trace)p.trace->wmResult="cached";
             std::memcpy(buffer+36,f.markerMatrix,sizeof f.markerMatrix);
             _mm_sfence();
             return true;
@@ -204,14 +211,23 @@ static bool markerCamera(float* buffer,const CamParams& cam,Frame& f,const Prep&
     source.pitch0=f.markerPose.ok ? f.markerPose.pitch : cam.pitch0;
     float clean[32]{},ink[32]{};
     build_matrix(clean,source,phase);
-    if(!nativeInk(ink,cam,f.markerUI)) {
+    const bool nativeProjection=nativeInk(ink,cam,f.markerUI);
+    if(!nativeProjection) {
         source.pitch0-=f.markerPitch;
         View total=phase;
         total.yaw+=f.markerYaw;
         total.pitch+=f.markerPitch;
         build_matrix(ink,source,total);
     }
-    if(!finite_matrix(ink) || !finite_matrix(clean)) return false;
+    if(!finite_matrix(ink)) {
+        if(p.trace)p.trace->wmResult="ink_matrix";
+        return false;
+    }
+    if(!finite_matrix(clean)) {
+        if(p.trace)p.trace->wmResult="clean_matrix";
+        return false;
+    }
+    if(p.trace)p.trace->wmResult=nativeProjection?"native":"rotation";
     // The late-latch thread rewrites only floats 0..31. The 256-byte CB
     // has room for a full ink matrix and the x,y,w columns of the clean one.
     std::memcpy(f.markerMatrix,ink,64);

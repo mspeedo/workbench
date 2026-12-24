@@ -202,9 +202,18 @@ cp_after("warp.cpp","    const bool real_hudless = p.cp_src != nullptr;","""    
         p.markerStage=1;
         if(p.cp_src && p.hasMarkerList) captureMarkerHUD(p,f);
         if(f.markerValid)p.markerStage=5;
-        if(f.markerValid && f.splitEpoch==cp_engine::marker_epoch() && f.markerToken==f.color_index && f.mask_index==f.color_index &&
-           (p.cp_src || p.holdHud || (p.generated && p.present_index==f.markerToken+1)) &&
-           markerCamera(p.slot->matrix_ptr,*markerCam,f,p)) {
+        // Record the actual failed gate without rereading the ownership epoch.
+        if(!f.markerValid) {
+            if(p.trace)p.trace->wmResult=p.markerStage==4?"texture":p.markerStage==3?"filtered":"no_layer";
+        } else if(f.splitEpoch!=cp_engine::marker_epoch()) {
+            if(p.trace)p.trace->wmResult="epoch";
+        } else if(f.markerToken!=f.color_index) {
+            if(p.trace)p.trace->wmResult="color";
+        } else if(f.mask_index!=f.color_index) {
+            if(p.trace)p.trace->wmResult="mask";
+        } else if(!(p.cp_src || p.holdHud || (p.generated && p.present_index==f.markerToken+1))) {
+            if(p.trace)p.trace->wmResult="sequence";
+        } else if(markerCamera(p.slot->matrix_ptr,*markerCam,f,p)) {
             uploadMarkerParallax(p.slot->marker_boxes_ptr,p.markerBounds,*markerCam,f,p);
             p.markerStage=6;
             p.markerFlags=256u;

@@ -2,6 +2,14 @@
 // A missing finish event remains explicit rather than shifting later IDs.
 struct PresentRow {
     unsigned wmActive=0,wmStage=0,wmFlags=0,wmSource=0,wmRegions=0,wmBoxes=0,wmAvailable=0;
+    const char* wmResult="inactive";
+    const char* aimSource="none";
+    unsigned wmToken=0,colorToken=0,maskToken=0,retainedBoxes=0;
+    uint64_t hudSerial=0,hudPrevious=0,hudEpoch=0;
+    unsigned hudMisses=0;
+    bool exact=false,held=false,composed=false,hudFallback=false,hudReady=false,markerList=false;
+    int64_t packet=0,paceStart=0,deadline=0,flushStart=0,flushEnd=0,fenceStart=0,fenceEnd=0;
+    double gpu[3]={-1,-1,-1};
     uint64_t frame=0;
     int64_t entry=0,sample=0,submit=0,finish=0,marker=0;
     unsigned index=0,place=0,size=0,buffer=0;
@@ -25,7 +33,7 @@ struct PresentTrace {
     std::vector<PresentRow> rows;
     unsigned max_rows=4096;
     int64_t max_seconds=5;
-    bool visual=false;
+    bool visual=false,gpuTiming=false;
     std::vector<unsigned char> strips;
     int64_t start=0,x0=0,y0=0;
     unsigned n=0;
@@ -42,7 +50,9 @@ struct PresentTrace {
         FILE* file=_wfopen(path.c_str(),L"wbx");
         bool ok=false;
         if(file) {
-            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green,wm_active,wm_stage,wm_flags,wm_source,wm_regions,wm_boxes,wm_available,cp_warp_scale,cp_hud_suppressed,cp_hud_only\n",file);
+            std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green,wm_active,wm_stage,wm_flags,wm_source,wm_regions,wm_boxes,wm_available,cp_warp_scale,cp_hud_suppressed,cp_hud_only,"
+                "wm_result,wm_token,color_token,mask_token,wm_retained_boxes,wm_list,hud_serial,hud_previous,hud_epoch,hud_ready,hud_exact,hud_hold,hud_misses,hud_composed,hud_fallback,"
+                "aim_source,packet_ms,pace_wait_ms,deadline_ms,pace_overrun_ms,flush_ms,slot_wait_ms,gpu_common_ms,gpu_compose_ms,gpu_warp_blit_ms\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
@@ -72,9 +82,20 @@ struct PresentTrace {
                         std::fwrite(encoded,1,sizeof(encoded),file);
                     }
                 }
-                std::fprintf(file,",%u,%u,%u,%u,%u,%u,%u,%.4f,%d,%d\n",r.wmActive,r.wmStage,r.wmFlags,
+                std::fprintf(file,",%u,%u,%u,%u,%u,%u,%u,%.4f,%d,%d",r.wmActive,r.wmStage,r.wmFlags,
                     r.wmSource,r.wmRegions,r.wmBoxes,r.wmAvailable,
                     r.cp_warp_scale,r.cp_hud_suppressed,r.cp_hud_only);
+                std::fprintf(file,",%s,%u,%u,%u,%u,%d,%llu,%llu,%llu,%d,%d,%d,%u,%d,%d",
+                    r.wmStage==6 && !r.wmFlags ? "cleared" : r.wmResult,
+                    r.wmToken,r.colorToken,r.maskToken,r.retainedBoxes,int(r.markerList),
+                    (unsigned long long)r.hudSerial,(unsigned long long)r.hudPrevious,(unsigned long long)r.hudEpoch,
+                    int(r.hudReady),int(r.exact),int(r.held),r.hudMisses,int(r.composed),int(r.hudFallback));
+                std::fprintf(file,",%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+                    r.aimSource,time(r.packet),r.paceStart?qpc_ms(r.flushStart-r.paceStart):0.,
+                    time(r.deadline),r.deadline?qpc_ms(r.flushStart-r.deadline):-99999.,
+                    r.flushEnd?qpc_ms(r.flushEnd-r.flushStart):-1.,
+                    r.fenceStart?(r.fenceEnd?qpc_ms(r.fenceEnd-r.fenceStart):-1.):0.,
+                    r.gpu[0],r.gpu[1],r.gpu[2]);
             }
             ok=!std::ferror(file);
             ok=std::fclose(file)==0 && ok;
@@ -89,15 +110,16 @@ struct PresentTrace {
     void begin(reshade::api::swapchain* sc,uint64_t frame,int64_t entry,bool foreground,int64_t x,int64_t y) {
         row=nullptr;
         const int request=trace_state.load();
-        if(!start && (request==4 || request==5 || request==6)){
+        if(!start && (request==4 || request==5 || request==6 || request==8)){
             if(!foreground || g_settings.present_mode){due=0;trace_state.store(0);return;}
             if(!due)due=entry+4*qpc_freq();
             if(entry<due)return;
             due=0;
             start=entry;chain=sc;x0=x;y0=y;n=0;
             visual=(request==5);
-            max_rows=(request==6)?24576u:4096u;
-            max_seconds=(request==6)?60:5;
+            gpuTiming=request==8;
+            max_rows=(request==6 || gpuTiming)?24576u:4096u;
+            max_seconds=(request==6 || gpuTiming)?60:5;
             rows.clear();
             rows.reserve(max_rows);
             if(visual)strips.resize(4096*4096);
@@ -135,6 +157,35 @@ struct PresentTrace {
     }
 };
 static PresentTrace present_trace;
+
+// Called after the normal slot fence. Never wait for the last samples at save.
+// IDs are one-based and scoped to the recording, just like pixel strips.
+static bool trace_gpu_begin(TraceGpu& g,ID3D12CommandQueue* queue,ID3D12GraphicsCommandList* list) {
+    auto& t=present_trace;
+    if(g.id && g.start==t.start && g.id<t.n) {
+        void* data=nullptr;
+        D3D12_RANGE read{0,32};
+        if(SUCCEEDED(g.times->Map(0,&read,&data))) {
+            const auto* ticks=static_cast<const UINT64*>(data);
+            for(unsigned k=0;k<3;++k)
+                if(ticks[k+1]>=ticks[k])
+                    t.rows[g.id-1].gpu[k]=1000.*double(ticks[k+1]-ticks[k])/g.frequency;
+            D3D12_RANGE none{0,0};
+            g.times->Unmap(0,&none);
+        }
+    }
+    g.id=0;
+    if(!queue || FAILED(queue->GetTimestampFrequency(&g.frequency)) || !g.frequency)return false;
+    if(!g.heap) {
+        D3D12_QUERY_HEAP_DESC desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP,4,0};
+        if(FAILED(g_dev.dev->CreateQueryHeap(&desc,IID_PPV_ARGS(&g.heap))))return false;
+    }
+    if(!g.times)g.times=make_buffer(32,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,
+                                  D3D12_RESOURCE_STATE_COPY_DEST,L"Frame Warp diagnostic timings");
+    if(!g.times)return false;
+    list->EndQuery(g.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+    return true;
+}
 // Small scene patch a little above the crosshair. Each slot is reused only
 // after begin_frame has observed its GPU fence. No wait or Map at submission.
 static void trace_read_strip(Slot& s) {

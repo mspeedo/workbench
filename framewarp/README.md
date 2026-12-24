@@ -44,9 +44,16 @@ The in-game command-list ring is also expanded to 8 slots so 4×–6× MFG burst
 
 Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repositories, runs `apply.py` and `integrate_mfg.py` from the Reflex2Warp checkout, builds the MFG object, links it into `reflex2warp.addon64` and runs the timing and upstream checks. See `LICENSE`, `LICENSE-MFG.txt`, `LICENSE-Detours.md` and `THIRD_PARTY_NOTICES.md` in the distribution.
 
-## Five-second present trace
+## Present trace
 
 Use In the game's frames. Click **Record frame timing in 4s** and close the ReShade panel. Recording starts after four seconds. Pan slowly across a high contrast edge, then reverse. Wait six seconds before leaving the game. A timestamped `FrameWarp-*.csv` is saved beside the add-on. Capture ends early on focus loss, a change to Own presentation or after 4096 rows. `ReShade.log` reports the filename. The standard timing capture records no image, keyboard history, absolute cursor coordinates or automatic upload. The CSV contains relative mouse motion, camera orientation, `aim_clock`, `aim_ms`, `burst_pace`, and `mouse_hz`.
+
+**Record 60s diagnostic session in 4s** extends timing capture to 60 seconds or 24,576 rows. **Record 60s diagnostic + GPU timings in 4s** also issues four D3D12 timestamps and a resolve per submitted list. Both omit pixels. Start with standard diagnostics for pacing. Compare GPU captures under the same conditions. CSV formatting and saving run on the present thread after capture and can hitch.
+
+- The optional GPU intervals cover common preparation, HUD composition including marker work, and remaining warp and blit commands. These intervals include any GPU bubbles or preemption. They exclude earlier native capture work and cannot isolate a single shader or measure input-to-display latency. Readback uses normal slot reuse with no extra fence wait. Missing GPU data, including the final in-flight slots, is −1.
+- `slot_wait_ms` measures CPU wait for slot reuse (−1 on wait failure). `pace_wait_ms` covers the pacing loop including sleep and spin. `pace_overrun_ms` is the signed time from deadline to flush start. `flush_ms` times the ReShade flush (−1 if skipped).
+- On fresh rows, `aim_source` distinguishes covered history, current input, missing-history fallback and rejected rotation. `aim_ms` is the requested history time. `packet_ms` is the latest packet timestamp in the final snapshot and can predate capture.
+- `hud_serial` and `hud_previous` compare the candidate capture (zero if absent) with the previously committed HUD. Check readiness, epoch, exact match, hold and marker misses alongside composition. Holds are expected on generated pictures. `hud_fallback` means the fallback is available. These CPU decisions cannot confirm final pixel visibility.
 
 Each row starts at ReShade present. Times use the same local QPC origin in milliseconds. `-99999` indicates missing time. The frame generation slot starts at zero. Generated is inferred from cadence, with `-1` for unknown. Reported distinguishes a reported group size from an estimate. DXGI `last_present_id` and `displayed_id` are separate observations at `finish_present`. Use only with successful `count_hr` and `stats_hr` respectively.
 
@@ -103,8 +110,11 @@ The addon clears the strips to opaque black and restricts the final draw to the 
 The optional CSV records collection state in `wm_active`. The last CPU stage
 in `wm_stage` is 0 outside the path, 1 awaiting capture, 2 seeking geometry,
 3 filtering regions, 4 preparing a texture, 5 checking continuity or 6 ready
-to redraw. `wm_flags` includes 256 for the split, 4096 for generated cleanup
-and 8192 for endpoint repair. A GPU coverage check can still reject the draw.
+to redraw. `wm_flags` includes 256 for the split. `wm_result` reports native,
+rotation or cached projection, a later flag clear, or the failed gate (including
+epoch, color, mask, sequence, pose or either matrix). Compare marker, color
+and mask tokens when the layer is valid. `wm_retained_boxes` includes reused
+boxes, while `wm_list` indicates a successful list lookup. A GPU coverage check can still reject the draw.
 On real capture attempts `wm_source` identifies the selected ink token,
 `wm_regions` and `wm_boxes` count inputs and copy boxes, and `wm_available`
 uses bits 1, 2, 4 and 8 for offsets −1, 0, −2 and +1. Only −1 is eligible.

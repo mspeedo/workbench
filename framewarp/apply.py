@@ -105,6 +105,8 @@ warp("// Warp in the game's frames: the frame",insert("bench_impl.inc")+"\n// Wa
 warp("    Frame& f = g_frame;\n    record_common(p, f.ui.Get()",'''    auto& bench=s.bench;
     bench_collect(bench);
     const bool observe=bench_start(bench,reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()),L,bb,frame,p.generated);
+    const bool gpuTrace=trace && present_trace.gpuTiming && !observe &&
+        trace_gpu_begin(s.traceGpu,reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()),L);
     Frame& f = g_frame;
     record_common(p, f.ui.Get()''')
 warp("    fg_camera(p, cam);\n    GameTarget target;",'''    fg_camera(p, cam);
@@ -199,13 +201,15 @@ edit("main.cpp",
             if(ImGui::Button("Record frame timing in 4s"))g_warp.request_capture(0);
             if(ImGui::Button("Record timing + pixel strips in 4s"))g_warp.request_capture(1);
             if(ImGui::Button("Record 60s diagnostic session in 4s"))g_warp.request_capture(2);
+            if(ImGui::Button("Record 60s diagnostic + GPU timings in 4s"))g_warp.request_capture(3);
+            ImGui::TextDisabled("GPU timing adds timestamp queries during capture only.");
             ImGui::EndDisabled();
             if(traceStatus==1) {
                 if(ImGui::Button("Stop & save recording"))g_warp.stop_capture();
             }
             ImGui::TextWrapped("Timing/pixel captures record 5s; diagnostic session records up to 60s (24576 frames) to FrameWarp-*.csv.");
             switch(g_warp.capture_state()) {
-            case 4: case 5: case 6: ImGui::TextDisabled("Close the overlay. Capture starts shortly.");break;
+            case 4: case 5: case 6: case 8: ImGui::TextDisabled("Close the overlay. Capture starts shortly.");break;
             case 1: ImGui::TextDisabled("Recording frame timing...");break;
             case 7: ImGui::TextDisabled("Saving capture...");break;
             case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
@@ -377,20 +381,40 @@ bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
 
 # Wire Fresh Mouse, AimClock, Soft-Knee Limit, BurstPacer, Catmull-Rom Subpixel, and PresentTrace into warp.cpp.
 warp('#include "fg_lead.h"', '#include "fg_lead.h"\n#include "fresh_mouse.h"')
-warp("struct Slot {\n    BenchSlot bench;", """struct Slot {
+warp("struct Slot {\n    BenchSlot bench;", """struct TraceGpu {
+    ComPtr<ID3D12QueryHeap> heap;
+    ComPtr<ID3D12Resource> times;
+    UINT64 frequency=0;
+    unsigned id=0;
+    int64_t start=0;
+};
+struct Slot {
+    TraceGpu traceGpu;
     BenchSlot bench;
     ComPtr<ID3D12Resource> strip;
     DXGI_FORMAT strip_format=DXGI_FORMAT_UNKNOWN;
     unsigned strip_id=0;
     int64_t strip_start=0;""")
 warp("        s.bench = BenchSlot{};", """        s.bench = BenchSlot{};
+        s.traceGpu=TraceGpu{};
         s.strip.Reset();
         s.strip_id=0;""")
+row_code,trace_code=insert("present_trace.inc").split("struct PresentTrace {")
+warp("struct View {",row_code+"struct View {")
+warp("struct Prep {","struct Prep {\n    PresentRow* trace=nullptr;")
+anchor="    if (!begin_frame(p, st)) return;\n    Slot& s = *p.slot;\n    ID3D12GraphicsCommandList* L = p.L;"
+warp(anchor,"    p.trace=present_trace.row;\n"+anchor)
+warp("    if (done < s.fence_value) {", """    if (done < s.fence_value) {
+        if(p.trace)p.trace->fenceStart=qpc_now();""")
+warp("        done = g_dev.fence->GetCompletedValue();\n    }\n    g_dev.next_slot", """        if(p.trace)p.trace->fenceEnd=qpc_now();
+        done = g_dev.fence->GetCompletedValue();
+    }
+    g_dev.next_slot""")
 warp("// Warp in the game's frames: the frame",
-     "static std::atomic<int> trace_state{0};\n" + insert("present_trace.inc") + "\n// Warp in the game's frames: the frame")
+     "static std::atomic<int> trace_state{0};\nstruct PresentTrace {" + trace_code + "\n// Warp in the game's frames: the frame")
 warp("void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {", """void Warp::trace_finish(reshade::api::swapchain* sc) { present_trace.finish(sc); }
 int Warp::capture_state() const { return trace_state.load(); }
-void Warp::request_capture(int mode){trace_state.store(mode==2?6:(mode==1?5:4));}
+void Warp::request_capture(int mode){trace_state.store(mode==3?8:mode==2?6:(mode==1?5:4));}
 void Warp::stop_capture(){if(trace_state.load()==1)trace_state.store(7);}
 
 void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
@@ -422,14 +446,20 @@ warp("    float reach = 1.0f;   // ... then this share of the rest of the way to
     bool rotation_only = false;
     unsigned fresh_size = 0;
     uint64_t fresh_frame = 0;""")
+# Only the final present-thread evaluation gets a row. Never retain it in a latch target.
+for suffix,extra in [(" = 1.0f);"," = 1.0f, PresentRow* diag=nullptr);"), (") {",", PresentRow* diag) {")]:
+    signature="View game_view(int64_t now, CamParams c, const GameTarget& target, int64_t x, int64_t y, float phase"
+    warp(signature+suffix,signature+extra)
+
 warp("bool sampled = false;  // the requested time was covered by input history",
      "bool sampled = false;  // the requested time was covered by input history\n    bool fresh = false;\n    PanSample pan;")
 
-warp("    auto& bench=s.bench;", """    if (s.strip_id) trace_read_strip(s);
+warp("    auto& bench=s.bench;", """    auto* trace=p.trace;
+    if (s.strip_id) trace_read_strip(s);
     auto& bench=s.bench;""")
-warp("    const bool timed = game_target(p, cam, target);", """    static thread_local FreshHistory last_fresh;
+warp("    const bool timed = game_target(p, cam, target);", """    if(gpuTrace)L->EndQuery(s.traceGpu.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);
+    static thread_local FreshHistory last_fresh;
     const bool timed = game_target(p, cam, target);
-    auto* trace=present_trace.row;
     if(trace) {
         trace->matched=p.cam_match;trace->timed=timed;
         trace->sx=cam.yaw_per_count;trace->sy=cam.pitch_per_count;
@@ -487,6 +517,7 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
             if (fresh_rotation(target.fresh, now, qpc_freq(), x, y, c.yaw_per_count, c.pitch_per_count, yaw, pitch)) {
                 v.pan = {now, x, y, target.fresh.marker, target.fresh_place,
                          target.fresh.to_marker_yaw, target.fresh.to_marker_pitch};
+                if(diag)diag->aimSource="current";
                 v.pan.raw_x = yaw;
                 v.pan.raw_y = pitch;
                 if (target.aim_clock && target.interval > 0) {
@@ -522,7 +553,8 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                             if (!camera::mouse_at_f(v.pan.aim_time, mx, my, &covered) || !covered) {
                                 mx = double(x);
                                 my = double(y);
-                            }
+                                if(diag)diag->aimSource="fallback";
+                            } else if(diag)diag->aimSource="history";
                         }
                         float ay = yaw, ap = pitch;
                         if (fresh_rotation_f(target.fresh, now, qpc_freq(), mx, my,
@@ -532,6 +564,7 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                             yaw = ay + v.pan.bias_x;
                             pitch = ap + v.pan.bias_y;
                         } else {
+                            if(diag)diag->aimSource="rotation_rejected";
                             v.pan.clock_valid = false;
                         }
                     }
@@ -590,6 +623,7 @@ warp("""        int64_t x, y;
             const int64_t deadline = burst_pace_deadline(burst_pacer, p.present_index,
                 g_fg.cadence.place, g_fg.cadence.size, qpc_now(), pace_period, qpc_freq());
             if (deadline > 0) {
+                if(trace){trace->paceStart=qpc_now();trace->deadline=deadline;}
                 const int64_t hz = qpc_freq();
                 const int64_t spin_margin = hz / 1600;
                 for (int64_t rem = deadline - qpc_now(); rem > spin_margin; rem = deadline - qpc_now()) {
@@ -612,14 +646,17 @@ warp("""        int64_t x, y;
     }
     // Keep pacing and the single ReShade flush ahead of the final packet.
     // The slot matrix remains writable until our list is submitted below.
+    if(trace)trace->flushStart=qpc_now();
     queue->flush_immediate_command_list();
+    if(trace)trace->flushEnd=qpc_now();
     if (warped && !clean) {
         int64_t x, y;
         const int64_t packet_qpc = g_input.read(x, y);
         const int64_t submit_now = qpc_now();
         camera::record_mouse(submit_now, x, y);
         camera::record_mouse_event(packet_qpc, x, y);
-        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(submit_now, cam, target, x, y);""")
+        submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(submit_now, cam, target, x, y, 1.f, trace);
+        if(trace)trace->packet=packet_qpc;""")
 
 warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
      "s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);")
@@ -643,7 +680,13 @@ warp("""        L->DrawInstanced(3, 1, 0, 0);
         barrier(L, f.out.Get(),""", """        L->DrawInstanced(3, 1, 0, 0);
         if (filter_candidate) barrier(L,in.hudless,kAllSrv,kNpsr);
         barrier(L, f.out.Get(),""")
+warp("    if (g_fg.on && !composed) p.hud_used = false;", """    if(gpuTrace)L->EndQuery(s.traceGpu.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,2);
+    if (g_fg.on && !composed) p.hud_used = false;""")
 warp("    if(observe) {\n        bench_copy(bench,L,bb,true);", """    const bool captured=trace && present_trace.visual && trace_record_strip(s,L,f.bb_copy.Get(),bb);
+    if(gpuTrace) {
+        L->EndQuery(s.traceGpu.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,3);
+        L->ResolveQueryData(s.traceGpu.heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,4,s.traceGpu.times.Get(),0);
+    }
     if(observe) {
         bench_copy(bench,L,bb,true);""")
 warp("""        write_matrix_view(s.matrix_ptr, cam, submitted);
@@ -661,6 +704,24 @@ warp("""        write_matrix_view(s.matrix_ptr, cam, submitted);
     }""")
 warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """    if (trace) {
         trace->submit=qpc_now();
+        if(gpuTrace) {
+            s.traceGpu.start=present_trace.start;
+            s.traceGpu.id=present_trace.n;
+        }
+        trace->hudSerial=p.hudSerial;
+        trace->hudPrevious=f.hudHistory.serial;
+        trace->hudReady=f.hudHistory.ready;
+        trace->hudEpoch=p.hudEpoch;
+        trace->hudMisses=f.hudHistory.misses;
+        trace->held=p.holdHud;
+        trace->exact=p.hudExact;
+        trace->composed=composed;
+        trace->hudFallback=hudFallback;
+        trace->markerList=p.hasMarkerList;
+        trace->retainedBoxes=f.markerValid?f.markerBoxCount:0;
+        trace->wmToken=f.markerToken;
+        trace->colorToken=f.color_index;
+        trace->maskToken=f.mask_index;
         trace->subpixel=filtered;
         trace->translation=travel;
         trace->orbit=cam.orbit;
