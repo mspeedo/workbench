@@ -9,8 +9,8 @@ struct Timing {
     std::array<unsigned,1001> us{};
     void add(double ms){
         if(!(ms>=0))return;
-        sum+=ms;++n;maximum=std::max(ms,maximum);
-        ++us[unsigned(std::min(1000.,ms*1000.+.5))];
+        sum+=ms;++n;maximum=(std::max)(ms,maximum);
+        ++us[unsigned((std::min)(1000.,ms*1000.+.5))];
     }
     double mean()const{return n?sum/n:-1.;}
     // Last bin represents >= 1 ms.
@@ -34,21 +34,21 @@ struct Results {
         return 300;
     }
     bool add(unsigned frame,unsigned gun,unsigned hand,const uint32_t* v,bool mapped){
-        ++total;token=frame;ref=gun&&hand?std::max(gun,hand):0;
+        ++total;token=frame;ref=gun&&hand?(std::max)(gun,hand):0;
         value=0;
         if(!v){++noSnapshot;return false;}
         if(mapped && v[5]){
-            ++remapFrames;remapPeak=v[4];remapPixels+=v[5];remapBad+=v[6];remapWorst=std::max(remapWorst,v[7]);
+            ++remapFrames;remapPeak=v[4];remapPixels+=v[5];remapBad+=v[6];remapWorst=(std::max)(remapWorst,v[7]);
             if(ref && remapPeak){
                 ++remapComparable;
-                remapWorstCm=std::max(remapWorstCm,std::max(ref,remapPeak)-std::min(ref,remapPeak));
+                remapWorstCm=(std::max)(remapWorstCm,(std::max)(ref,remapPeak)-(std::min)(ref,remapPeak));
             }
         }
         if(!v[0] || v[0]>300 || v[1]<256 || v[2]>v[1]/20){++unreliable;return false;}
         value=v[0];
         if(!ref){++noReference;return false;}
         ++paired;
-        const unsigned delta=std::max(value,ref)-std::min(value,ref);
+        const unsigned delta=(std::max)(value,ref)-(std::min)(value,ref);
         ++error[delta];absSum+=delta;
         if(value<ref){
             if(delta>2)++under;
