@@ -140,7 +140,7 @@ edit("main.cpp",
             changed(ImGui::Checkbox("Pause Frame Warp in vehicles", &s.cp_pause_driving));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
             changed(ImGui::Checkbox("Dynamic weapon bounds", &s.cp_weapon_bounds));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracks the weapon and hands to narrow the protected area and depth. First-person near exclusion sets the maximum distance, including the border. Uses static near exclusion if tracking is unavailable.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracks the weapon and hands to narrow the protected area and depth. First-person near exclusion limits the base mask. The pixel border expands it independently. Uses static near exclusion if tracking is unavailable.");
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
                 if (!cs.native_build) ImGui::TextWrapped("Unverified game build. Native camera, look and marker hooks disabled. See ReShade.log.");
@@ -236,7 +236,7 @@ cp_after("main.cpp",
          '        changed(ImGui::SliderFloat("First-person near exclusion", &s.near_exclude, 0.0f, 2.0f, s.near_exclude < 0.01f ? "off" : "%.2f units", 0));',
 """        ImGui::BeginDisabled(s.near_exclude < 0.01f);
         changed(ImGui::SliderInt("Near exclusion border (pixels)", &s.near_exclude_dilate, 0, 8, s.near_exclude_dilate ? "%d px" : "off", ImGuiSliderFlags_AlwaysClamp));
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Expands the first-person weapon/hand exclusion mask outward to absorb upscaled depth and anti-aliased silhouette edges.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Expands the mask by this many output pixels, even over more distant scenery. Set to zero for a strict depth cutoff.");
         ImGui::EndDisabled();""")
 
 # 4. Camera fields (cp_lead_yaw, cp_lead_pitch, cp_has_lead, cp_handed_qpc) & step/lerp updates.
@@ -520,7 +520,6 @@ warp("""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude 
         first_person()) {
         float wb_u0 = 0.0f, wb_v0 = 0.0f, wb_u1 = 1.0f, wb_v1 = 1.0f;
         const float max_depth = g_settings.near_exclude;
-        const float border_limit = g_settings.cp_hud && cp_engine::is_cyberpunk() ? max_depth : 0.f;
         float wb_limit = max_depth;
         bool wb_empty = false;
         const float vfov = (p.cam_match && p.cam.vfov > 0.05f && p.cam.vfov < 3.0f) ? p.cam.vfov : 1.22f;
@@ -536,11 +535,10 @@ warp("""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude 
                 uint32_t w, h;
                 float near_o, far_o, limit;
                 uint32_t radius;
-                float border_limit;
-                uint32_t pad;
+                uint32_t pad[2];
                 float u0, v0, u1, v1;
             } c{p.w, p.h, p.near_o, p.far_o, wb_limit,
-                uint32_t(std::clamp(g_settings.near_exclude_dilate, 0, 8)), border_limit, 0,
+                uint32_t(std::clamp(g_settings.near_exclude_dilate, 0, 8)), {0, 0},
                 wb_u0, wb_v0, wb_u1, wb_v1};
             L->SetPipelineState(g_dev.pso_near_mask.Get());
             L->SetComputeRoot32BitConstants(0, 12, &c, 0);
@@ -566,7 +564,7 @@ void main(uint3 id : SV_DispatchThreadID)
     const float w = k > 1e-6 ? near_o / k : far_o;
     mask[id.xy] = w < limit ? 1.0 : 0.0;
 }""",
-"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; float border_limit; uint unused; float4 uv_box; };
+"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; uint2 unused; float4 uv_box; };
 Texture2D<float> depth : register(t0);
 RWTexture2D<float> mask : register(u0);
 groupshared uint near_tile[32][32];
@@ -609,10 +607,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 tid : 
     if (any(id.xy >= size)) return;
     uint keep = 0u;
     for (uint dy = 0u; dy <= 2u * r; ++dy) keep |= near_horiz[tid.y + dy][tid.x];
-    // A neighbouring gun pixel must not pull a distant wall into the mask.
-    // Only pixels newly added by dilation need another depth check.
-    [branch] if (border_limit > 0.0 && keep != 0u && near_tile[tid.y + r][tid.x + r] == 0u)
-        keep = view_depth(int2(id.xy)) < border_limit ? 1u : 0u;
+    // Depth selects the base mask. The user-selected border covers mixed-depth edges.
     mask[id.xy] = keep ? 1.0 : 0.0;
 }""")
 
