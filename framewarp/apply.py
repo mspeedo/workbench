@@ -1290,3 +1290,4 @@ edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    {
 
 exec(compile(insert("gun_apply.py"),"gun_apply.py","exec"))
 exec(compile(insert("range_apply.py"),"range_apply.py","exec"))
+exec(compile(insert("validate_apply.py"),"validate_apply.py","exec"))

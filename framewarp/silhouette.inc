@@ -125,10 +125,8 @@ static bool replay(command_list* cmd,const State& s,const Key& k,ID3D12PipelineS
     list->SetPipelineState(clone);
     drawOriginal();
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(s.original));
-    if(!(token&7u)){
-        list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
-        captureDepth(cmd,list,dev,s,*layer);
-    }else ++layer->draws;
+    list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+    captureDepth(cmd,list,dev,s,*layer);
     list->OMSetRenderTargets(4,s.colors,FALSE,&s.dsv);
     std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
     list->ResourceBarrier(1,&b);

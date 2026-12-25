@@ -13,6 +13,21 @@
 #include "src/gun_depth.h"
 int main() {
     {
+        r2w::validation::Results s;
+        uint32_t v[8]={88,1000,0,0,87,1000,2,20};
+        assert(!s.add(1,88,60,v,true));
+        assert(s.remapWorstCm==1 && s.remapBad==2);
+        v[0]=50;assert(s.add(2,50,73,v,false));
+        v[0]=150;assert(s.add(3,88,68,v,false));
+        v[0]=90;assert(!s.add(4,88,67,v,false));
+        assert(s.under==1 && s.over==1 && s.worstUnder==23 && s.worstOver==62 && s.p95()==62);
+        assert(!s.add(5,88,0,v,false) && !s.add(6,88,88,nullptr,false));
+        v[2]=51;assert(!s.add(7,88,88,v,false));
+        assert(s.noReference==1 && s.noSnapshot==1 && s.unreliable==1 && s.paired==4);
+        for(unsigned i=1;i<=100;++i)s.compute.add(.001*i);
+        assert(s.compute.p95()>.0949 && s.compute.p95()<.0951);
+    }
+    {
         namespace dr=r2w::depth_range;
         dr::Test t;
         uint32_t h[dr::stride]{};

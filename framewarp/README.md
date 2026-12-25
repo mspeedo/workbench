@@ -1,6 +1,13 @@
 # Universal FrameWarp + MFG
+## Depth validation build
+Click **Start live depth** in Cyberpunk enhancements. Compare hip fire, ADS, reloads and a long gun or suppressor. Try a nearby wall and distant scenery. **Log checkpoint** saves running totals. **Stop live depth** writes the final DepthCheck summary to ReShade.log. Start again for separate runs.
+
+The native candidate tests [0.9,1] and erodes one pixel at render resolution. It reads distance from the converted depth nearest each native pixel centre. The reference measures individual gun and hand interiors and uses the larger maximum. Both report centimetre bins up to 3 m, independent of slider and border. Only pairs with valid readings for both reference parts are scored. A negative delta means less coverage in depth. Validation does not change protection.
+
+DepthCheck reports absolute error, p95, signed outliers beyond 2 cm, missing inputs and worst frame tokens. GPU timestamps cover the native depth copy with transitions and the candidate reduction. Their sum excludes reference replay, diagnostic reads, CPU costs and queue scheduling. Timing p95 bins saturate at 1 ms. Snapshots require one complete recording layer and the expected draw count. Up to seven depth copies can be resident. Raw remap checks run every eighth token when the native and Streamline dimensions match. They compare 10*(native-0.9) to the raw tag on matching labeled interior pixels. The remap is experimental and never controls protection.
+
 ## Native and Streamline depth range test
-Under Cyberpunk enhancements choose **Start live depth**. Leave one gun visible for five valid comparison samples, then keep the same session running through ADS, reloads, walls, NPCs and weapon changes. Restart to train a new range. The depth test samples every eighth token. Live depth continues independently. Neither affects protection.
+Under Cyberpunk enhancements choose **Start live depth**. Leave one gun visible for five valid comparison samples, then keep the same session running through ADS, reloads, walls, NPCs and weapon changes. Restart to train a new range. Range histograms sample every eighth token. The native candidate runs on each available matched token. Live depth continues independently. Neither affects protection.
 
 Native copies the depth plane of the D32S8 attachment after a predicted last gun or hand draw. A changed count, multiple recording layers or unsupported attachment skips native scoring. This describes the buffer at that point, before later passes may fill the world. Streamline samples the unconverted depth tag using the matching frame index, including the addon's camera-inferred tags. Both use the replayed gun and hand silhouette as a reference. Only frames with at least 256 labeled pixels enter the test.
 

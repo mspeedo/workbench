@@ -4,6 +4,8 @@ static void finishGunSample(Slot& s){
     auto& m=s.measure;
     if(!m.pending)return;
     m.pending=false;
+    // Keep the producer timestamp lease through this read, then release on all exit paths.
+    auto snapshot=std::move(m.raw);
     if(!gd::running.load() || m.batch!=gd::batch.load() || !s.fence_value || s.fence_value==m.oldFence)return;
     void* data=nullptr;
     D3D12_RANGE range{0,gd::bytes};

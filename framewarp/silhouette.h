@@ -6,8 +6,9 @@
 // queue protects reads. The existing presentation slot lease protects reuse.
 namespace r2w::silhouette {
 using Microsoft::WRL::ComPtr;
-struct Snapshot {ComPtr<ID3D12Resource> image;};
-inline std::shared_ptr<Snapshot> snapshots[3];
+#include "timer.inc"
+struct Snapshot {ComPtr<ID3D12Resource> image;Timer timer;};
+inline std::shared_ptr<Snapshot> snapshots[7];
 inline std::atomic<unsigned> expected{1},unsupported{0},copies{0},busy{0};
 struct Layer {
     std::shared_ptr<Snapshot> raw;
@@ -42,6 +43,7 @@ inline bool arm(uint64_t list,ID3D12CommandQueue* producer){
     std::lock_guard<std::mutex> l(lock);
     for(auto& p:pool)if(p && !p->queue && p->list==list){
         if(p->draws)expected=p->draws;
+        if(p->raw)p->raw->timer.clockRate(producer);
         p->pending=producer;p->queue=reinterpret_cast<uint64_t>(producer);
         ++pendingCount;++submittedCount;found=true;
         if(p->queue!=queueId.load())++otherQueue;
@@ -160,6 +162,7 @@ inline void captureRaw(ID3D12GraphicsCommandList* list,ID3D12Device* dev,ID3D12R
     // Only depth plane zero. Stencil is not touched.
     b[0].Transition={src,0,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_COPY_SOURCE};
     b[1].Transition={a.raw->image.Get(),0,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST};
+    a.raw->timer.start(dev,list);
     list->ResourceBarrier(2,b);
     D3D12_TEXTURE_COPY_LOCATION from{},to{};
     from.pResource=src;to.pResource=a.raw->image.Get();
@@ -167,6 +170,7 @@ inline void captureRaw(ID3D12GraphicsCommandList* list,ID3D12Device* dev,ID3D12R
     list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
     for(auto& x:b)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
     list->ResourceBarrier(2,b);
+    a.raw->timer.stop(list);
     a.snapshotDraw=a.draws;
     ++silhouette::copies;
 }

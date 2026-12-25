@@ -1,7 +1,7 @@
 name: Universal FrameWarp
 on:
   push:
-    branches: [feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth, fix/framewarp-near-border, diag/framewarp-gun-depth, diag/framewarp-native-depth]
+    branches: [feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth, fix/framewarp-near-border, diag/framewarp-gun-depth, diag/framewarp-native-depth, diag/framewarp-depth-validation]
     paths: ['framewarp/**', '.github/workflows/framewarp.yml']
   workflow_dispatch:
 permissions:
@@ -75,7 +75,7 @@ jobs:
           Get-FileHash bin/*.addon64 | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: FrameWarp-Native-Depth-x64
+          name: FrameWarp-Depth-Validation-x64
           path: base/bin/
           retention-days: 7
           if-no-files-found: error

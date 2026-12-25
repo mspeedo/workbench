@@ -8,7 +8,7 @@
                 ComPtr<ID3D12PipelineState> measure;
                 if(FAILED(dev->CreateComputePipelineState(&pd,IID_PPV_ARGS(&measure))))return 1;
                 D3D12_DESCRIPTOR_HEAP_DESC hd{};
-                hd.NumDescriptors=12;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+                hd.NumDescriptors=16;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
                 ComPtr<ID3D12DescriptorHeap> heap;
                 if(FAILED(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&heap))))return 1;
                 auto buffer=[&](D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state, ID3D12Resource** dest){
@@ -69,6 +69,16 @@
                     v.Format=i?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
                     dev->CreateShaderResourceView(i==0?p->raw->image.Get():i==1?p->image.Get():nullptr,&v,cpu);cpu.ptr+=stride;
                 }
+                pd.CS={validate->GetBufferPointer(),validate->GetBufferSize()};
+                ComPtr<ID3D12PipelineState> candidate;
+                if(FAILED(dev->CreateComputePipelineState(&pd,IID_PPV_ARGS(&candidate))))return 1;
+                for(unsigned i=0;i<4;i++){
+                    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+                    v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
+                    v.Format=i==0?DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:i==3?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_R32_FLOAT;
+                    dev->CreateShaderResourceView(i==0?p->raw->image.Get():i==3?p->image.Get():nullptr,&v,cpu);cpu.ptr+=stride;
+                }
                 list->CopyBufferRegion(bins.Get(),0,zeros.Get(),0,gd::bytes);
                 b.Transition.pResource=bins.Get();
                 b.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;
@@ -88,6 +98,18 @@
                 list->SetComputeRootDescriptorTable(1,gpu);
                 list->SetComputeRoot32BitConstants(0,3,rawParams,13);
                 list->Dispatch(4,4,1);
+                gpu.ptr+=4*stride;
+                list->SetPipelineState(candidate.Get());
+                list->SetComputeRootDescriptorTable(1,gpu);
+                struct {UINT sw,sh,w,h;float near_o,far_o;UINT offset,verify;float linA,linB;}
+                    args{64,64,64,64,.875f,100,gd::validationBase,0,0,.03025f};
+                list->SetComputeRoot32BitConstants(0,10,&args,0);
+                sil::Timer testTimer;
+                testTimer.start(dev.Get(),list.Get());
+                list->Dispatch(4,4,1);
+                testTimer.stop(list.Get());testTimer.clockRate(present.Get());
+                list->SetComputeRoot32BitConstant(0,1,7);
+                list->Dispatch(4,4,1);
                 b.Transition.StateBefore=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                 b.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
                 list->ResourceBarrier(1,&b);
@@ -100,7 +122,11 @@
                 auto h=static_cast<const uint32_t*>(ptr);
                 gd::Series series;
                 const auto* raw=h+gd::baseWords;
-                const bool valid=raw[r2w::depth_range::bins+960]==1024 && raw[2*r2w::depth_range::bins+960]==1024 &&
+                const auto* cv=h+gd::validationBase;
+                std::printf("DepthCheck test native=%u pixels=%u invalid=%u remap=%u labeled=%u mismatch=%u gpu=%.5f ms\n",
+                    cv[0],cv[1],cv[2],cv[4],cv[5],cv[6],testTimer.ms());
+                const bool valid=cv[0]==88 && cv[1]==1860 && !cv[2] && (cv[4]==50 || cv[4]==51) &&
+                    cv[5]==1800 && cv[6]==1800 && testTimer.ms()>=0 && raw[r2w::depth_range::bins+960]==1024 && raw[2*r2w::depth_range::bins+960]==1024 &&
                     raw[r2w::depth_range::bins+305]==1024 && raw[2*r2w::depth_range::bins+305]==1024 && series.add(h) && h[87]==2048 && h[gd::bins+87]==1860 &&
                     h[2*gd::bins+87]==2048 && h[3*gd::bins+87]==1860 &&
                     h[4*gd::bins]==930 && h[4*gd::bins+1]==930 &&
