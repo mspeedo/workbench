@@ -1198,12 +1198,11 @@ edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
 
-# Diagnostic branch only. Reuse the sight pass' bytecode hash function.
+# Reuse the sight pass' bytecode hash function.
 for name in ("weapon_probe.h","weapon_probe.inc"):
     Path("src",name).write_text(insert(name),encoding="utf-8")
 cp_after("main.cpp",'#include "cp_holo.inc"', '#include "weapon_probe.inc"')
 cp_after("main.cpp",'    f8_down = down;', '    weapon_probe::tick(game_in_foreground());')
-cp_after("main.cpp",'    // Main settings','    weapon_probe::panel();')
 cp_after("main.cpp",'            cp_sight::events(true);','            weapon_probe::events(true);')
 cp_after("main.cpp",'            cp_sight::events(false);','            weapon_probe::events(false);')
 
@@ -1216,46 +1215,23 @@ cp_after("warp.cpp","    cp_holo::Ref holo[2];","    silhouette::Ref silhouettes
 cp_after("warp.cpp","    cp_holo::release();","    silhouette::release();")
 for pad in ("    ","        "):
     cp_after("warp.cpp","\n"+pad+"for (auto& layer:s.holo) layer.reset();",pad+"for(auto& layer:s.silhouettes)layer.reset();")
-warp("""        L->DrawInstanced(3, 1, 0, 0);
-        if (sampleSource) barrier""","""        L->DrawInstanced(3, 1, 0, 0);
-        if(silhouette::enabled.load() && p.by_index && g_fg.on && !big_ui){
-            const auto token=p.present_index-(p.generated?1u:0u);
-            const auto count=silhouette::pick(queue->get_native(),token,s.silhouettes);
-            if(count){
-                const UINT table=kMaskProbeBase+UINT(p.slot_index)*kPSlotDescriptors;
-                const UINT indices[]={0,1,2,4,5,6,8};
-                for(unsigned i=0;i<7;++i)
-                    write_srv(table+indices[i],i<count?s.silhouettes[i]->image.Get():nullptr,DXGI_FORMAT_R8_UNORM);
-                L->SetPipelineState(g_dev.pso_blit.Get());
-                set_blit_params(L,77,0,w,h,s.matrix.Get(),gpu_at(table));
-                L->DrawInstanced(3,1,0,0);
-            }
-        }
-        if (sampleSource) barrier""")
-# Only the normal blit receives debug view 77. A separate table leaves the
-# game's composition, reticle, markers and NoWarpMask untouched.
-edit("shaders.h","""[RootSignature(RS)]
-float4 ps_main(V i) : SV_Target
-{
-    const int3 p = int3(i.pos.xy, 0);
-    float4 c = 0;""","""Texture2D<float> mask5 : register(t5);
-Texture2D<float> mask6 : register(t6);
-[RootSignature(RS)]
-float4 ps_main(V i) : SV_Target
-{
-    [branch] if(debug_view==77u){
-        if(i.pos.y < 24 && abs(i.pos.x - size.x*0.5)<24)
-            return i.pos.x<size.x*0.5 ? float4(.54,.04,.54,1) : float4(.04,.54,.54,1);
-        uint w,h;
-        warped.GetDimensions(w,h);
-        int3 q=int3(i.pos.xy*float2(w,h)/size,0);
-        float v=max(max(warped.Load(q).r,ui.Load(q).r),max(mask.Load(q),prior_or_scene.Load(q).r));
-        v=max(v,max(marker_hud.Load(q).r,max(mask5.Load(q),mask6.Load(q))));
-        clip(v-0.2);
-        return v>0.75 ? float4(.54,.04,.54,1) : float4(.04,.54,.54,1);
-    }
-    const int3 p = int3(i.pos.xy, 0);
-    float4 c = 0;""")
+cp_after("warp.cpp","struct Prep {","    uint64_t maskQueue=0;")
+cp_after("warp.cpp","    p.trace=present_trace.row;","    p.maskQueue=queue->get_native();")
+# Keep the larger table local to the weapon pass. Other compute pipelines retain their original layout.
+edit("shaders.h","constexpr const char* kNearMask = R2W_CS_RS","""constexpr const char* kNearMask =
+    "#define RS \\"RootConstants(num32BitConstants=32, b0), DescriptorTable(SRV(t0, numDescriptors=8)), DescriptorTable(UAV(u0, numDescriptors=4))\\"\\n" """)
+warp("cs_rs, gfx_rs;", "cs_rs, near_rs, gfx_rs;")
+cp_after("warp.cpp","    g_dev.cs_rs.Reset();","    g_dev.near_rs.Reset();")
+cp_after("warp.cpp",'        return fail("CreateRootSignature (compute)", hr);',
+"""    if (FAILED(hr = dev->CreateRootSignature(0, g_blobs.near_mask->GetBufferPointer(), g_blobs.near_mask->GetBufferSize(),
+                                             IID_PPV_ARGS(&g_dev.near_rs))))
+        return fail("CreateRootSignature (weapon mask)", hr);""")
+warp("        d.pRootSignature = g_dev.cs_rs.Get();","        d.pRootSignature = cs == g_blobs.near_mask.Get() ? g_dev.near_rs.Get() : g_dev.cs_rs.Get();")
+edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",
+"""    ComPtr<ID3D12RootSignature> near_rs;
+    if(FAILED(dev->CreateRootSignature(0,near_mask->GetBufferPointer(),near_mask->GetBufferSize(),IID_PPV_ARGS(&near_rs))))return 1;
+    ID3DBlob* cs[] = {""")
+edit("../tools/check_shaders.cpp","        d.pRootSignature = cs_rs.Get();","        d.pRootSignature = b == near_mask.Get() ? near_rs.Get() : cs_rs.Get();")
 
 # Build mask shaders alongside the addon and validate real D3D12 pipeline creation.
 Path("src/probe_pso.h").write_text(insert("probe_pso.h"),encoding="utf-8")
@@ -1298,7 +1274,7 @@ edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    {
             if(!p || !clear || p->ready())return 1;
             D3D12_RESOURCE_BARRIER b{};
             b.Transition.pResource=p->image.Get();
-            b.Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            b.Transition.StateBefore=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             b.Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
             list->ResourceBarrier(1,&b);
             const float color[4]={1,0,0,0};
@@ -1306,15 +1282,13 @@ edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    {
             std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
             list->ResourceBarrier(1,&b);
             if(FAILED(list->Close()) || !sil::arm(key,render.Get()))return 1;
-            sil::allowRecent=false;
-            if(sil::pick(display,t,picked))return 1;
+            if(sil::pick(display,t,picked) && picked[0]==p)return 1;
             render->ExecuteCommandLists(1,batch);
             if(t%2)sil::complete(render.Get(),1,batch);
             else sil::resetList(key);
             if(!p->value || FAILED(p->fence->SetEventOnCompletion(p->value,nullptr)))return 1;
             if(sil::pick(display,t,picked)!=1 || picked[0]!=p)return 1;
-            if(sil::pick(display,t+1,picked))return 1;
-            sil::allowRecent=true;
+            if(sil::pick(display,t-1,picked) && picked[0]==p)return 1;
             if(sil::pick(display,t+1,picked)!=1 || picked[0]!=p)return 1;
             if(sil::pick(display,t+4,picked))return 1;
             picked[0].reset();

@@ -29,7 +29,6 @@ inline std::atomic<unsigned> candidates{0},noCamera{0},noPSO{0},submittedCount{0
 inline std::mutex lock;
 inline Ref pool[32];
 inline std::atomic<unsigned> generation{1},signals{0},lateSignals{0},errors{0},recent{0},waiting{0};
-inline std::atomic<bool> allowRecent{true};
 inline std::atomic<unsigned> pendingCount{0};
 // ReShade's execute event precedes the native submission. It can only arm
 // a recording. Signal *after* ExecuteCommandLists returns on the producer.
@@ -108,7 +107,7 @@ inline Ref target(ID3D12Device* dev,uint64_t list,uint32_t token,unsigned w,unsi
         d.SampleDesc.Count=1;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         D3D12_CLEAR_VALUE cv{};cv.Format=d.Format;
         if(FAILED(dev->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,&cv,IID_PPV_ARGS(p->image.GetAddressOf()))))return {};
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,&cv,IID_PPV_ARGS(p->image.GetAddressOf()))))return {};
         D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.NumDescriptors=1;hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
         if(FAILED(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(p->heap.GetAddressOf()))))return {};
         dev->CreateRenderTargetView(p->image.Get(),nullptr,p->heap->GetCPUDescriptorHandleForHeapStart());
@@ -124,24 +123,22 @@ inline unsigned pick(uint64_t queue,uint32_t token,Ref (&out)[7]){
     unsigned n=0;
     const auto now=qpc_now();
     const auto session=generation.load();
-    int64_t newest=0;
-    uint32_t use=token;
+    // Prefer a complete token. Mixing poses or accepting a partially submitted
+    // set can expose a hand or the gun for a single generated frame.
     bool exact=false;
-    for(const auto& p:pool){
-        if(!p || p->session!=session || qpc_ms(now-p->stamp)>150.)continue;
-        if(!p->ready()){if(p->token==token)++waiting;continue;}
-        if(p->token==token){exact=true;use=token;break;}
-        // Diagnosis only: a recently completed prior pose can be shown if
-        // the exact one is unavailable. Never apply it to protection.
-        if(allowRecent.load() && uint32_t(token-p->token)<=3 &&
-           qpc_ms(now-p->stamp)<90. && p->stamp>newest){
-            use=p->token;newest=p->stamp;
+    for(unsigned age=0;age<=3;++age){
+        bool usable=true;
+        for(const auto& p:pool){
+            if(!p || p->session!=session || p->token!=token-age ||
+               qpc_ms(now-p->stamp)>(age ? 90. : 150.))continue;
+            if(!p->ready()){usable=false;++waiting;break;}
+            if(n==7 || (n && (p->w!=out[0]->w || p->h!=out[0]->h))){
+                usable=false;++overflow;break;
+            }
+            out[n++]=p;
         }
-    }
-    if(exact || newest)for(const auto& p:pool){
-        if(!p || p->session!=session || p->token!=use || !p->ready() || qpc_ms(now-p->stamp)>150.)continue;
-        if(n==7){++overflow;break;}
-        if(!n || (p->w==out[0]->w && p->h==out[0]->h))out[n++]=p;
+        if(usable && n){exact=age==0;break;}
+        while(n)out[--n].reset();
     }
     if(!n)++miss;
     else if(exact)++shown;

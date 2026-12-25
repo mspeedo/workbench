@@ -38,10 +38,6 @@ bool is_driving();
 bool is_camera_animated();
 // Smooth [0..1] warp & Draw Ahead scale that ramps cleanly to 0 during climbing/rolling/look-locked animations.
 float warp_scale();
-// Live per-weapon + hand screen-space bounding box and dynamic depth limit (Option A).
-// Returns true when active; out_empty=true means holstered (protect 0 pixels).
-bool weapon_bounds(float vfov_rad, float aspect, float max_limit,
-                   float& u0, float& v0, float& u1, float& v1, float& zmax, bool& out_empty);
 // Called on the present thread, including skipped vehicle frames.
 bool update_marker_capture(bool driving);
 void request_marker_reset();
@@ -64,12 +60,6 @@ struct Status {
     uint64_t gun_held = 0;
     int marker_state = 0;
     uint32_t marker_last_count = 0;
-    bool weapon_bounds_hooked = false;
-    bool weapon_bounds_active = false;
-    bool weapon_bounds_holstered = false;
-    float weapon_bounds_zmax = 0.0f;
-    float weapon_bounds_len = 0.0f;
-    float weapon_bounds_box[4]{0.0f, 0.0f, 1.0f, 1.0f};
 };
 
 Status status();

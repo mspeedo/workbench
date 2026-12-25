@@ -27,23 +27,6 @@ int main() {
         hand=gun;hand.z=1;assert(!plane(hand));
         hand=gun;hand.rt=3;assert(!plane(hand));
         gun.lo=0;assert(!plane(gun));
-        Key k{};
-        k.vs=8;k.ps=9;k.n=500;k.first=23;k.lo=906000;k.hi=1000000;k.indexed=1;
-        assert(k.custom());
-        Rule r{k,Range};
-        assert(r.matches(k));
-        auto b=k;b.first++;
-        assert(!r.matches(b));
-        r.scope=Count;assert(r.matches(b));
-        b.n++;assert(!r.matches(b));
-        r.scope=Pair;assert(r.matches(b));
-        b.vs++;assert(!r.matches(b));
-        r.scope=Pixel;assert(r.matches(b));
-        b.lo=0;assert(!b.custom() && !r.matches(b));
-        b=k;b.ps++;r.scope=Vertex;assert(r.matches(b));
-        b.ds++;assert(!r.matches(b));
-        b=k;b.indexed=0;assert(!r.matches(b));
-        k.ps=0;r={k,Pixel};assert(!r.matches(k));
     }
     {
         using namespace r2w::cp_tracking;
@@ -700,13 +683,6 @@ int main() {
     // FreshMouse lead cancellation, live look/ADS zoom sensitivity, and 3rd-person orbit.
     {
         using namespace r2w::cp_math;
-        // Short weapons can tighten the range. Long attachments, the
-        // safety margin and the rig minimum must all obey the slider.
-        assert(weapon_depth_limit(2.4f, 1.5f) == 1.5f);
-        assert(weapon_depth_limit(0.95f, 1.f) == 1.f);
-        assert(weapon_depth_limit(0.9f, 0.05f) == 0.05f);
-        assert(weapon_depth_limit(0.9f, 0.f) == 0.f);
-        assert(std::fabs(weapon_depth_limit(0.6f, 1.5f) - 0.7f) < 1e-6f);
         // Identity REDengine Z-up quaternion: right=(1,0,0), fwd=(0,1,0), up=(0,0,1).
         const double id[4] = {0.0, 0.0, 0.0, 1.0};
         const Axes a0 = axes_from_quat(id);

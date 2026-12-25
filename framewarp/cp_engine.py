@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc", "cp_weapon.inc"]:
+for name in ["cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -30,7 +30,6 @@ cp_after("settings.h", "    bool cp_hud = false;",
     bool cp_gun_still = true;
     bool cp_native_look = true;
     bool cp_pause_driving = true;
-    bool cp_weapon_bounds = true;
     int near_exclude_dilate = 0;""")
 cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
 """    f("CyberpunkReticleFix", s.cp_reticle);
@@ -41,7 +40,6 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);
     f("CyberpunkPauseDriving", s.cp_pause_driving);
-    f("CyberpunkWeaponBounds", s.cp_weapon_bounds);
     f("NearExclusionDilate", s.near_exclude_dilate);""")
 cp_after("settings.cpp", "    s.fg_max_ms = std::clamp(s.fg_max_ms, 0, 17);",
          """    s.cp_draw_ahead = std::clamp(s.cp_draw_ahead, 0.0f, 1.5f);
@@ -86,7 +84,6 @@ edit("main.cpp",
                 s.cp_gun_still = true;
                 s.cp_native_look = true;
                 s.cp_pause_driving = true;
-                s.cp_weapon_bounds = true;
                 s.edge_blur = 1.0f;
                 s.side_bars = 0;
                 s.near_exclude = 1.50f;
@@ -131,16 +128,12 @@ edit("main.cpp",
                 }
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Automatically rotates Cyberpunk's world camera ahead using measured pipeline reach (100%) so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges.");
-            ImGui::BeginDisabled(s.cp_draw_ahead < 0.005f);
-            changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering planes (plane 2 & plane 3) to the un-predicted game rotation so the gun, arms, and weapon attachments stay rock-steady while the world renders ahead.");
-            ImGui::EndDisabled();
+            changed(ImGui::Checkbox("Weapon protection", &s.cp_gun_still));
+            ImGui::SetItemTooltip("Keeps guns and hands steady during Draw Ahead and protects their silhouettes during Frame Warp. First-person near exclusion is the backup when no usable mask is available.");
             changed(ImGui::Checkbox("Live look & ADS zoom sensitivity", &s.cp_native_look));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
             changed(ImGui::Checkbox("Pause Frame Warp in vehicles", &s.cp_pause_driving));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
-            changed(ImGui::Checkbox("Dynamic weapon bounds", &s.cp_weapon_bounds));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracks the weapon and hands to narrow the protected area and depth. First-person near exclusion sets the maximum distance, including the border. Uses static near exclusion if tracking is unavailable.");
             const cp_engine::Status cs = cp_engine::status();
             if (cs.is_cyberpunk) {
                 if (!cs.native_build) ImGui::TextWrapped("Unverified game build. Native camera, look and marker hooks disabled. See ReShade.log.");
@@ -154,19 +147,6 @@ edit("main.cpp",
                     ImGui::TextDisabled("Reach %.1f ms | Ahead frames %llu | Gun stabilized %llu | Zoom %.2fx",
                         cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
                         static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
-                }
-                if (s.cp_weapon_bounds) {
-                    if (!cs.weapon_bounds_hooked)
-                        ImGui::TextDisabled("Weapon bounds: unavailable");
-                    else if (!cs.weapon_bounds_active)
-                        ImGui::TextDisabled("Weapon bounds: waiting for player rig (using static near exclusion)");
-                    else if (cs.weapon_bounds_holstered)
-                        ImGui::TextDisabled("Weapon bounds: holstered (0%% screen protected)");
-                    else
-                        ImGui::TextDisabled("Weapon bounds: z=%.2fm | gun %.2fm | box %.0f-%.0f%% x %.0f-%.0f%%",
-                            cs.weapon_bounds_zmax, cs.weapon_bounds_len,
-                            cs.weapon_bounds_box[0] * 100.0f, cs.weapon_bounds_box[2] * 100.0f,
-                            cs.weapon_bounds_box[1] * 100.0f, cs.weapon_bounds_box[3] * 100.0f);
                 }
                 ImGui::TextDisabled("World markers: %s | Regions %u",
                     cs.marker_state == 2 ? (s.cp_hud_fix ? "OK" : "off") :
@@ -226,15 +206,16 @@ edit("main.cpp",
         changed(ImGui::SliderInt("HUD border (pixels)", &s.hud_dilate, 0, 4, "%d", 0));
         changed(ImGui::SliderFloat("Largest HUD share of the screen", &s.hud_max_coverage, 0.05f, 1.0f, "%.2f", 0));
         ImGui::EndDisabled();
-        changed(ImGui::Checkbox("Keep the first-person weapon in place (depth from DLSS)", &s.weapon_mask));
-        if (s.cp_hud) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Near exclusion + Cyberpunk weapon plane)"); }
-        ImGui::BeginDisabled(!s.weapon_mask);
-        changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
-        ImGui::EndDisabled();''')
+        if (!(s.cp_hud && cp_engine::is_cyberpunk())) {
+            changed(ImGui::Checkbox("Keep the first-person weapon in place (depth from DLSS)", &s.weapon_mask));
+            ImGui::BeginDisabled(!s.weapon_mask);
+            changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
+            ImGui::EndDisabled();
+        }''')
 
 cp_after("main.cpp",
          '        changed(ImGui::SliderFloat("First-person near exclusion", &s.near_exclude, 0.0f, 2.0f, s.near_exclude < 0.01f ? "off" : "%.2f units", 0));',
-"""        ImGui::BeginDisabled(s.near_exclude < 0.01f);
+"""        ImGui::BeginDisabled(s.near_exclude < 0.01f && !(s.cp_hud && s.cp_gun_still && cp_engine::is_cyberpunk()));
         changed(ImGui::SliderInt("Near exclusion border (pixels)", &s.near_exclude_dilate, 0, 8, s.near_exclude_dilate ? "%d px" : "off", ImGuiSliderFlags_AlwaysClamp));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Expands the first-person weapon/hand exclusion mask outward to absorb upscaled depth and anti-aliased silhouette edges.");
         ImGui::EndDisabled();""")
@@ -498,7 +479,16 @@ edit("shaders.h", """    if (gi == 0) g_count = 0;
         if (a > 0) InterlockedAdd(g_count, 1);
     }""")
 
-# Configurable 0-8 px separable shared-memory dilation + dynamic per-weapon UV box & depth limit in kNearMask.
+edit("main.cpp", '        ImGui::TextDisabled("First-person cameras only: what is nearer (hands, weapon) is not warped. Game units, usually metres.");',
+"""        if (s.cp_hud && cp_engine::is_cyberpunk())
+            ImGui::TextDisabled("Weapon protection uses this distance only as a backup. Zero disables the backup. Border applies to both masks.");
+        else ImGui::TextDisabled("First-person cameras only: what is nearer (hands, weapon) is not warped. Game units, usually metres.");""")
+
+# Bind the depth fallback or up to seven captured layers in the existing dilation dispatch.
+warp("    p.masked = g_settings.weapon_mask && p.depth_tex != nullptr;",
+"""    const bool cpWeapons = g_settings.cp_hud && cp_engine::is_cyberpunk();
+    const bool genericWeapon = !cpWeapons && g_settings.weapon_mask;
+    p.masked = genericWeapon && p.depth_tex != nullptr;""")
 warp("""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude > 0.0f && p.depth_source != DepthSource::none &&
         first_person()) {
         write_srv(base + kMaskSrv + 0, depth_target, kWarpDepthFormat);
@@ -516,39 +506,34 @@ warp("""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude 
         barrier(L, mask_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
         p.masked = true;
     }""",
-"""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude > 0.0f && p.depth_source != DepthSource::none &&
-        first_person()) {
-        float wb_u0 = 0.0f, wb_v0 = 0.0f, wb_u1 = 1.0f, wb_v1 = 1.0f;
-        const float max_depth = g_settings.near_exclude;
-        const float border_limit = g_settings.cp_hud && cp_engine::is_cyberpunk() ? max_depth : 0.f;
-        float wb_limit = max_depth;
-        bool wb_empty = false;
-        const float vfov = (p.cam_match && p.cam.vfov > 0.05f && p.cam.vfov < 3.0f) ? p.cam.vfov : 1.22f;
-        const float asp = p.h > 0 ? float(p.w) / float(p.h) : (16.0f / 9.0f);
-        if (!cp_engine::weapon_bounds(vfov, asp, max_depth, wb_u0, wb_v0, wb_u1, wb_v1, wb_limit, wb_empty)) {
-            wb_u0 = 0.0f; wb_v0 = 0.0f; wb_u1 = 1.0f; wb_v1 = 1.0f;
-            wb_limit = max_depth;
-            wb_empty = false;
-        }
-        if (!wb_empty) {
-            write_srv(base + kMaskSrv + 0, depth_target, kWarpDepthFormat);
+"""    if (!genericWeapon && (!cpWeapons || g_settings.cp_gun_still) && first_person()) {
+        const bool capture = cpWeapons && p.maskQueue && p.by_index && g_fg.on && silhouette::enabled.load();
+        const unsigned layers = capture ? silhouette::pick(p.maskQueue,
+            p.present_index - (p.generated ? 1u : 0u), s.silhouettes) : 0u;
+        const float limit = g_settings.near_exclude;
+        if (layers || (limit > 0.f && p.depth_source != DepthSource::none)) {
+            const UINT table = kMaskProbeBase + UINT(p.slot_index) * kPSlotDescriptors;
+            write_srv(table, layers ? nullptr : depth_target, kWarpDepthFormat);
+            for (unsigned i=0; i<7; ++i)
+                write_srv(table+1+i, i<layers ? s.silhouettes[i]->image.Get() : nullptr, DXGI_FORMAT_R8_UNORM);
             struct {
                 uint32_t w, h;
                 float near_o, far_o, limit;
                 uint32_t radius;
                 float border_limit;
-                uint32_t pad;
-                float u0, v0, u1, v1;
-            } c{p.w, p.h, p.near_o, p.far_o, wb_limit,
-                uint32_t(std::clamp(g_settings.near_exclude_dilate, 0, 8)), border_limit, 0,
-                wb_u0, wb_v0, wb_u1, wb_v1};
+                uint32_t count, src_w, src_h;
+            } c{p.w, p.h, p.near_o, p.far_o, limit,
+                uint32_t(std::clamp(g_settings.near_exclude_dilate, 0, 8)), cpWeapons && !layers ? limit : 0.f,
+                layers, layers ? s.silhouettes[0]->w : 0u, layers ? s.silhouettes[0]->h : 0u};
+            L->SetComputeRootSignature(g_dev.near_rs.Get());
             L->SetPipelineState(g_dev.pso_near_mask.Get());
-            L->SetComputeRoot32BitConstants(0, 12, &c, 0);
-            L->SetComputeRootDescriptorTable(1, gpu_at(base + kMaskSrv));
+            L->SetComputeRoot32BitConstants(0, 10, &c, 0);
+            L->SetComputeRootDescriptorTable(1, gpu_at(table));
             L->SetComputeRootDescriptorTable(2, gpu_at(base + kMaskUav));
             barrier(L, mask_target, kAllSrv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             L->Dispatch(gx, gy, 1);
             barrier(L, mask_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
+            L->SetComputeRootSignature(g_dev.cs_rs.Get());
             p.masked = true;
         }
     }""")
@@ -566,7 +551,8 @@ void main(uint3 id : SV_DispatchThreadID)
     const float w = k > 1e-6 ? near_o / k : far_o;
     mask[id.xy] = w < limit ? 1.0 : 0.0;
 }""",
-"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; float border_limit; uint unused; float4 uv_box; };
+"""cbuffer Params : register(b0) { uint2 size; float near_o; float far_o; float limit; uint radius; float border_limit; uint layers; uint2 source_size; };
+Texture2D<float> silhouettes[7] : register(t1);
 Texture2D<float> depth : register(t0);
 RWTexture2D<float> mask : register(u0);
 groupshared uint near_tile[32][32];
@@ -579,8 +565,14 @@ float view_depth(int2 p)
 }
 uint is_near_px(int2 p)
 {
-    const float2 uv = (float2(p) + 0.5) / float2(size);
-    if (uv.x < uv_box.x || uv.x > uv_box.z || uv.y < uv_box.y || uv.y > uv_box.w) return 0u;
+    [branch] if (layers != 0u) {
+        const int2 q = min(int2((float2(p) + 0.5) * float2(source_size) / float2(size)), int2(source_size)-1);
+        float covered = silhouettes[0].Load(int3(q,0));
+        [unroll] for (uint i=1; i<7; ++i) {
+            [branch] if (i < layers) covered = max(covered, silhouettes[i].Load(int3(q,0)));
+        }
+        return covered > 0.0 ? 1u : 0u;
+    }
     return view_depth(p) < limit ? 1u : 0u;
 }
 [RootSignature(RS)]

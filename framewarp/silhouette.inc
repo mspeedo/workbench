@@ -53,15 +53,14 @@ static silhouette::ComPtr<ID3D12PipelineState> makeMask(device* dev,pipeline_lay
     const HRESULT hr=native->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(result.GetAddressOf()));
     cloning=false;
     logf(SUCCEEDED(hr)?Log::info:Log::warning,
-         "WeaponProbe V5 %s native PSO hr=0x%08X %s VS=%zu GS=%zu inputs=%u root=%d samples=%u",
+         "Weapon protection %s native PSO hr=0x%08X %s VS=%zu GS=%zu inputs=%u root=%d samples=%u",
          label,unsigned(hr),dxil?"DXIL":"DXBC",d.VS.BytecodeLength,d.GS.BytecodeLength,
          d.InputLayout.NumElements,int(d.pRootSignature!=nullptr),samples);
     return result;
 }
 static void targets(command_list* cmd,uint32_t n,const resource_view* rt,resource_view ds){
     if(!silhouette::enabled.load() || t_own_commands)return;
-    std::lock_guard<std::mutex> l(dataLock);
-    auto& s=lists[cmd];s.dsv={};
+    auto& s=recording(cmd);s.dsv={};
     if(n!=4 || !rt || !ds.handle)return;
     for(unsigned i=0;i<4;i++){
         if(!rt[i].handle)return;
@@ -85,7 +84,7 @@ static void execute(command_queue* q,command_list* cmd){
     if(t_own_commands || !silhouette::queueId.load())return;
     auto* native=reinterpret_cast<ID3D12CommandQueue*>(q->get_native());
     if(!native || !silhouette::arm(cmd->get_native(),native))return;
-    // Install once, only when this preview actually records its first layer.
+    // Install once, only when the weapon pass actually records its first layer.
     // ID3D12CommandQueue slot 10 is ExecuteCommandLists. Other implementations
     // can still publish completed layers via command-list reset.
     static std::once_flag once;
@@ -93,7 +92,7 @@ static void execute(command_queue* q,command_list* cmd){
         void* entry=(*reinterpret_cast<void***>(native))[10];
         const bool ok=hooks::hook_function(entry,reinterpret_cast<void*>(&afterBatch),
             reinterpret_cast<void**>(&submitOriginal),"WeaponProbe post-submit");
-        logf(Log::info,"WeaponProbe V5 completion path: %s",ok?"producer fence":"reset fence only");
+        logf(Log::info,"Weapon protection completion path: %s",ok?"producer fence":"reset fence only");
     });
 }
 static bool replay(command_list* cmd,const State& s,const Key& k,ID3D12PipelineState* clone,
@@ -116,7 +115,7 @@ static bool replay(command_list* cmd,const State& s,const Key& k,ID3D12PipelineS
     auto rtv=layer->heap->GetCPUDescriptorHandleForHeapStart();
     D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition.pResource=layer->image.Get();b.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    b.Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    b.Transition.StateBefore=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     b.Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
     list->ResourceBarrier(1,&b);
     const float zero[4]={};
