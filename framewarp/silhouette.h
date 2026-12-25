@@ -18,6 +18,7 @@ using Ref=std::shared_ptr<Layer>;
 inline std::atomic<bool> enabled{false};
 inline std::atomic<uint64_t> queueId{0};
 inline std::atomic<unsigned> gun{0},hands{0},shown{0},miss{0},failed{0},overflow{0},unbound{0};
+inline std::atomic<unsigned> candidates{0},noCamera{0},noPSO{0},submittedCount{0},otherQueue{0},badViewport{0};
 inline std::mutex lock;
 inline Ref pool[32];
 inline void release(){
@@ -27,7 +28,10 @@ inline void release(){
 }
 inline void submitted(uint64_t list,uint64_t queue){
     std::lock_guard<std::mutex> l(lock);
-    for(auto& p:pool)if(p && !p->queue && p->list==list)p->queue=queue;
+    for(auto& p:pool)if(p && !p->queue && p->list==list){
+        p->queue=queue;++submittedCount;
+        if(queue!=queueId.load())++otherQueue;
+    }
 }
 inline Ref target(ID3D12Device* dev,uint64_t list,uint32_t token,unsigned w,unsigned h,bool& clear){
     std::lock_guard<std::mutex> l(lock);

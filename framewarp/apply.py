@@ -1254,3 +1254,21 @@ float4 ps_main(V i) : SV_Target
     }
     const int3 p = int3(i.pos.xy, 0);
     float4 c = 0;""")
+
+# Build mask shaders alongside the addon and validate real D3D12 pipeline creation.
+Path("src/probe_pso.h").write_text(insert("probe_pso.h"),encoding="utf-8")
+exec(compile(insert("build_probe.py"),"build_probe.py","exec"))
+edit("../tools/check_shaders.cpp",'#include "../src/cp_holo.h"','#include "../src/cp_holo.h"\n#include "../src/probe_pso.h"')
+edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    for(unsigned family=0;family<2;++family) for(unsigned kind=1;kind<=2;++kind){
+        namespace maskp=r2w::probe_pso;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+        d.pRootSignature=gfx_rs.Get();
+        d.VS=family?maskp::shader(maskp::modern_test):maskp::shader(maskp::legacy_test);
+        if(maskp::modern(d.VS)!=bool(family))return 1;
+        maskp::configure(d,kind,maskp::modern(d.VS));
+        ComPtr<ID3D12PipelineState> maskPSO;
+        hr=dev->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(&maskPSO));
+        std::printf("WeaponProbe PSO family %u kind %u 0x%08X\n",family,kind,unsigned(hr));
+        if(FAILED(hr))return 1;
+    }
+    ID3DBlob* cs[] = {''')

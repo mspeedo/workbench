@@ -5,41 +5,57 @@ static thread_local bool cloning=false;
 static silhouette::ComPtr<ID3D12PipelineState> makeMask(device* dev,pipeline_layout layout,
         uint32_t count,const pipeline_subobject* sub,unsigned kind){
     using T=pipeline_subobject_type;
-    using Microsoft::WRL::ComPtr;
-    const char* source=kind==1?"float main():SV_Target0{return 1.0;}":"float main():SV_Target0{return 0.5;}";
-    HMODULE dll=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if(!dll)return {};
-    auto compile=reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(dll,"D3DCompile"));
-    ComPtr<ID3DBlob> code;
-    const HRESULT hr=compile?compile(source,std::strlen(source),nullptr,nullptr,nullptr,"main","ps_5_1",
-        D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.GetAddressOf(),nullptr):E_FAIL;
-    if(FAILED(hr)){FreeLibrary(dll);return {};}
-    shader_desc ps{};ps.code=code->GetBufferPointer();ps.code_size=code->GetBufferSize();
-    depth_stencil_desc depth{};depth.depth_enable=true;depth.depth_write_mask=false;
-    depth.depth_func=compare_op::equal;depth.stencil_enable=false;
-    blend_desc blend{};blend.blend_enable[0]=false;blend.render_target_write_mask[0]=1;
-    format color=format::r8_unorm;
-    std::vector<pipeline_subobject> desc;
-    bool single=true;
+    auto* native=reinterpret_cast<ID3D12Device*>(dev->get_native());
+    const char* label=kind==1?"gun":"hand";
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+    d.pRootSignature=reinterpret_cast<ID3D12RootSignature*>(layout.handle);
+    std::vector<D3D12_INPUT_ELEMENT_DESC> input;
+    const rasterizer_desc* raster=nullptr;
+    unsigned samples=1;
     for(unsigned i=0;i<count;++i){
-        auto s=sub[i];
-        if(s.type==T::pixel_shader || s.type==T::blend_state || s.type==T::depth_stencil_state ||
-           s.type==T::render_target_formats)continue;
-        if(s.type==T::sample_count && s.count && s.data && *static_cast<const unsigned*>(s.data)!=1)single=false;
-        desc.push_back(s);
+        const auto& s=sub[i];
+        if(!s.count || !s.data)continue;
+        if(s.type==T::vertex_shader || s.type==T::geometry_shader){
+            auto& stage=s.type==T::vertex_shader?d.VS:d.GS;
+            const auto& shader=*static_cast<const shader_desc*>(s.data);
+            stage={shader.code,shader.code_size};
+        }else if(s.type==T::sample_count)samples=*static_cast<const unsigned*>(s.data);
+        else if(s.type==T::rasterizer_state)raster=static_cast<const rasterizer_desc*>(s.data);
+        else if(s.type==T::input_layout){
+            auto elements=static_cast<const input_element*>(s.data);
+            for(unsigned j=0;j<s.count;++j){
+                const auto& e=elements[j];
+                input.push_back({e.semantic?e.semantic:"TEXCOORD",e.semantic?e.semantic_index:e.location,
+                    static_cast<DXGI_FORMAT>(e.format),e.buffer_binding,e.offset,
+                    e.instance_step_rate?D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA:D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                    e.instance_step_rate});
+            }
+        }
     }
-    desc.push_back({T::pixel_shader,1,&ps});
-    desc.push_back({T::depth_stencil_state,1,&depth});
-    desc.push_back({T::blend_state,1,&blend});
-    desc.push_back({T::render_target_formats,1,&color});
-    pipeline p{};
+    if(!native || !d.VS.pShaderBytecode || samples!=1){
+        logf(Log::warning,"WeaponProbe %s unsupported: device=%d VS=%zu samples=%u",label,int(native!=nullptr),d.VS.BytecodeLength,samples);
+        return {};
+    }
+    d.InputLayout={input.data(),UINT(input.size())};
+    const bool dxil=probe_pso::modern(d.VS);
+    probe_pso::configure(d,kind,dxil);
+    if(raster){
+        auto& r=d.RasterizerState;
+        r.CullMode=raster->cull_mode==cull_mode::front?D3D12_CULL_MODE_FRONT:
+            raster->cull_mode==cull_mode::back?D3D12_CULL_MODE_BACK:D3D12_CULL_MODE_NONE;
+        r.FrontCounterClockwise=raster->front_counter_clockwise;
+        r.DepthClipEnable=raster->depth_clip_enable;
+        r.DepthBias=INT(raster->depth_bias);r.DepthBiasClamp=raster->depth_bias_clamp;
+        r.SlopeScaledDepthBias=raster->slope_scaled_depth_bias;
+    }
+    silhouette::ComPtr<ID3D12PipelineState> result;
     cloning=true;
-    bool ok=single && dev->create_pipeline(layout,uint32_t(desc.size()),desc.data(),&p);
+    const HRESULT hr=native->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(result.GetAddressOf()));
     cloning=false;
-    code.Reset();FreeLibrary(dll);
-    if(!ok || !p.handle)return {};
-    ComPtr<ID3D12PipelineState> result;
-    result.Attach(reinterpret_cast<ID3D12PipelineState*>(p.handle));
+    logf(SUCCEEDED(hr)?Log::info:Log::warning,
+         "WeaponProbe V4 %s native PSO hr=0x%08X %s VS=%zu GS=%zu inputs=%u root=%d samples=%u",
+         label,unsigned(hr),dxil?"DXIL":"DXBC",d.VS.BytecodeLength,d.GS.BytecodeLength,
+         d.InputLayout.NumElements,int(d.pRootSignature!=nullptr),samples);
     return result;
 }
 static void targets(command_list* cmd,uint32_t n,const resource_view* rt,resource_view ds){
@@ -68,9 +84,10 @@ static bool replay(command_list* cmd,const State& s,const Key& k,ID3D12PipelineS
     auto* dev=reinterpret_cast<ID3D12Device*>(cmd->get_device()->get_native());
     uint32_t token=0;
     if(!dev || !list || list->GetType()!=D3D12_COMMAND_LIST_TYPE_DIRECT ||
-       !s.dsv.ptr || !s.original || !clone || !camera::cp_frame(token)){
+       !s.dsv.ptr || !s.original || !clone){
         ++silhouette::unbound;return false;
     }
+    if(!camera::cp_frame(token)){++silhouette::noCamera;return false;}
     bool clear=false;
     auto layer=silhouette::target(dev,cmd->get_native(),token,k.w,k.h,clear);
     if(!layer){++silhouette::overflow;return false;}

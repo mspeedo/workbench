@@ -1,6 +1,6 @@
 // Diagnostic draw browser and optional depth-tested silhouette preview.
 #include "silhouette.h"
-#include <d3dcompiler.h>
+#include "probe_pso.h"
 #include "weapon_probe.h"
 #include <map>
 #include <vector>
@@ -99,9 +99,12 @@ static bool direct(command_list* cmd,unsigned indexed,unsigned n,unsigned instan
     k.w=s.w;k.h=s.h;k.lo=s.lo;k.hi=s.hi;
     k.indexed=indexed;k.n=n;k.instances=instances;k.first=first;
     if(m==Silhouette){
-        if(!plane(k) || !silhouette::queueId.load())return false;
+        if(!indexed || !part(k))return false;
+        ++silhouette::candidates;
+        if(!plane(k)){++silhouette::badViewport;return false;}
+        if(!silhouette::queueId.load())return false;
         auto found=clones.find(s.original);
-        if(found==clones.end())return false;
+        if(found==clones.end()){++silhouette::noPSO;return false;}
         auto clone=found->second;
         State saved=s;
         l.unlock();
@@ -202,6 +205,23 @@ static void step(int dir){
     pos=(pos+dir+int(rows.size()))%int(rows.size());
     preview(false);
 }
+static const char* stage(unsigned built){
+    using namespace silhouette;
+    if(!built && failed.load())return "Mask creation failed. Check WeaponProbe V4 HRESULT in ReShade.log.";
+    if(!built)return "Waiting for a known gun or hand shader.";
+    if(!shown.load() && !miss.load())return "Waiting for in-game Frame Warp + MFG blit.";
+    if(!candidates.load())return "No matching draws yet. Equip a weapon in first person.";
+    if(candidates.load()==badViewport.load())return "No matching first-person viewport.";
+    if(!gun.load() && !hands.load()){
+        if(noPSO.load())return "Draw found but its mask pipeline is unavailable.";
+        if(unbound.load())return "Draw found without usable render targets or depth.";
+        if(noCamera.load())return "Draw found without a recent camera token.";
+        return "Waiting for mask recording.";
+    }
+    if(!submittedCount.load())return "Recorded masks waiting for command submission.";
+    if(!shown.load())return otherQueue.load()?"Masks submitted on another queue.":"Waiting for matching presentation token.";
+    return "Mask layers submitted to preview. Check colors on the gun and hands.";
+}
 static void tick(bool focus){
     if(!installed)return;
     std::lock_guard<std::mutex> u(uiLock);
@@ -219,6 +239,17 @@ static void tick(bool focus){
             std::snprintf(status,sizeof(status),"%c: %u direct, %u unique, %u indirect events, %u unknown, %u overflow.",
                 pending==1?'A':'B',dst.draws,unsigned(dst.keys.size()),dst.indirect,dst.unknown,dst.overflow);
             pending=0;rebuild();
+        }
+    }
+    if(mode==Silhouette){
+        static int64_t last=0;
+        if(ms_since(last)>2000.){
+            last=qpc_now();
+            unsigned built;
+            {std::lock_guard<std::mutex> l(dataLock);built=unsigned(clones.size());}
+            using namespace silhouette;
+            logf(Log::info,"WeaponProbe V4 %s built=%u failed=%u draws=%u wrongVP=%u noPSO=%u unbound=%u noCamera=%u gun=%u hands=%u submitted=%u otherQueue=%u matched=%u missing=%u overflow=%u",
+                stage(built),built,failed.load(),candidates.load(),badViewport.load(),noPSO.load(),unbound.load(),noCamera.load(),gun.load(),hands.load(),submittedCount.load(),otherQueue.load(),shown.load(),miss.load(),overflow.load());
         }
     }
     if(!shortcuts)return;
@@ -265,13 +296,16 @@ static void panel(){
         if(show){
             silhouette::gun=0;silhouette::hands=0;silhouette::shown=0;silhouette::miss=0;
             silhouette::overflow=0;silhouette::unbound=0;
-            silhouette::enabled=true;mode=Silhouette;
+            silhouette::candidates=0;silhouette::noCamera=0;silhouette::noPSO=0;
+            silhouette::submittedCount=0;silhouette::otherQueue=0;silhouette::badViewport=0;
+            silhouette::queueId=0;silhouette::enabled=true;mode=Silhouette;
         }
     }
     if(show){
         ImGui::TextWrapped("Magenta = gun, cyan = hands. In-game Frame Warp + MFG required. Preview only. Protection is unchanged.");
         unsigned built;
         {std::lock_guard<std::mutex> l(dataLock);built=unsigned(clones.size());}
+        ImGui::TextWrapped("V4  %s",stage(built));
         ImGui::Text("Mask pipelines %u, failed %u | Gun %u, hands %u",built,silhouette::failed.load(),silhouette::gun.load(),silhouette::hands.load());
         ImGui::Text("Matched %u, missing %u, unbound %u, overflow %u",silhouette::shown.load(),silhouette::miss.load(),silhouette::unbound.load(),silhouette::overflow.load());
     }

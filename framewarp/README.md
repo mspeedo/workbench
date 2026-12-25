@@ -1,6 +1,8 @@
 # Universal FrameWarp + MFG
 ## Cyberpunk 2077 weapon draw probe (diagnostic build)
-### Gun and hand silhouette test
+### Gun and hand silhouette test (V4)
+
+V4 creates native D3D12 mask pipelines using matching DXIL or DXBC bytecode. The Windows build requires both SDK compilers (dxc and fxc). The game needs neither compiler for this mask. The panel reports the last stage reached and ReShade.log includes pipeline creation results and WeaponProbe V4 counters every two seconds while previewing.
 
 Use the in-game FrameWarp path with Frame Generation enabled. Set **First-person near exclusion** to 0 for inspection. Enable **Show gun and hand silhouettes** above the capture controls. This uses the tested shader pairs directly. No scan or pins are needed. Leave the game in focus. Starting a scan, hiding a candidate, using Restore or switching away from the game ends the preview.
 
