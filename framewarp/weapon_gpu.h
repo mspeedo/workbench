@@ -149,7 +149,12 @@ inline void record(ID3D12Device* dev,ID3D12GraphicsCommandList* cmd,ID3D12Resour
     Ref* best=nullptr;
     for(auto& p:pool){
         if(!p){if(!best)best=&p;continue;}
-        if(p->session==session && p->token==token && ms_since(p->stamp)<150.)return;
+        // The game can record several real frames ahead of presentation.
+        // Completion of the producer alone does not mean a token was consumed.
+        if(p->session==session && ms_since(p->stamp)<150.){
+            if(p->token==token)return;
+            if(int32_t(token-p->token)<4)continue;
+        }
         if(p.use_count()!=1 || !p->ready())continue;
         if(!best || (*best && p->stamp<(*best)->stamp))best=&p;
     }

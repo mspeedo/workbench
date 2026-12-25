@@ -1,7 +1,7 @@
 for name in ("weapon_policy.h","weapon_gpu.h","cp_weapon.inc","weapon_mask.inc"):
     Path("src",name).write_text(insert(name),encoding="utf-8")
 cp_after("main.cpp",'#include "cp_holo.inc"','#include "cp_weapon.inc"')
-cp_after("main.cpp",'    f8_down = down;', '    weapon::tick(game_in_foreground());')
+cp_after("main.cpp",'    f8_down = down;', '    if(weapon::installed)weapon::tick(game_in_foreground());')
 for add in ("true","false"):
     cp_after("main.cpp",f"            cp_sight::events({add});",f"            weapon::events({add});")
 cp_after("warp.cpp",'#include "cp_holo.h"','#include "weapon_gpu.h"')

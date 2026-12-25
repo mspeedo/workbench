@@ -39,9 +39,13 @@
         if(FAILED(list->Close()) || !w::arm(reinterpret_cast<uint64_t>(list.Get()),render.Get()) || w::pick(7,1))return 1;
         render->ExecuteCommandLists(1,batch);w::complete(render.Get(),1,batch);
         if(!w::pool[0] || FAILED(w::pool[0]->fence->SetEventOnCompletion(1,nullptr)))return 1;
-        auto sample=w::pick(7,1);
-        if(!sample || w::pick(8,1) || w::pick(7,2))return 1;
         if(FAILED(alloc->Reset()) || FAILED(list->Reset(alloc.Get(),nullptr)))return 1;
+        // A producer can finish and then start the next token before the
+        // previous token has been acquired by the presentation queue.
+        w::pool[0]->stamp=r2w::qpc_now();
+        w::record(dev.Get(),list.Get(),depthImage.Get(),8,64,64,true,1);
+        auto sample=w::pick(7,1);
+        if(!sample || w::pick(8,1) || w::pick(7,2) || !w::pool[1])return 1;
         d.Width=d.Height=1;d.Format=DXGI_FORMAT_R32_FLOAT;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         const auto ua=D3D12_RESOURCE_STATE_UNORDERED_ACCESS,copy=D3D12_RESOURCE_STATE_COPY_SOURCE;
         if(FAILED(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,ua,nullptr,IID_PPV_ARGS(&maskOut))))return 1;
