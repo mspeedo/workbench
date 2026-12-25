@@ -1,4 +1,9 @@
 # Universal FrameWarp + MFG
+## Gun depth diagnostic for Cyberpunk 2077
+Enable FrameWarp, Cyberpunk enhancements, depth and indexed FG in game presentation mode. Under Cyberpunk enhancements click **Measure gun depth**. Close the overlay and hold one pose in gameplay until 15 distinct matching depth frames have been collected. Reopen to review or stop. Capture is opt-in. Repeat for ADS and different weapons. Results also appear as GunDepth in ReShade.log.
+
+Gun Z is the median of 15 per-frame 99.9th percentile readings, rounded into 1 cm bins, after eroding one source texel. With edges includes the silhouette outline. Interior max shows the median of per-frame interior maxima. The gun draw is isolated from hands. This measures the warp depth scale, independently of the slider and rig box. It does not change protection or save a calibration. Compare with the green mask at zero border. A thin attachment may disappear from the interior. Large differences between readings indicate uncertainty. Invalid samples and distances above 3 m are excluded. Fewer than 256 interior pixels or more than 5% overflow relative to valid interior pixels rejects a frame. Only exact depth tokens and up to three complete gun layers are accepted.
+
 
 Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. Place `reflex2warp.addon64` alongside the game executable. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 

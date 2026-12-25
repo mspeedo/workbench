@@ -10,7 +10,25 @@
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
+#include "src/gun_depth.h"
 int main() {
+    {
+        namespace gd=r2w::gun_depth;
+        gd::Series series;
+        uint32_t h[gd::bins*2]{};
+        assert(!series.add(h));
+        h[87]=h[gd::bins+87]=2000;
+        h[124]=h[gd::bins+124]=1;
+        h[205]=20;
+        assert(series.add(h));
+        assert(series.median(series.core)==88 && series.median(series.edge)==206);
+        assert(series.median(series.peak)==125);
+        h[gd::bins*2-1]=120;
+        assert(!series.add(h));
+        h[gd::bins*2-1]=0;
+        for(unsigned j=1;j<gd::goal;++j)assert(series.add(h));
+        assert(!series.add(h) && series.n==15);
+    }
     {
         using namespace r2w::cp_tracking;
         struct SlotTest : HudStamp {

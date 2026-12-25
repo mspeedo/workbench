@@ -1197,3 +1197,90 @@ warp("turn exactly 360 degrees in the game, then press the key again",
 edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
+
+# Reuse the sight pass' bytecode hash function.
+for name in ("weapon_probe.h","weapon_probe.inc"):
+    Path("src",name).write_text(insert(name),encoding="utf-8")
+cp_after("main.cpp",'#include "cp_holo.inc"', '#include "weapon_probe.inc"')
+cp_after("main.cpp",'    f8_down = down;', '    weapon_probe::tick(game_in_foreground());')
+cp_after("main.cpp",'            cp_sight::events(true);','            weapon_probe::events(true);')
+cp_after("main.cpp",'            cp_sight::events(false);','            weapon_probe::events(false);')
+
+for name in ("silhouette.h","silhouette.inc"):
+    Path("src",name).write_text(insert(name),encoding="utf-8")
+cp_after("warp.cpp",'#include "cp_holo.h"','#include "silhouette.h"')
+warp("constexpr UINT kHeapSize = kPresBase + kPSlots * kPSlotDescriptors;", """constexpr UINT kMaskProbeBase = kPresBase + kPSlots * kPSlotDescriptors;
+constexpr UINT kHeapSize = kMaskProbeBase + kSlots * kPSlotDescriptors;""")
+cp_after("warp.cpp","    cp_holo::Ref holo[2];","    silhouette::Ref silhouettes[7];")
+cp_after("warp.cpp","    cp_holo::release();","    silhouette::release();")
+for pad in ("    ","        "):
+    cp_after("warp.cpp","\n"+pad+"for (auto& layer:s.holo) layer.reset();",pad+"for(auto& layer:s.silhouettes)layer.reset();")
+cp_after("warp.cpp","struct Prep {","    uint64_t maskQueue=0;")
+cp_after("warp.cpp","    p.trace=present_trace.row;","    p.maskQueue=queue->get_native();")
+# Build mask shaders alongside the addon and validate real D3D12 pipeline creation.
+Path("src/probe_pso.h").write_text(insert("probe_pso.h"),encoding="utf-8")
+exec(compile(insert("build_probe.py"),"build_probe.py","exec"))
+edit("../tools/check_shaders.cpp",'#include "../src/cp_holo.h"','#include "../src/cp_holo.h"\n#include "../src/probe_pso.h"')
+edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    for(unsigned family=0;family<2;++family) for(unsigned kind=1;kind<=2;++kind){
+        namespace maskp=r2w::probe_pso;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+        d.pRootSignature=gfx_rs.Get();
+        d.VS=family?maskp::shader(maskp::modern_test):maskp::shader(maskp::legacy_test);
+        if(maskp::modern(d.VS)!=bool(family))return 1;
+        maskp::configure(d,kind,maskp::modern(d.VS));
+        ComPtr<ID3D12PipelineState> maskPSO;
+        hr=dev->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(&maskPSO));
+        std::printf("WeaponProbe PSO family %u kind %u 0x%08X\n",family,kind,unsigned(hr));
+        if(FAILED(hr))return 1;
+    }
+    ID3DBlob* cs[] = {''')
+
+# Exercise the producer-to-presenter handoff with independent D3D12 queues.
+edit("../tools/check_shaders.cpp",'#include "../src/probe_pso.h"','#include "../src/probe_pso.h"\n#include "../src/silhouette.h"')
+edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    {
+        namespace sil=r2w::silhouette;
+        D3D12_COMMAND_QUEUE_DESC desc{};
+        ComPtr<ID3D12CommandQueue> render,present;
+        if(FAILED(dev->CreateCommandQueue(&desc,IID_PPV_ARGS(&render))) ||
+           FAILED(dev->CreateCommandQueue(&desc,IID_PPV_ARGS(&present))))return 1;
+        const auto display=reinterpret_cast<uint64_t>(present.Get());
+        sil::Ref picked[7];
+        if(sil::pick(display,100,picked))return 1;
+        for(unsigned t=100;t<180;++t){
+            ComPtr<ID3D12CommandAllocator> allocator;
+            ComPtr<ID3D12GraphicsCommandList> list;
+            if(FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator))) ||
+               FAILED(dev->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&list))))return 1;
+            ID3D12CommandList* batch[]={list.Get()};
+            const auto key=reinterpret_cast<uint64_t>(batch[0]);
+            bool clear=false;
+            auto p=sil::target(dev.Get(),key,t,64,64,clear);
+            if(!p || !clear || p->ready())return 1;
+            D3D12_RESOURCE_BARRIER b{};
+            b.Transition.pResource=p->image.Get();
+            b.Transition.StateBefore=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            b.Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
+            list->ResourceBarrier(1,&b);
+            const float color[4]={1,0,0,0};
+            list->ClearRenderTargetView(p->heap->GetCPUDescriptorHandleForHeapStart(),color,0,nullptr);
+            std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+            list->ResourceBarrier(1,&b);
+            if(FAILED(list->Close()) || !sil::arm(key,render.Get()))return 1;
+            if(sil::pick(display,t,picked) && picked[0]==p)return 1;
+            render->ExecuteCommandLists(1,batch);
+            if(t%2)sil::complete(render.Get(),1,batch);
+            else sil::resetList(key);
+            if(!p->value || FAILED(p->fence->SetEventOnCompletion(p->value,nullptr)))return 1;
+            if(sil::pick(display,t,picked)!=1 || picked[0]!=p)return 1;
+            if(sil::pick(display,t-1,picked) && picked[0]==p)return 1;
+            if(sil::pick(display,t+1,picked))return 1;
+            if(sil::pick(display,t+4,picked))return 1;
+            picked[0].reset();
+        }
+        if(sil::otherQueue!=80 || sil::signals!=80 || sil::lateSignals!=40 || sil::pendingCount)return 1;
+        sil::release();
+        std::puts("WeaponProbe V5: 80 cross-queue mask submissions, fence readiness and reuse passed");
+    }
+    ID3DBlob* cs[] = {''')
+
+exec(compile(insert("gun_apply.py"),"gun_apply.py","exec"))
