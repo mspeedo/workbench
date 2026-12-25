@@ -7,7 +7,7 @@
 
 namespace r2w::gun_depth {
 // Centimetre upper edges 1..300, then overflow (including invalid depth).
-constexpr unsigned bins=301, bytes=2*bins*4, goal=15;
+constexpr unsigned bins=301, bytes=(4*bins+2)*4, goal=15;
 struct Reading {
     unsigned count=0,tail=0,peak=0,overflow=0;
 };
@@ -27,17 +27,19 @@ inline Reading summarize(const uint32_t* h){
     return r;
 }
 struct Series {
-    unsigned n=0,rejected=0;
+    unsigned n=0,rejected=0,cursor=0,current=0;
     std::array<unsigned,goal> core{},edge{},peak{};
     Reading last{};
     bool add(const uint32_t* h){
         const auto all=summarize(h), inner=summarize(h+bins);
-        last=inner;
+        last=inner;current=0;
         if(inner.count<256 || inner.overflow>inner.count/20 || all.count<inner.count){
             ++rejected;return false;
         }
-        if(n>=goal)return false;
-        core[n]=inner.tail;edge[n]=all.tail;peak[n]=inner.peak;++n;
+        current=inner.peak;
+        core[cursor]=inner.tail;edge[cursor]=all.tail;peak[cursor]=inner.peak;
+        cursor=(cursor+1)%goal;
+        if(n<goal)++n;
         return true;
     }
     unsigned median(std::array<unsigned,goal> a)const{
@@ -47,7 +49,11 @@ struct Series {
     }
 };
 inline std::mutex guard;
-inline Series result;
+inline Series result,hands;
+inline unsigned outside=0,tooDeep=0,frames=0;
+inline float activeLimit=0;
+inline int64_t stamp=0;
+inline std::atomic<bool> showHud{true};
 inline std::atomic<bool> running{false};
 inline std::atomic<unsigned> batch{0},depthFrames{0},matched{0},tooMany{0};
 }

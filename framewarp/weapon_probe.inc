@@ -57,7 +57,7 @@ static void init(device* dev,pipeline_layout layout,uint32_t count,const pipelin
             k.z=z.depth_enable?(z.depth_write_mask?2u:1u):0u;
         }
     }
-    if(part(k)!=1)return;
+    if(!part(k))return;
     silhouette::ComPtr<ID3D12PipelineState> clone;
     if(const unsigned kind=part(k)){
         clone=makeMask(dev,layout,count,sub,kind);

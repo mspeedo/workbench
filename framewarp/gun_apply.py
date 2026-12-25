@@ -4,13 +4,21 @@ cp_after("warp.cpp",'#include "silhouette.h"','#include "gun_depth.h"')
 cp_after("warp.cpp","    silhouette::Ref silhouettes[7];","""    struct GunSample {
         ComPtr<ID3D12Resource> hist,readback;
         uint64_t oldFence=0;
-        unsigned batch=0;
+        unsigned batch=0;float cutoff=0;int64_t recorded=0;
         bool pending=false;
     } measure;""")
 cp_after("warp.cpp","        s.stats.Reset();","        s.measure=Slot::GunSample{};")
 warp("bool begin_frame(Prep& p, WarpStatus& st) {",insert("gun_measure.inc")+"\nbool begin_frame(Prep& p, WarpStatus& st) {")
 warp("    read_depth_probes(slot_index, done);","    if(done!=UINT64_MAX)finishGunSample(s);\n    read_depth_probes(slot_index, done);")
-warp("    // 5. Weapon mask from the DLSS depth.",insert("gun_record.inc")+"\n    // 5. Weapon mask from the DLSS depth.")
+cp_after("warp.cpp","    // 5. Weapon mask from the DLSS depth.", "    float measureBox[5]{};")
+cp_after("warp.cpp","        if (!wb_empty) {","""            measureBox[0]=wb_u0;measureBox[1]=wb_v0;measureBox[2]=wb_u1;
+            measureBox[3]=wb_v1;measureBox[4]=wb_limit;""")
+cp_after("warp.cpp","    if (!p.masked) record_character_mask(p, depth_target, mask_target);",insert("gun_record.inc"))
+warp_anchor="void draw_overlay(reshade::api::effect_runtime*) {"
+edit("main.cpp",warp_anchor,insert("gun_live.inc")+"\n"+warp_anchor)
+for action in ("register","unregister"):
+    cp_after("main.cpp","            reshade::"+action+"_overlay(nullptr, &draw_overlay);",
+             "            reshade::"+action+"_event<reshade::addon_event::reshade_overlay>(gun_live_overlay);")
 warp("g_dev.zeros = make_buffer(kStatsBytes,", "g_dev.zeros = make_buffer(kStatsBytes+gun_depth::bytes,")
 warp("std::memset(p, 0, kStatsBytes);","std::memset(p, 0, kStatsBytes+gun_depth::bytes);")
 edit("shaders.h","#undef R2W_CS_RS",'constexpr const char* kGunDepth = R2W_CS_RS R"hlsl(\n'+insert("gun_depth.hlsl")+'\n)hlsl";\n#undef R2W_CS_RS')

@@ -27,16 +27,17 @@
                     barrier(L,m.hist.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
                     L->CopyBufferRegion(m.hist.Get(),0,g_dev.zeros.Get(),0,gd::bytes);
                     barrier(L,m.hist.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                    struct {uint32_t w,h;float near_o,far_o;uint32_t sw,sh,count,buckets;}
-                        c{p.w,p.h,p.near_o,p.far_o,s.silhouettes[0]->w,s.silhouettes[0]->h,n,gd::bins};
+                    struct {uint32_t w,h;float near_o,far_o;uint32_t sw,sh,count,buckets;float bounds[5];}
+                        c{p.w,p.h,p.near_o,p.far_o,s.silhouettes[0]->w,s.silhouettes[0]->h,n,gd::bins,{}};
+                    std::copy_n(measureBox,5,c.bounds);
                     L->SetPipelineState(g_dev.pso_gun.Get());
-                    L->SetComputeRoot32BitConstants(0,8,&c,0);
+                    L->SetComputeRoot32BitConstants(0,13,&c,0);
                     L->SetComputeRootDescriptorTable(1,gpu_at(table));
                     L->SetComputeRootDescriptorTable(2,gpu_at(table+4));
                     L->Dispatch(gx,gy,1);
                     barrier(L,m.hist.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
                     L->CopyBufferRegion(m.readback.Get(),0,m.hist.Get(),0,gd::bytes);
-                    m.pending=true;m.batch=batch;m.oldFence=s.fence_value;
+                    m.recorded=qpc_now();m.cutoff=measureBox[4];m.pending=true;m.batch=batch;m.oldFence=s.fence_value;
                     lastToken=p.present_index;lastBatch=batch;
                     ++gd::matched;
                 }

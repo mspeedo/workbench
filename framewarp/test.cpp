@@ -27,7 +27,12 @@ int main() {
         assert(!series.add(h));
         h[gd::bins*2-1]=0;
         for(unsigned j=1;j<gd::goal;++j)assert(series.add(h));
-        assert(!series.add(h) && series.n==15);
+        assert(series.add(h) && series.n==15);
+        h[gd::bins+124]=0;
+        for(unsigned j=0;j<gd::goal;++j)assert(series.add(h));
+        assert(series.median(series.peak)==88 && series.current==88);
+        h[gd::bins+87]=0;
+        assert(!series.add(h) && series.current==0);
     }
     {
         using namespace r2w::cp_tracking;

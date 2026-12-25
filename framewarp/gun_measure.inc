@@ -10,13 +10,16 @@ static void finishGunSample(Slot& s){
     if(FAILED(m.readback->Map(0,&range,&data)) || !data)return;
     {
         std::lock_guard<std::mutex> l(gd::guard);
-        auto& r=gd::result;
-        if(gd::running.load() && m.batch==gd::batch.load() && r.add(static_cast<const uint32_t*>(data))){
-            if(r.n==gd::goal){
-                gd::running=false;
-                logf(Log::info,"GunDepth batch %u: core %.2fm edges %.2fm interior max %.2fm (%u samples, %u rejected)",
-                    m.batch,r.median(r.core)*.01,r.median(r.edge)*.01,r.median(r.peak)*.01,r.n,r.rejected);
+        if(gd::running.load() && m.batch==gd::batch.load()){
+            const auto* h=static_cast<const uint32_t*>(data);
+            if(ms_since(gd::stamp)>500.){
+                gd::result={};gd::hands={};
             }
+            gd::result.add(h);
+            gd::hands.add(h+2*gd::bins);
+            gd::outside=h[4*gd::bins];gd::tooDeep=h[4*gd::bins+1];
+            gd::activeLimit=m.cutoff;gd::stamp=m.recorded;
+            ++gd::frames;
         }
     }
     D3D12_RANGE none{0,0};

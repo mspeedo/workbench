@@ -1263,6 +1263,11 @@ edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    {
             list->ResourceBarrier(1,&b);
             const float color[4]={1,0,0,0};
             list->ClearRenderTargetView(p->heap->GetCPUDescriptorHandleForHeapStart(),color,0,nullptr);
+            if(t==179){
+                const float hand[4]={.5f,0,0,0};
+                const D3D12_RECT lower={0,32,64,64};
+                list->ClearRenderTargetView(p->heap->GetCPUDescriptorHandleForHeapStart(),hand,1,&lower);
+            }
             std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
             list->ResourceBarrier(1,&b);
             if(FAILED(list->Close()) || !sil::arm(key,render.Get()))return 1;

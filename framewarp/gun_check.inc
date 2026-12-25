@@ -49,8 +49,8 @@
                 list->ResourceBarrier(1,&b);
                 list->SetDescriptorHeaps(1,heap.GetAddressOf());
                 list->SetComputeRootSignature(cs_rs.Get());
-                struct {unsigned w,h;float near_o,far_o;unsigned sw,sh,n,count;} c{64,64,.875f,100,64,64,1,gd::bins};
-                list->SetComputeRoot32BitConstants(0,8,&c,0);
+                struct {unsigned w,h;float near_o,far_o;unsigned sw,sh,n,count;float box[5];} c{64,64,.875f,100,64,64,1,gd::bins,{0,0,.5f,1,.50f}};
+                list->SetComputeRoot32BitConstants(0,13,&c,0);
                 auto gpu=heap->GetGPUDescriptorHandleForHeapStart();
                 list->SetComputeRootDescriptorTable(1,gpu);gpu.ptr+=4*stride;
                 list->SetComputeRootDescriptorTable(2,gpu);
@@ -66,9 +66,11 @@
                 if(FAILED(read->Map(0,nullptr,&ptr)))return 1;
                 auto h=static_cast<const uint32_t*>(ptr);
                 gd::Series series;
-                const bool valid=series.add(h) && h[87]==4096 && h[gd::bins+87]==3844 &&
+                const bool valid=series.add(h) && h[87]==2048 && h[gd::bins+87]==1860 &&
+                    h[2*gd::bins+87]==2048 && h[3*gd::bins+87]==1860 &&
+                    h[4*gd::bins]==930 && h[4*gd::bins+1]==930 &&
                     series.median(series.core)==88 && series.median(series.edge)==88;
                 read->Unmap(0,nullptr);
                 if(!valid)return 1;
-                std::puts("GunDepth GPU test passed: 0.875 m -> 88 cm, 4096 total / 3844 interior");
+                std::puts("GunDepth GPU test passed: 0.875 m -> 88 cm, gun and hands each 1860 interior, 930 outside box, 930 over cutoff");
             }
