@@ -19,6 +19,12 @@
 
 namespace r2w::cp_math {
 
+// Pad the tracked weapon, but never let padding or the minimum rig
+// depth override a shorter user-selected near exclusion distance.
+inline float weapon_depth_limit(float rig_depth, float max_depth) {
+    return std::min(std::max(0.f, max_depth), std::max(0.15f, rig_depth + 0.10f));
+}
+
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDeg2Rad = kPi / 180.0;
 constexpr double kRad2Deg = 180.0 / kPi;

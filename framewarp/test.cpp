@@ -666,6 +666,13 @@ int main() {
     // FreshMouse lead cancellation, live look/ADS zoom sensitivity, and 3rd-person orbit.
     {
         using namespace r2w::cp_math;
+        // Short weapons can tighten the range. Long attachments, the
+        // safety margin and the rig minimum must all obey the slider.
+        assert(weapon_depth_limit(2.4f, 1.5f) == 1.5f);
+        assert(weapon_depth_limit(0.95f, 1.f) == 1.f);
+        assert(weapon_depth_limit(0.9f, 0.05f) == 0.05f);
+        assert(weapon_depth_limit(0.9f, 0.f) == 0.f);
+        assert(std::fabs(weapon_depth_limit(0.6f, 1.5f) - 0.7f) < 1e-6f);
         // Identity REDengine Z-up quaternion: right=(1,0,0), fwd=(0,1,0), up=(0,0,1).
         const double id[4] = {0.0, 0.0, 0.0, 1.0};
         const Axes a0 = axes_from_quat(id);

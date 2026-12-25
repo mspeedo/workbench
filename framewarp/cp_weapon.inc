@@ -631,9 +631,8 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         return true;
     }
 
-    const float cap = std::max(max_limit, 2.2f);
     out_u0 = u0; out_v0 = v0; out_u1 = u1; out_v1 = v1;
-    out_zmax = std::clamp(zmax + 0.10f, 0.15f, cap);
+    out_zmax = cp_math::weapon_depth_limit(zmax, max_limit);
     out_empty = false;
     g_last_active.store(true, std::memory_order_relaxed);
     g_last_holstered.store(false, std::memory_order_relaxed);
