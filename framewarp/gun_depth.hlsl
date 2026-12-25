@@ -8,11 +8,9 @@ Texture2D<float> gun1 : register(t2);
 Texture2D<float> gun2 : register(t3);
 RWByteAddressBuffer hist : register(u0);
 bool gun(int2 p){
-    if(any(p<0) || any(p>=int2(source_size)))return false;
-    float m=gun0.Load(int3(p,0));
-    if(layers>1)m=max(m,gun1.Load(int3(p,0)));
-    if(layers>2)m=max(m,gun2.Load(int3(p,0)));
-    return m>0.75;
+    // Unused layers are null SRVs. Texture.Load also returns zero outside the texture.
+    int3 q=int3(p,0);
+    return max(gun0.Load(q),max(gun1.Load(q),gun2.Load(q)))>0.75;
 }
 [RootSignature(RS)]
 [numthreads(16,16,1)]

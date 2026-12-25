@@ -24,3 +24,5 @@ cp_after("warp.cpp",'    if (FAILED(hr = compute_pso(g_blobs.mask.Get(), g_dev.p
 cp_after("../tools/check_shaders.cpp",'    ok &= compile(kMask, "mask", "main", "cs_5_1", mask);',
          '    ComPtr<ID3DBlob> gunDepth;\n    ok &= compile(kGunDepth,"gun_depth","main","cs_5_1",gunDepth);')
 edit("../tools/check_shaders.cpp","ID3DBlob* cs[] = {sight_pack.Get()", "ID3DBlob* cs[] = {gunDepth.Get(),sight_pack.Get()")
+cp_after("../tools/check_shaders.cpp",'#include "../src/silhouette.h"','#include "../src/gun_depth.h"')
+cp_after("../tools/check_shaders.cpp",'            if(sil::pick(display,t+4,picked))return 1;',insert("gun_check.inc"))
