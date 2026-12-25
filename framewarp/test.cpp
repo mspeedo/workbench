@@ -1,4 +1,5 @@
 #include "src/fg_lead.h"
+#include "src/weapon_policy.h"
 #include <cassert>
 #include <thread>
 #include "src/side_bars.h"
@@ -666,13 +667,18 @@ int main() {
     // FreshMouse lead cancellation, live look/ADS zoom sensitivity, and 3rd-person orbit.
     {
         using namespace r2w::cp_math;
-        // Short weapons can tighten the range. Long attachments, the
-        // safety margin and the rig minimum must all obey the slider.
-        assert(weapon_depth_limit(2.4f, 1.5f) == 1.5f);
-        assert(weapon_depth_limit(0.95f, 1.f) == 1.f);
-        assert(weapon_depth_limit(0.9f, 0.05f) == 0.05f);
-        assert(weapon_depth_limit(0.9f, 0.f) == 0.f);
-        assert(std::fabs(weapon_depth_limit(0.6f, 1.5f) - 0.7f) < 1e-6f);
+        r2w::weapon::Group g;
+        bool reset=false;
+        assert(g.begin(42,1,reset) && reset && !g.change(true));
+        assert(!g.begin(42,1,reset)); // generated frame
+        assert(g.begin(43,1,reset) && !reset); // no capture
+        assert(g.begin(44,1,reset) && !reset && !g.change(true));
+        assert(g.begin(45,1,reset) && !g.change(false));
+        assert(g.begin(46,1,reset) && g.change(true)); // re-equip
+        assert(g.begin(46,2,reset) && reset);
+        assert(g.begin(2,2,reset) && reset);
+        assert(g.begin(UINT32_MAX,3,reset) && reset);
+        assert(g.begin(0,3,reset) && !reset);
         // Identity REDengine Z-up quaternion: right=(1,0,0), fwd=(0,1,0), up=(0,0,1).
         const double id[4] = {0.0, 0.0, 0.0, 1.0};
         const Axes a0 = axes_from_quat(id);
