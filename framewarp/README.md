@@ -1,5 +1,7 @@
 # Universal FrameWarp + MFG
 ## Depth validation build
+**MarginCheck** evaluates 0, 1, 2 and 5 cm in one recording without changing protection. Set Near Exclusion to 1.50 m and border to zero. The test compares the independent native-only depth estimate with the unrounded combined reference, before and after the slider limit. An equal cutoff fails the strict depth test. Negative errors indicate underestimation. Pixel statistics use matched interior samples, while cutoff statistics count paired frames. Check invalid frame counts before drawing conclusions.
+
 Click **Start live depth** in Cyberpunk enhancements. Compare hip fire, ADS, reloads and a long gun or suppressor. Try a nearby wall and distant scenery. **Log checkpoint** saves running totals. **Stop live depth** writes the final DepthCheck summary to ReShade.log. Start again for separate runs.
 
 The native candidate tests [0.9,1] and erodes one pixel at render resolution. It reads distance from the converted depth nearest each native pixel centre. The reference measures individual gun and hand interiors and uses the larger maximum. Both report centimetre bins up to 3 m, independent of slider and border. Only pairs with valid readings for both reference parts are scored. A negative delta means less coverage in depth. Validation does not change protection.

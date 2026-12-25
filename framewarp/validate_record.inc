@@ -1,5 +1,6 @@
                     m.raw.reset();
                     m.token=p.present_index;
+                    m.cap=g_settings.near_exclude;
                     m.remap=false;
                     m.sw=s.silhouettes[0]->w;m.sh=s.silhouettes[0]->h;
                     m.inferred=f.cp_inferred_depth;
@@ -23,6 +24,9 @@
                         L->Dispatch((layer.w+15)/16,(layer.h+15)/16,1);
                         m.timer.stop(L);
                         m.timer.clockRate(reinterpret_cast<ID3D12CommandQueue*>(p.maskQueue));
+                        // Native-only, unlabelled interior maximum, every eligible frame.
+                        L->SetComputeRoot32BitConstant(0,2,7);
+                        L->Dispatch((layer.w+15)/16,(layer.h+15)/16,1);
                         if(m.remap){
                             L->SetComputeRoot32BitConstant(0,1,7);
                             L->Dispatch((layer.w+15)/16,(layer.h+15)/16,1);

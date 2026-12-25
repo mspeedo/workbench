@@ -1,14 +1,14 @@
-for name in ('validate.h','timer.inc','validate_report.inc'):
+for name in ('margin.h','validate.h','timer.inc','validate_report.inc'):
     Path("src",name).write_text(insert(name),encoding="utf-8")
 warp('constexpr UINT kHeapSize = kRangeBase + kSlots * 12;', '''constexpr UINT kValidateBase = kRangeBase + kSlots * 12;
 constexpr UINT kHeapSize = kValidateBase + kSlots * 4;''')
 cp_after("warp.cpp","    bool rawValid=false;","    float rawA=0,rawB=0;")
-cp_after("warp.cpp","                    f.rawToken=p.present_index;f.rawW=ew;f.rawH=eh;",
-         "                    f.rawA=p.cam.lin_a;f.rawB=p.cam.lin_b;")
+cp_after("warp.cpp","                        f.depth_index = p.present_index;",
+         "                        f.rawA=p.cam.lin_a;f.rawB=p.cam.lin_b;")
 cp_after("warp.cpp","    struct GunSample {","""        std::shared_ptr<silhouette::Snapshot> raw;
         silhouette::Timer timer;
         unsigned token=0,sw=0,sh=0;
-        bool remap=false,inferred=false;""")
+        float cap=0;bool remap=false,inferred=false;""")
 warp("                    L->SetPipelineState(g_dev.pso_gun.Get());",insert("validate_record.inc")+"\n                    L->SetPipelineState(g_dev.pso_gun.Get());")
 cp_after("warp.cpp","            ++gd::frames;",insert("validate_read.inc"))
 cp_after("main.cpp","    const auto& h=gd::hands;",insert("validate_ui.inc"))

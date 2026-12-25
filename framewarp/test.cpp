@@ -13,6 +13,26 @@
 #include "src/gun_depth.h"
 int main() {
     {
+        namespace m=r2w::margin;
+        m::Stats dist;
+        for(int i=1;i<=100;++i)dist.add(-.01*i);
+        assert(dist.percentile(95)==95*.01 && dist.percentile(99)==99*.01);
+        m::Run run;
+        std::array<uint32_t,m::words> data{};
+        data[9]=1000;
+        float z=.875f;std::memcpy(&data[8],&z,4);
+        data[15]=100;data[16]=1;data[22+100]=1000;
+        assert(run.add(1,.909f,data.data(),1.5f,true));
+        assert(run.pixels.n==1000 && run.pixels.bias()>429.49);
+        assert(run.trial[2].shortCount==1 && run.trial[3].shortCount==0);
+        run.add(2,.909f,data.data(),.90f,false);
+        assert(run.trial[3].cappedShort==1 && run.trial[3].clipped==1);
+        run.add(3,z,data.data(),1.5f,false);
+        assert(run.trial[0].shortCount==3);
+        assert(run.add(4,.80f,data.data(),1.5f,false) && run.highToken==4);
+        assert(!run.add(5,.80f,nullptr,1.5f,false) && run.missing==1);
+    }
+    {
         r2w::validation::Results s;
         uint32_t v[8]={88,1000,0,0,87,1000,2,20};
         assert(!s.add(1,88,60,v,true));

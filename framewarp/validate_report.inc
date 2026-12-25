@@ -1,6 +1,19 @@
 // Accessed under gun_depth::guard.
 namespace r2w {
 inline void validationReport(const char* reason){
+    const auto& m=margin::run;
+    const auto report=[](const char* which,const margin::Stats& s){
+        logf(Log::info,"MarginCheck %s n=%llu rejected=%llu signedMeanCm=%+.5f MAEcm=%.5f absP95cm=%.3f absP99cm=%.3f worstUnderCm=%.5f worstOverCm=%.5f",
+            which,(unsigned long long)s.n,(unsigned long long)s.invalid,s.bias(),s.mae(),s.percentile(95),s.percentile(99),s.under,s.over);
+    };
+    report("pixels",m.pixels);report("cutoff",m.frames);
+    logf(Log::info,"MarginCheck sampled=%u noSnapshot=%u noRef=%u shortToken=%u highToken=%u latestNative=%.4fm ref=%.4fm cap=%.3fm",
+        m.samples,m.missing,m.noReference,m.worstToken,m.highToken,m.lastPeak,m.lastRef,m.lastCap);
+    for(unsigned i=0;i<4;++i){
+        const auto& t=m.trial[i];
+        logf(Log::info,"MarginCheck pad=%.0fcm shortBeforeCap=%u clipped=%u shortAfterCap=%u maxGapCm=%.4f meanExtraCm=%.4f",
+            100.*margin::pads[i],t.shortCount,t.clipped,t.cappedShort,t.largestGap,m.frames.n?t.extra/m.frames.n:0.);
+    }
     const auto& v=validation::stats;
     logf(Log::info,"DepthCheck %s run=%u token=%u frames=%u paired=%u noSnapshot=%u noRef=%u invalid=%u ref=%ucm native=%ucm MAE=%.3fcm p95=%ucm under>2=%u over>2=%u worstUnder=%ucm@%u worstOver=%ucm@%u",
         reason,gun_depth::batch.load(),v.token,v.total,v.paired,v.noSnapshot,v.noReference,v.unreliable,v.ref,v.value,

@@ -102,12 +102,14 @@
                 list->SetPipelineState(candidate.Get());
                 list->SetComputeRootDescriptorTable(1,gpu);
                 struct {UINT sw,sh,w,h;float near_o,far_o;UINT offset,verify;float linA,linB;}
-                    args{64,64,64,64,.875f,100,gd::validationBase,0,0,.03025f};
+                    args{64,64,64,64,.875f,100,gd::validationBase,0,-.03025f,.03025f};
                 list->SetComputeRoot32BitConstants(0,10,&args,0);
                 sil::Timer testTimer;
                 testTimer.start(dev.Get(),list.Get());
                 list->Dispatch(4,4,1);
                 testTimer.stop(list.Get());testTimer.clockRate(present.Get());
+                list->SetComputeRoot32BitConstant(0,2,7);
+                list->Dispatch(4,4,1);
                 list->SetComputeRoot32BitConstant(0,1,7);
                 list->Dispatch(4,4,1);
                 b.Transition.StateBefore=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -125,7 +127,15 @@
                 const auto* cv=h+gd::validationBase;
                 std::printf("DepthCheck test native=%u pixels=%u invalid=%u remap=%u labeled=%u mismatch=%u gpu=%.5f ms\n",
                     cv[0],cv[1],cv[2],cv[4],cv[5],cv[6],testTimer.ms());
-                const bool valid=cv[0]==88 && cv[1]==1860 && !cv[2] && (cv[4]==50 || cv[4]==51) &&
+                r2w::margin::Run run;
+                run.add(1,r2w::margin::unpack(h[gd::baseWords-1]),cv,1.5f,true);
+                std::printf("MarginCheck GPU n=%llu bias=%.4f MAE=%.4f P99=%.4f under=%.4f ref=%.4f candidate=%.4f\n",
+                    (unsigned long long)run.pixels.n,run.pixels.bias(),run.pixels.mae(),run.pixels.percentile(99),
+                    run.pixels.under,run.lastRef,run.lastPeak);
+                const bool valid=run.pixels.n==1800 && run.pixels.bias() < -66.5 && run.pixels.mae()<66.8 &&
+                    run.pixels.percentile(99)>66.5 && run.pixels.under>66.5 && !run.pixels.over &&
+                    run.lastRef==.875f && run.lastPeak>.332f && run.lastPeak<.335f && run.trial[3].shortCount==1 &&
+                    cv[0]==88 && cv[1]==1860 && !cv[2] && cv[4]==34 &&
                     cv[5]==1800 && cv[6]==1800 && testTimer.ms()>=0 && raw[r2w::depth_range::bins+960]==1024 && raw[2*r2w::depth_range::bins+960]==1024 &&
                     raw[r2w::depth_range::bins+305]==1024 && raw[2*r2w::depth_range::bins+305]==1024 && series.add(h) && h[87]==2048 && h[gd::bins+87]==1860 &&
                     h[2*gd::bins+87]==2048 && h[3*gd::bins+87]==1860 &&

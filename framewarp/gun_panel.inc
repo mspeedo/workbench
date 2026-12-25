@@ -12,7 +12,7 @@
                     ImGui::TextDisabled("Gun draws %u | hand draws %u | no camera %u | pipeline errors %u",
                         silhouette::gun.load(),silhouette::hands.load(),silhouette::noCamera.load(),silhouette::failed.load());
                 }else if(ImGui::Button("Start live depth")){
-                    validation::stats={};
+                    validation::stats={};margin::run={};
                     depth_range::nativeTest={};depth_range::streamTest={};
                     silhouette::copies=0;silhouette::unsupported=0;silhouette::busy=0;
                     gd::result={};gd::hands={};gd::frames=0;gd::stamp=0;

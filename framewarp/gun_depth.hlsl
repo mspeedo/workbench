@@ -48,6 +48,7 @@ void main(uint3 id:SV_DispatchThreadID){
         [unroll] for(int x=-1;x<=1;++x)
             inside=inside && (partAt(p+int2(x,y))==part);
     if(!inside)return;
+    if(bucket<bins-1)hist.InterlockedMax((4*bins+2)*4,asuint(z),unused);
     hist.InterlockedAdd((offset+bins+bucket)*4,1,unused);
     if(part==2 && cutoff>0 && bucket<bins-1){
         float2 uv=(float2(id.xy)+0.5)/float2(size);

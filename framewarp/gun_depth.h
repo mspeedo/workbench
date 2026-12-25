@@ -1,6 +1,7 @@
 #pragma once
 #include "range_test.h"
 #include "validate.h"
+#include "margin.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -9,7 +10,7 @@
 
 namespace r2w::gun_depth {
 // Centimetre upper edges 1..300, then overflow (including invalid depth).
-constexpr unsigned bins=301, baseWords=4*bins+2, validationBase=baseWords+2*depth_range::stride, bytes=(validationBase+8)*4, goal=15;
+constexpr unsigned bins=301, baseWords=4*bins+3, validationBase=baseWords+2*depth_range::stride, bytes=(validationBase+margin::words)*4, goal=15;
 struct Reading {
     unsigned count=0,tail=0,peak=0,overflow=0;
 };
