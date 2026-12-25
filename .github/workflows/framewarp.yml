@@ -1,7 +1,7 @@
 name: Universal FrameWarp
 on:
   push:
-    branches: [feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth]
+    branches: [feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth, diag/framewarp-weapon-draws]
     paths: ['framewarp/**', '.github/workflows/framewarp.yml']
   workflow_dispatch:
 permissions:
@@ -75,7 +75,7 @@ jobs:
           Get-FileHash bin/*.addon64 | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: Universal-FrameWarp-MFG-x64
+          name: FrameWarp-Weapon-Probe-x64
           path: base/bin/
           retention-days: 7
           if-no-files-found: error

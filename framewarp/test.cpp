@@ -1,3 +1,4 @@
+#include "src/weapon_probe.h"
 #include "src/fg_lead.h"
 #include <cassert>
 #include <thread>
@@ -11,6 +12,26 @@
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
 int main() {
+    {
+        using namespace r2w::weapon_probe;
+        Key k{};
+        k.vs=8;k.ps=9;k.n=500;k.first=23;k.lo=906000;k.hi=1000000;k.indexed=1;
+        assert(k.custom());
+        Rule r{k,Range};
+        assert(r.matches(k));
+        auto b=k;b.first++;
+        assert(!r.matches(b));
+        r.scope=Count;assert(r.matches(b));
+        b.n++;assert(!r.matches(b));
+        r.scope=Pair;assert(r.matches(b));
+        b.vs++;assert(!r.matches(b));
+        r.scope=Pixel;assert(r.matches(b));
+        b.lo=0;assert(!b.custom() && !r.matches(b));
+        b=k;b.ps++;r.scope=Vertex;assert(r.matches(b));
+        b.ds++;assert(!r.matches(b));
+        b=k;b.indexed=0;assert(!r.matches(b));
+        k.ps=0;r={k,Pixel};assert(!r.matches(k));
+    }
     {
         using namespace r2w::cp_tracking;
         struct SlotTest : HudStamp {

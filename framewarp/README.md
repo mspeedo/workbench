@@ -1,8 +1,21 @@
 # Universal FrameWarp + MFG
+## Cyberpunk 2077 weapon draw probe (diagnostic build)
+
+This build adds a temporary draw browser in the Frame Warp panel, independent of near exclusion, reticle correction and F8. It identifies candidates by hiding game draws. It does not create a weapon mask or infer ownership from the camera plane. Use the stable build for regular gameplay. The diagnostic build tracks pipeline metadata at startup and can slow recording.
+
+1. Stand facing a patterned wall with no moving NPCs. Keep the camera still. Set **First-person near exclusion** to 0 for comparison. Leave the game in focus.
+2. Holster the weapon, let the animation settle, click **A: Holstered** and close the overlay. Wait five seconds. Equip the weapon, wait for the animation, then repeat with **B: Equipped**. B also works alone. Each capture starts after three seconds and records about 750 ms of command recording, across multiple frames.
+3. Start with **Indexed meshes** and **Absent in A**. Try **Custom viewport depth** if populated. Results prioritize new draws, unusual viewport depth ranges and depth passes. Clear filters if results are missing. A and B counts are totals and can vary with frame rate and scene motion.
+4. Choose **Draw range**, then **Hide selected**. Close the overlay and check the gun, scope, hands, wall and ground. Previous/Next switches a running preview to the next single candidate. Optional Num Lock shortcuts use 4/6 to browse, 5 to hide or restore and 0 to cancel. Preview stops automatically after 15 seconds or on loss of focus. F8 toggles Frame Warp independently.
+5. A draw range matches shader pair, pass metadata, viewport, command kind, count, instances and first index or vertex. If offsets change, try **Count + instances**. **VS + PS**, **Vertex shader** and **Pixel shader** broaden the selection within the same pass metadata and viewport. Shared draws can hide unrelated scenery. The same geometry may require several passes.
+6. Pin useful rules and **Hide pinned together**. Check hip fire, ADS, reload and a different background. Confirm that holstering does not leave missing world geometry. Use **Restore / cancel** to stop. Changing weapons does not clear pins. Only the diagnostic session holds them.
+7. Click **Export list + pins**. Send the WeaponProbe-*.csv beside the add-on, ReShade.log and the row numbers and effects you observed. Rows numbered zero describe pins. Clear filters before export for the full B list. The export contains metadata only. Viewport depth is recorded from the first viewport when available. A negative value means unknown.
+
+Indirect events (including dispatches) are counted separately and cannot be hidden. Unknown includes draws without a recorded shader binding. At most 32768 distinct signatures are kept per capture. Skipping a draw shows its visual contribution, including any downstream effects, and cannot prove an exact silhouette by itself. A depth remap inside a shader need not appear in the viewport. No capture is uploaded automatically.
 
 Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. Place `reflex2warp.addon64` alongside the game executable. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
-Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
+Press **F8** while the game is in the foreground to toggle FrameWarp. MFG remains independent.
 
 ## MFG Unlock
 

@@ -1197,3 +1197,12 @@ warp("turn exactly 360 degrees in the game, then press the key again",
 edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
+
+# Diagnostic branch only. Reuse the sight pass' bytecode hash function.
+for name in ("weapon_probe.h","weapon_probe.inc"):
+    Path("src",name).write_text(insert(name),encoding="utf-8")
+cp_after("main.cpp",'#include "cp_holo.inc"', '#include "weapon_probe.inc"')
+cp_after("main.cpp",'    f8_down = down;', '    weapon_probe::tick(game_in_foreground());')
+cp_after("main.cpp",'    // Main settings','    weapon_probe::panel();')
+cp_after("main.cpp",'            cp_sight::events(true);','            weapon_probe::events(true);')
+cp_after("main.cpp",'            cp_sight::events(false);','            weapon_probe::events(false);')
