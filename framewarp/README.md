@@ -1,7 +1,15 @@
 # Universal FrameWarp + MFG
 ## Cyberpunk 2077 weapon draw probe (diagnostic build)
+### Gun and hand silhouette test
 
-This build adds a temporary draw browser in the Frame Warp panel, independent of near exclusion, reticle correction and F8. It identifies candidates by hiding game draws. It does not create a weapon mask or infer ownership from the camera plane. Use the stable build for regular gameplay. The diagnostic build tracks pipeline metadata at startup and can slow recording.
+Use the in-game FrameWarp path with Frame Generation enabled. Set **First-person near exclusion** to 0 for inspection. Enable **Show gun and hand silhouettes** above the capture controls. This uses the tested shader pairs directly. No scan or pins are needed. Leave the game in focus. Starting a scan, hiding a candidate, using Restore or switching away from the game ends the preview.
+
+Magenta indicates gun geometry and cyan indicates hands. The diagnostic replays matching indexed draws into a separate render target with depth equality testing and depth and stencil writes disabled. The preview draws over the final picture and leaves the protection mask unchanged. The animated scope and sight use separate shaders. A color can cover elements drawn later. Internal resolution edges and differences between real and generated poses are expected. This diagnostic can cost performance.
+
+Check a pistol and a scoped rifle in front of a wall. Try aiming, moving, reloading and holstering. Look for missed parts, wall color, flicker or trailing edges. If blank or intermittent, send a screenshot of the counters and ReShade.log. Pipeline failures, unavailable bindings (including explicit render passes), unmatched frame tokens and layer capacity limits can prevent capture. The preview uses up to seven submitted layers on the presentation queue per token. This is a diagnostic build for Cyberpunk 2077, not a production mask.
+
+
+This build adds a temporary draw browser in the Frame Warp panel, independent of near exclusion, reticle correction and F8. It identifies candidates by hiding game draws. The draw browser is independent of the silhouette test. Use the stable build for regular gameplay. The diagnostic build tracks pipeline metadata at startup and can slow recording.
 
 1. Stand facing a patterned wall with no moving NPCs. Keep the camera still. Set **First-person near exclusion** to 0 for comparison. Leave the game in focus.
 2. Holster the weapon, let the animation settle, click **A: Holstered** and close the overlay. Wait five seconds. Equip the weapon, wait for the animation, then repeat with **B: Equipped**. B also works alone. Each capture starts after three seconds and records about 750 ms of command recording, across multiple frames.

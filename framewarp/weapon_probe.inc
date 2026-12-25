@@ -1,5 +1,6 @@
-// CP2077 draw discovery. No replacement pipelines or retained game resources.
-// Only the explicit preview returns true from direct draw callbacks.
+// Diagnostic draw browser and optional depth-tested silhouette preview.
+#include "silhouette.h"
+#include <d3dcompiler.h>
 #include "weapon_probe.h"
 #include <map>
 #include <vector>
@@ -8,7 +9,7 @@
 namespace r2w::weapon_probe {
 using namespace reshade::api;
 using U=uint64_t;
-struct State {Key pipelineKey; int w=0,h=0,lo=-1,hi=-1;};
+struct State {U original=0; D3D12_CPU_DESCRIPTOR_HANDLE colors[4]{},dsv{}; Key pipelineKey; int w=0,h=0,lo=-1,hi=-1;};
 using Counts=std::map<Key,unsigned>;
 struct Scan {
     Counts keys;
@@ -18,15 +19,16 @@ static std::mutex dataLock,uiLock;
 static std::unordered_map<U,Key> metadata;
 static std::unordered_map<command_list*,State> lists;
 static bool installed=false;
-enum Mode {Idle,Collect,Preview};
+enum Mode {Idle,Collect,Preview,Silhouette};
 static std::atomic<int> mode{Idle};
 static Scan working,base,armed;
 static std::vector<Rule> live,pins;
 static unsigned hits=0;
 static const char* names[]={"Draw range","Count + instances","VS + PS","Vertex shader","Pixel shader"};
 
-static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subobject* sub,pipeline p){
-    if(!p.handle || dev->get_api()!=device_api::d3d12)return;
+#include "silhouette.inc"
+static void init(device* dev,pipeline_layout layout,uint32_t count,const pipeline_subobject* sub,pipeline p){
+    if(cloning || !p.handle || dev->get_api()!=device_api::d3d12)return;
     Key k;
     for(uint32_t i=0;i<count;++i){
         const auto& s=sub[i]; if(!s.data || !s.count)continue;
@@ -43,17 +45,28 @@ static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subob
         }
     }
     if(!k.vs && !k.ps)return;
+    silhouette::ComPtr<ID3D12PipelineState> clone;
+    if(const unsigned kind=part(k)){
+        clone=makeMask(dev,layout,count,sub,kind);
+        if(!clone)++silhouette::failed;
+        logf(Log::info,"WeaponProbe %s mask pipeline %s",kind==1?"gun":"hand",clone?"ready":"failed");
+    }
     std::lock_guard<std::mutex> l(dataLock);
     metadata[p.handle]=k;
+    if(clone)clones.emplace(p.handle,std::move(clone));
 }
 static void destroy(device*,pipeline p){
+    silhouette::ComPtr<ID3D12PipelineState> old;
     std::lock_guard<std::mutex> l(dataLock); metadata.erase(p.handle);
+    auto it=clones.find(p.handle);
+    if(it!=clones.end()){old=std::move(it->second);clones.erase(it);}
 }
 static bool active(){return mode.load(std::memory_order_relaxed)!=Idle && !t_own_commands;}
 static void bind(command_list* cmd,pipeline_stage stage,pipeline p){
     if(!active() || !(unsigned(stage)&unsigned(pipeline_stage::vertex_shader|pipeline_stage::pixel_shader)))return;
     std::lock_guard<std::mutex> l(dataLock);
     auto it=metadata.find(p.handle);
+    lists[cmd].original=p.handle;
     lists[cmd].pipelineKey=it==metadata.end()?Key{}:it->second;
 }
 static void viewportChange(command_list* cmd,uint32_t first,uint32_t n,const viewport* vp){
@@ -61,7 +74,7 @@ static void viewportChange(command_list* cmd,uint32_t first,uint32_t n,const vie
     std::lock_guard<std::mutex> l(dataLock);
     auto& s=lists[cmd];
     s.w=s.h=0;s.lo=s.hi=-1;
-    if(n && vp && vp->width>0 && vp->height>0 && vp->width<=65536 && vp->height<=65536 &&
+    if((mode!=Silhouette || (n==1 && vp && vp->x==0 && vp->y==0)) && n && vp && vp->width>0 && vp->height>0 && vp->width<=65536 && vp->height<=65536 &&
        vp->min_depth>=0 && vp->min_depth<=1 && vp->max_depth>=0 && vp->max_depth<=1){
         s.w=int(vp->width+.5f);s.h=int(vp->height+.5f);
         s.lo=int(vp->min_depth*1000000+.5);s.hi=int(vp->max_depth*1000000+.5);
@@ -71,9 +84,9 @@ static void reset(command_list* cmd){
     if(mode.load()==Idle)return;
     std::lock_guard<std::mutex> l(dataLock);lists.erase(cmd);
 }
-static bool direct(command_list* cmd,unsigned indexed,unsigned n,unsigned instances,unsigned first){
+static bool direct(command_list* cmd,unsigned indexed,unsigned n,unsigned instances,unsigned first,int32_t offset=0,uint32_t startInstance=0){
     if(!active() || !n || !instances)return false;
-    std::lock_guard<std::mutex> l(dataLock);
+    std::unique_lock<std::mutex> l(dataLock);
     const int m=mode.load();
     if(m==Idle)return false;
     auto it=lists.find(cmd);
@@ -85,6 +98,15 @@ static bool direct(command_list* cmd,unsigned indexed,unsigned n,unsigned instan
     Key k=s.pipelineKey;
     k.w=s.w;k.h=s.h;k.lo=s.lo;k.hi=s.hi;
     k.indexed=indexed;k.n=n;k.instances=instances;k.first=first;
+    if(m==Silhouette){
+        if(!plane(k) || !silhouette::queueId.load())return false;
+        auto found=clones.find(s.original);
+        if(found==clones.end())return false;
+        auto clone=found->second;
+        State saved=s;
+        l.unlock();
+        return replay(cmd,saved,k,clone.Get(),offset,startInstance);
+    }
     if(m==Collect){
         ++working.draws;
         if(working.keys.size()>=32768 && !working.keys.count(k)){++working.overflow;return false;}
@@ -97,7 +119,7 @@ static bool direct(command_list* cmd,unsigned indexed,unsigned n,unsigned instan
     return false;
 }
 static bool draw(command_list* c,uint32_t n,uint32_t i,uint32_t first,uint32_t){return direct(c,0,n,i,first);}
-static bool indexedDraw(command_list* c,uint32_t n,uint32_t i,uint32_t first,int32_t,uint32_t){return direct(c,1,n,i,first);}
+static bool indexedDraw(command_list* c,uint32_t n,uint32_t i,uint32_t first,int32_t offset,uint32_t instance){return direct(c,1,n,i,first,offset,instance);}
 static bool indirectCall(command_list*,indirect_command,resource,uint64_t,uint32_t,uint32_t){
     if(mode.load()==Collect && !t_own_commands){
         std::lock_guard<std::mutex> l(dataLock);if(mode.load()==Collect)++working.indirect;
@@ -109,6 +131,10 @@ static void events(bool add){
     if(!installed)return;
     if(!add)mode=Idle;
 #define WP_EVENT(ev,fn) if(add)reshade::register_event<reshade::addon_event::ev>(fn);else reshade::unregister_event<reshade::addon_event::ev>(fn)
+    WP_EVENT(bind_render_targets_and_depth_stencil,targets);
+    WP_EVENT(begin_render_pass,beginPass);
+    WP_EVENT(end_render_pass,endPass);
+    WP_EVENT(execute_command_list,execute);
     WP_EVENT(init_pipeline,init);
     WP_EVENT(destroy_pipeline,destroy);
     WP_EVENT(bind_pipeline,bind);
@@ -146,6 +172,7 @@ static void stop(){
     std::lock_guard<std::mutex> l(dataLock);
     if(mode==Preview)std::snprintf(status,sizeof(status),"Restored. %u matching draw calls skipped.",hits);
     else if(pending)std::snprintf(status,sizeof(status),"Capture cancelled.");
+    silhouette::enabled=false;
     pending=0;mode=Idle;lists.clear();live.clear();
 }
 static void start(int which){
@@ -166,6 +193,7 @@ static void preview(bool combined){
     }
     std::lock_guard<std::mutex> l(dataLock);
     // Swap rules without an idle gap or dropping in-flight list bindings.
+    silhouette::enabled=false;
     if(mode!=Preview)lists.clear();
     live=std::move(rules);hits=0;mode=Preview;
 }
@@ -231,6 +259,22 @@ static void panel(){
     if(!installed || !ImGui::CollapsingHeader("Weapon draw probe (diagnostic)",ImGuiTreeNodeFlags_DefaultOpen))return;
     std::lock_guard<std::mutex> u(uiLock);
     ImGui::PushID("WP");
+    bool show=mode==Silhouette;
+    if(ImGui::Checkbox("Show gun and hand silhouettes",&show)){
+        stop();
+        if(show){
+            silhouette::gun=0;silhouette::hands=0;silhouette::shown=0;silhouette::miss=0;
+            silhouette::overflow=0;silhouette::unbound=0;
+            silhouette::enabled=true;mode=Silhouette;
+        }
+    }
+    if(show){
+        ImGui::TextWrapped("Magenta = gun, cyan = hands. In-game Frame Warp + MFG required. Preview only. Protection is unchanged.");
+        unsigned built;
+        {std::lock_guard<std::mutex> l(dataLock);built=unsigned(clones.size());}
+        ImGui::Text("Mask pipelines %u, failed %u | Gun %u, hands %u",built,silhouette::failed.load(),silhouette::gun.load(),silhouette::hands.load());
+        ImGui::Text("Matched %u, missing %u, unbound %u, overflow %u",silhouette::shown.load(),silhouette::miss.load(),silhouette::unbound.load(),silhouette::overflow.load());
+    }
     ImGui::TextWrapped("Keep the camera still. Close the overlay after each capture button. Recording starts after 3 seconds and lasts about 0.75 s.");
     if(ImGui::Button("A: Holstered"))start(1);
     ImGui::SameLine();if(ImGui::Button("B: Equipped"))start(2);

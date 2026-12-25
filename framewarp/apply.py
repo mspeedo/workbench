@@ -1206,3 +1206,51 @@ cp_after("main.cpp",'    f8_down = down;', '    weapon_probe::tick(game_in_foreg
 cp_after("main.cpp",'    // Main settings','    weapon_probe::panel();')
 cp_after("main.cpp",'            cp_sight::events(true);','            weapon_probe::events(true);')
 cp_after("main.cpp",'            cp_sight::events(false);','            weapon_probe::events(false);')
+
+for name in ("silhouette.h","silhouette.inc"):
+    Path("src",name).write_text(insert(name),encoding="utf-8")
+cp_after("warp.cpp",'#include "cp_holo.h"','#include "silhouette.h"')
+warp("constexpr UINT kHeapSize = kPresBase + kPSlots * kPSlotDescriptors;", """constexpr UINT kMaskProbeBase = kPresBase + kPSlots * kPSlotDescriptors;
+constexpr UINT kHeapSize = kMaskProbeBase + kSlots * kPSlotDescriptors;""")
+cp_after("warp.cpp","    cp_holo::Ref holo[2];","    silhouette::Ref silhouettes[7];")
+cp_after("warp.cpp","    cp_holo::release();","    silhouette::release();")
+for pad in ("    ","        "):
+    cp_after("warp.cpp","\n"+pad+"for (auto& layer:s.holo) layer.reset();",pad+"for(auto& layer:s.silhouettes)layer.reset();")
+warp("""        L->DrawInstanced(3, 1, 0, 0);
+        if (sampleSource) barrier""","""        L->DrawInstanced(3, 1, 0, 0);
+        if(silhouette::enabled.load() && p.by_index && g_fg.on && !big_ui){
+            const auto token=p.present_index-(p.generated?1u:0u);
+            const auto count=silhouette::pick(queue->get_native(),token,s.silhouettes);
+            if(count){
+                const UINT table=kMaskProbeBase+UINT(p.slot_index)*kPSlotDescriptors;
+                const UINT indices[]={0,1,2,4,5,6,8};
+                for(unsigned i=0;i<7;++i)
+                    write_srv(table+indices[i],i<count?s.silhouettes[i]->image.Get():nullptr,DXGI_FORMAT_R8_UNORM);
+                L->SetPipelineState(g_dev.pso_blit.Get());
+                set_blit_params(L,77,0,w,h,s.matrix.Get(),gpu_at(table));
+                L->DrawInstanced(3,1,0,0);
+            }
+        }
+        if (sampleSource) barrier""")
+# Only the normal blit receives debug view 77. A separate table leaves the
+# game's composition, reticle, markers and NoWarpMask untouched.
+edit("shaders.h","""[RootSignature(RS)]
+float4 ps_main(V i) : SV_Target
+{
+    const int3 p = int3(i.pos.xy, 0);
+    float4 c = 0;""","""Texture2D<float> mask5 : register(t5);
+Texture2D<float> mask6 : register(t6);
+[RootSignature(RS)]
+float4 ps_main(V i) : SV_Target
+{
+    [branch] if(debug_view==77u){
+        uint w,h;
+        warped.GetDimensions(w,h);
+        int3 q=int3(i.pos.xy*float2(w,h)/size,0);
+        float v=max(max(warped.Load(q).r,ui.Load(q).r),max(mask.Load(q),prior_or_scene.Load(q).r));
+        v=max(v,max(marker_hud.Load(q).r,max(mask5.Load(q),mask6.Load(q))));
+        clip(v-0.2);
+        return v>0.75 ? float4(.54,.04,.54,1) : float4(.04,.54,.54,1);
+    }
+    const int3 p = int3(i.pos.xy, 0);
+    float4 c = 0;""")

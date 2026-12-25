@@ -14,6 +14,19 @@
 int main() {
     {
         using namespace r2w::weapon_probe;
+        Key gun{};
+        gun.vs=0xaaba04aa1aae9c91ull;gun.ps=0xb798da6666c9d233ull;
+        gun.rt=4;gun.color=24;gun.ds=20;gun.z=2;gun.indexed=1;
+        gun.w=2293;gun.h=960;gun.lo=900000;gun.hi=1000000;
+        for(unsigned n:{42978u,107238u,9852u,9882u}){
+            gun.n=n;assert(plane(gun) && part(gun)==1);
+        }
+        Key hand=gun;hand.vs=0xaa064e5f96fab182ull;hand.ps=0x02695c288a4dfbb3ull;
+        assert(plane(hand) && part(hand)==2);
+        hand.ps=gun.ps;assert(!plane(hand));
+        hand=gun;hand.z=1;assert(!plane(hand));
+        hand=gun;hand.rt=3;assert(!plane(hand));
+        gun.lo=0;assert(!plane(gun));
         Key k{};
         k.vs=8;k.ps=9;k.n=500;k.first=23;k.lo=906000;k.hi=1000000;k.indexed=1;
         assert(k.custom());

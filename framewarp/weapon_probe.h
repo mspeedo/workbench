@@ -28,3 +28,15 @@ struct Rule {
     }
 };
 }
+
+namespace r2w::weapon_probe {
+inline unsigned part(const Key& k){
+    if(k.rt!=4 || k.color!=24 || k.ds!=20 || k.z!=2)return 0;
+    if(k.vs==0xaaba04aa1aae9c91ull && k.ps==0xb798da6666c9d233ull)return 1;
+    if(k.vs==0xaa064e5f96fab182ull && k.ps==0x02695c288a4dfbb3ull)return 2;
+    return 0;
+}
+inline bool plane(const Key& k){
+    return k.indexed && part(k) && k.lo==900000 && k.hi==1000000 && k.w>0 && k.h>0;
+}
+}
