@@ -32,6 +32,7 @@
                     std::copy_n(measureBox,5,c.bounds);
                     L->SetPipelineState(g_dev.pso_gun.Get());
                     L->SetComputeRoot32BitConstants(0,13,&c,0);
+                    L->SetComputeRoot32BitConstant(0,0,13);
                     L->SetComputeRootDescriptorTable(1,gpu_at(table));
                     L->SetComputeRootDescriptorTable(2,gpu_at(table+4));
                     L->Dispatch(gx,gy,1);

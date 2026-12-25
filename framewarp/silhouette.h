@@ -6,7 +6,12 @@
 // queue protects reads. The existing presentation slot lease protects reuse.
 namespace r2w::silhouette {
 using Microsoft::WRL::ComPtr;
+struct Snapshot {ComPtr<ID3D12Resource> image;};
+inline std::shared_ptr<Snapshot> snapshots[3];
+inline std::atomic<unsigned> expected{1},unsupported{0},copies{0},busy{0};
 struct Layer {
+    std::shared_ptr<Snapshot> raw;
+    unsigned draws=0,snapshotDraw=0;
     ComPtr<ID3D12Resource> image;
     ComPtr<ID3D12DescriptorHeap> heap;
     ComPtr<ID3D12Fence> fence;
@@ -36,6 +41,7 @@ inline bool arm(uint64_t list,ID3D12CommandQueue* producer){
     bool found=false;
     std::lock_guard<std::mutex> l(lock);
     for(auto& p:pool)if(p && !p->queue && p->list==list){
+        if(p->draws)expected=p->draws;
         p->pending=producer;p->queue=reinterpret_cast<uint64_t>(producer);
         ++pendingCount;++submittedCount;found=true;
         if(p->queue!=queueId.load())++otherQueue;
@@ -79,6 +85,7 @@ inline void release(){
             p->fence->SetEventOnCompletion(p->value,nullptr);
         p.reset();
     }
+    for(auto& slot:snapshots)slot.reset();
     pendingCount=0;
 }
 inline Ref target(ID3D12Device* dev,uint64_t list,uint32_t token,unsigned w,unsigned h,bool& clear){
@@ -93,6 +100,7 @@ inline Ref target(ID3D12Device* dev,uint64_t list,uint32_t token,unsigned w,unsi
         }
         if(p.use_count()!=1 || !p->ready())continue;
         if(uint32_t(token-p->token)<4 && ms_since(p->stamp)<500.)continue;
+        p->raw.reset();
         if(!best || !*best || p->stamp<(*best)->stamp)best=&p;
     }
     if(!best)return {};
@@ -114,8 +122,53 @@ inline Ref target(ID3D12Device* dev,uint64_t list,uint32_t token,unsigned w,unsi
         p->w=w;p->h=h;*best=p;
     }
     clear=true;
-    auto& p=**best;p.session=generation.load();p.list=list;p.queue=0;p.token=token;p.stamp=qpc_now();
+    auto& p=**best;p.draws=p.snapshotDraw=0;p.raw.reset();p.session=generation.load();p.list=list;p.queue=0;p.token=token;p.stamp=qpc_now();
     return *best;
+}
+inline void captureRaw(ID3D12GraphicsCommandList* list,ID3D12Device* dev,ID3D12Resource* src,Layer& a){
+    auto d=src->GetDesc();
+    if(d.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.MipLevels!=1 ||
+       d.DepthOrArraySize!=1 || d.SampleDesc.Count!=1 || d.Width<a.w || d.Height<a.h ||
+       d.Width>8192 || d.Height>8192 || !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) ||
+       (d.Format!=DXGI_FORMAT_D32_FLOAT_S8X24_UINT && d.Format!=DXGI_FORMAT_R32G8X24_TYPELESS)){
+        ++silhouette::unsupported;return;
+    }
+    // A small pool independent of the 32 light R8 masks. A layer retains its
+    // snapshot until producer completion and all consumer leases have retired.
+    {
+        std::lock_guard<std::mutex> l(silhouette::lock);
+        for(auto& slot:silhouette::snapshots){
+            if(slot && slot.use_count()!=1)continue;
+            if(!slot || slot->image->GetDesc().Width!=d.Width || slot->image->GetDesc().Height!=d.Height){
+                D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
+                hp.CreationNodeMask=hp.VisibleNodeMask=1;
+                d.Flags=D3D12_RESOURCE_FLAG_NONE;d.Format=DXGI_FORMAT_R32G8X24_TYPELESS;
+                d.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;d.Alignment=0;
+                auto tmp=std::make_shared<silhouette::Snapshot>();
+                if(FAILED(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(tmp->image.GetAddressOf())))){
+                    ++silhouette::unsupported;return;
+                }
+                slot=tmp;
+            }
+            a.raw=slot;break;
+        }
+    }
+    if(!a.raw){++silhouette::busy;return;}
+    D3D12_RESOURCE_BARRIER b[2]{};
+    for(auto& x:b)x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    // Only depth plane zero. Stencil is not touched.
+    b[0].Transition={src,0,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_COPY_SOURCE};
+    b[1].Transition={a.raw->image.Get(),0,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST};
+    list->ResourceBarrier(2,b);
+    D3D12_TEXTURE_COPY_LOCATION from{},to{};
+    from.pResource=src;to.pResource=a.raw->image.Get();
+    from.Type=to.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+    for(auto& x:b)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
+    list->ResourceBarrier(2,b);
+    a.snapshotDraw=a.draws;
+    ++silhouette::copies;
 }
 inline unsigned pick(uint64_t queue,uint32_t token,Ref (&out)[7]){
     queueId=queue;

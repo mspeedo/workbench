@@ -20,6 +20,18 @@ static void finishGunSample(Slot& s){
             gd::outside=h[4*gd::bins];gd::tooDeep=h[4*gd::bins+1];
             gd::activeLimit=m.cutoff;gd::stamp=m.recorded;
             ++gd::frames;
+            const auto update=[&](unsigned id,depth_range::Test& test,const char* label){
+                if(!(m.sources&(1u<<id)))return;
+                test.add(h+gd::baseWords+id*depth_range::stride,m.recorded);
+                if(test.validations && (test.validations==1 || test.validations%20==0))
+                    logf(Log::info,"DepthRange %s n=%u fixed P/R %.3f/%.3f fit=%d [%.4f,%.4f%s P/R %.3f/%.3f FP=%llu missGun=%llu missHand=%llu",
+                        label,test.validations,test.fixed.precision(),test.fixed.recall(),int(test.fitted),
+                        depth_range::edge(test.band.lo),depth_range::edge(test.band.hi+1),test.band.hi==1900?"]":")",
+                        test.held.precision(),test.held.recall(),(unsigned long long)test.held.fp,
+                        (unsigned long long)(test.held.gun-test.held.hitGun),(unsigned long long)(test.held.hand-test.held.hitHand));
+            };
+            update(0,depth_range::nativeTest,"native");
+            update(1,depth_range::streamTest,"Streamline");
         }
     }
     D3D12_RANGE none{0,0};

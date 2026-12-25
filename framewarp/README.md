@@ -1,4 +1,11 @@
 # Universal FrameWarp + MFG
+## Native and Streamline depth range test
+Under Cyberpunk enhancements choose **Start live depth**. Leave one gun visible for five valid comparison samples, then keep the same session running through ADS, reloads, walls, NPCs and weapon changes. Restart to train a new range. The depth test samples every eighth token. Live depth continues independently. Neither affects protection.
+
+Native copies the depth plane of the D32S8 attachment after a predicted last gun or hand draw. A changed count, multiple recording layers or unsupported attachment skips native scoring. This describes the buffer at that point, before later passes may fill the world. Streamline samples the unconverted depth tag using the matching frame index, including the addon's camera-inferred tags. Both use the replayed gun and hand silhouette as a reference. Only frames with at least 256 labeled pixels enter the test.
+
+The fixed range is [0.9,1]. Fit selects the single interval minimizing false positives plus missed pixels over the first five samples and then freezes it. Bin widths are 0.001 below 0.9 and 0.0001 above it. Precision and recall accumulate only on subsequent frames. Precision measures how much of the selected area belongs to the reference. Recall measures how much of the reference is selected. Last counts describe the latest validation frame. DepthRange lines in ReShade.log contain cumulative results. A high score is specific to the tested scenes and capture timing.
+
 ## Live gun and hand depth diagnostic for Cyberpunk 2077
 Enable FrameWarp, Cyberpunk enhancements, depth and indexed FG in game presentation mode. Click **Start live depth** in Cyberpunk enhancements. Measurements keep running until **Stop live depth**, even with the settings closed. Use **Show live readings in game** to hide or show the overlay. Aim down sights and compare with hip fire. This adds draw replay, compute and asynchronous readback during capture. Protection and saved settings remain unchanged.
 

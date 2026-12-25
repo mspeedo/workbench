@@ -29,6 +29,8 @@ static void gun_live_overlay(reshade::api::effect_runtime*){
         ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoInputs|
         ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav)){
         gun_live_text();
+        rangeText("Native",depth_range::nativeTest);
+        rangeText("Streamline",depth_range::streamTest);
     }
     ImGui::End();
 }

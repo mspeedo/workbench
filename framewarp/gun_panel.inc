@@ -11,12 +11,18 @@
                     ImGui::TextDisabled("Gun draws %u | hand draws %u | no camera %u | pipeline errors %u",
                         silhouette::gun.load(),silhouette::hands.load(),silhouette::noCamera.load(),silhouette::failed.load());
                 }else if(ImGui::Button("Start live depth")){
+                    depth_range::nativeTest={};depth_range::streamTest={};
+                    silhouette::copies=0;silhouette::unsupported=0;silhouette::busy=0;
                     gd::result={};gd::hands={};gd::frames=0;gd::stamp=0;
                     gd::depthFrames=0;gd::matched=0;gd::tooMany=0;
                     ++gd::batch;gd::running=true;
                 }
                 if(gd::running.load() || gd::frames){
                     gun_live_text();
+                    rangeText("Native",depth_range::nativeTest);
+                    rangeText("Streamline",depth_range::streamTest);
+                    ImGui::TextDisabled("DSV copies %u | unsupported %u | busy %u | predicted draws %u",
+                        silhouette::copies.load(),silhouette::unsupported.load(),silhouette::busy.load(),silhouette::expected.load());
                     ImGui::TextWrapped("Interior max and rolling median of up to 15 valid samples. Combined uses the larger current value. Hand counts are before border expansion. Protection stays unchanged.");
                 }
             }

@@ -1,7 +1,7 @@
 cbuffer Params : register(b0) {
     uint2 size; float near_o; float far_o;
     uint2 source_size; uint layers; uint bins;
-    float4 box; float cutoff;
+    float4 box; float cutoff; uint rangeBase; uint2 rawSize;
 };
 Texture2D<float> depth : register(t0);
 Texture2D<float> gun0 : register(t1);
@@ -20,6 +20,19 @@ void main(uint3 id:SV_DispatchThreadID){
     if(any(id.xy>=size))return;
     int2 p=int2((float2(id.xy)+0.5)*float2(source_size)/float2(size));
     uint part=partAt(p);
+    if(rangeBase!=0){
+        int2 rawPos=min(int2((float2(id.xy)+0.5)*float2(rawSize)/float2(size)),int2(rawSize)-1);
+        float raw=depth.Load(int3(rawPos,0));
+        uint bin=1901;
+        if(raw>=0 && raw<=1){
+            if(raw==1)bin=1900;
+            else if(raw>=0.9)bin=900+min(999u,(uint)floor((raw-0.9)*10000.0));
+            else bin=min(899u,(uint)floor(raw*1000.0));
+        }
+        uint dummy;
+        hist.InterlockedAdd((rangeBase+part*1902+bin)*4,1,dummy);
+        return;
+    }
     if(!part)return;
     uint offset=(part-1)*2*bins;
     float d=depth.Load(int3(id.xy,0));

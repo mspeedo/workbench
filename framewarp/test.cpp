@@ -13,6 +13,24 @@
 #include "src/gun_depth.h"
 int main() {
     {
+        namespace dr=r2w::depth_range;
+        dr::Test t;
+        uint32_t h[dr::stride]{};
+        h[20]=10000;h[959]=999;h[963]=2020;h[1901]=12;
+        h[dr::bins+960]=400;h[2*dr::bins+962]=500;
+        for(unsigned i=0;i<dr::train;++i)t.add(h,1);
+        assert(t.fitted && t.band.lo==960 && t.band.hi==962 && !t.validations);
+        h[961]=80;h[dr::bins+750]=100;
+        t.add(h,2);
+        assert(t.validations==1 && t.held.fp==80 && t.held.recall()==90.);
+        assert(t.held.hitGun==400 && t.held.hitHand==500 && t.fixed.fp==3099);
+        assert(t.band.lo==960 && t.band.hi==962);
+        dr::Test fail;
+        h[960]=h[962]=h[750]=1000;
+        for(unsigned i=0;i<dr::train;++i)fail.add(h,3);
+        assert(!fail.fitted);
+    }
+    {
         namespace gd=r2w::gun_depth;
         gd::Series series;
         uint32_t h[gd::bins*2]{};
