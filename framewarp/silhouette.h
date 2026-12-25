@@ -1,16 +1,20 @@
 #pragma once
 #include "cp_holo.h"
 #include <vector>
+#include <cstring>
 
 // Each recording writes its private R8 target. A GPU fence on the producing
 // queue protects reads. The existing presentation slot lease protects reuse.
 namespace r2w::silhouette {
 using Microsoft::WRL::ComPtr;
 #include "timer.inc"
+#include "direct.inc"
 struct Snapshot {ComPtr<ID3D12Resource> image;Timer timer;};
 inline std::shared_ptr<Snapshot> snapshots[7];
 inline std::atomic<unsigned> expected{1},unsupported{0},copies{0},busy{0};
 struct Layer {
+    std::shared_ptr<Direct> direct;
+    bool recordedDirect=false;
     std::shared_ptr<Snapshot> raw;
     unsigned draws=0,snapshotDraw=0;
     ComPtr<ID3D12Resource> image;
@@ -44,6 +48,7 @@ inline bool arm(uint64_t list,ID3D12CommandQueue* producer){
     for(auto& p:pool)if(p && !p->queue && p->list==list){
         if(p->draws)expected=p->draws;
         if(p->raw)p->raw->timer.clockRate(producer);
+        if(p->recordedDirect)p->direct->timer.clockRate(producer);
         p->pending=producer;p->queue=reinterpret_cast<uint64_t>(producer);
         ++pendingCount;++submittedCount;found=true;
         if(p->queue!=queueId.load())++otherQueue;
@@ -88,7 +93,7 @@ inline void release(){
         p.reset();
     }
     for(auto& slot:snapshots)slot.reset();
-    pendingCount=0;
+    pendingCount=0;directRoot.Reset();directPSO.Reset();
 }
 inline Ref target(ID3D12Device* dev,uint64_t list,uint32_t token,unsigned w,unsigned h,bool& clear){
     std::lock_guard<std::mutex> l(lock);
@@ -123,7 +128,7 @@ inline Ref target(ID3D12Device* dev,uint64_t list,uint32_t token,unsigned w,unsi
         dev->CreateRenderTargetView(p->image.Get(),nullptr,p->heap->GetCPUDescriptorHandleForHeapStart());
         p->w=w;p->h=h;*best=p;
     }
-    clear=true;
+    clear=true;(*best)->recordedDirect=false;
     auto& p=**best;p.draws=p.snapshotDraw=0;p.raw.reset();p.session=generation.load();p.list=list;p.queue=0;p.token=token;p.stamp=qpc_now();
     return *best;
 }

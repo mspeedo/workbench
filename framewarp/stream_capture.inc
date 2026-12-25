@@ -1,5 +1,5 @@
             // Use the existing raw depth copy shader while the game tag is readable.
-            if(gun_depth::running.load() && p.maskQueue && g_fg.on && p.by_index &&
+            if(!silhouette::directMode.load() && gun_depth::running.load() && p.maskQueue && g_fg.on && p.by_index &&
                p.depth_match==2 && p.depth_source==DepthSource::streamline && !(p.present_index&7u)){
                 f.rawValid=false;
                 if(!f.rawStream)f.rawStream=make_texture(p.w,p.h,kWarpDepthFormat,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,kNpsr,L"Raw tagged depth diagnostic");

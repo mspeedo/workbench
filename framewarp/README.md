@@ -1,4 +1,9 @@
 # Universal FrameWarp + MFG
+## Direct depth experiment
+Leave **Direct depth (no snapshot)** enabled and click **Start live depth**. Stop and save ReShade.log. For the previous snapshot baseline, uncheck the option before starting another run. This diagnostic keeps the silhouette replay for comparison only. Live protection stays unchanged.
+
+DirectDepth runs at command list close, after the last matched draw. It skips changed or unsupported depth resources. It reduces the native reverse-Z interior to two words and reads them only after the producer fence completes. The matched camera converts the maximum distance for logging. A depth beyond 3 m rejects the sample. The GPU timer includes the depth transitions, UAV clear and reduction. It excludes the 8-byte diagnostic readback, reference work and CPU time. Check valid frames and timing together. If no valid results appear, use the log counters to investigate.
+
 ## Depth validation build
 **MarginCheck** evaluates 0, 1, 2 and 5 cm in one recording without changing protection. Set Near Exclusion to 1.50 m and border to zero. The test compares the independent native-only depth estimate with the unrounded combined reference, before and after the slider limit. An equal cutoff fails the strict depth test. Negative errors indicate underestimation. Pixel statistics use matched interior samples, while cutoff statistics count paired frames. Check invalid frame counts before drawing conclusions.
 

@@ -10,7 +10,11 @@
 namespace r2w::weapon_probe {
 using namespace reshade::api;
 using U=uint64_t;
-struct State {unsigned mode=0; U original=0; D3D12_CPU_DESCRIPTOR_HANDLE colors[4]{},dsv{}; Key pipelineKey; int w=0,h=0,lo=-1,hi=-1;};
+struct State {
+    U depthSource=0,firstSource=0;
+    std::weak_ptr<silhouette::Layer> directLayer;
+    bool conflict=false;
+    unsigned mode=0; U original=0; D3D12_CPU_DESCRIPTOR_HANDLE colors[4]{},dsv{}; Key pipelineKey; int w=0,h=0,lo=-1,hi=-1;};
 static std::mutex dataLock;
 static std::unordered_map<U,Key> metadata;
 static bool installed=false;
@@ -128,6 +132,7 @@ static void tick(bool focus){
         silhouette::queueId=0;
     }
 }
+#include "direct_hooks.inc"
 static void events(bool add){
     if(add)installed=cp_engine::is_cyberpunk();
     if(!installed)return;
@@ -142,6 +147,8 @@ static void events(bool add){
     WP_EVENT(bind_pipeline,bind);
     WP_EVENT(bind_viewports,viewportChange);
     WP_EVENT(reset_command_list,reset);
+    WP_EVENT(barrier,observeDepth);
+    WP_EVENT(close_command_list,finishDepth);
     WP_EVENT(destroy_command_list,destroyList);
     WP_EVENT(draw_indexed,indexedDraw);
 #undef WP_EVENT

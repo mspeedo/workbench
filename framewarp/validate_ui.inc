@@ -1,3 +1,8 @@
+    if(silhouette::directMode.load()){
+        const auto& d=validation::stats;
+        ImGui::Text("Direct valid %u/%u | snapshots %u",d.directValid,d.total,silhouette::copies.load());
+        if(d.direct.n)ImGui::Text("Direct GPU %.4f ms | p95 %.4f ms",d.direct.mean(),d.direct.p95());
+    }
     const auto& v=validation::stats;
     if(v.ref && v.value)
         ImGui::Text("Native %.2f m | delta %+d cm",.01*v.value,int(v.value)-int(v.ref));

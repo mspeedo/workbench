@@ -1,5 +1,20 @@
             auto& v=validation::stats;
             const auto* raw=snapshot?h+gd::validationBase:nullptr;
+            uint32_t directWords[12]{};
+            if(m.direct){
+                ++v.directRead;v.direct.add(m.direct->timer.ms());
+                float z=0;UINT count=0;
+                if(m.direct->result(z,count)){
+                    const float denom=(z-.9f)*10.f-m.linA;
+                    const float meters=denom!=0?std::abs(m.linB/denom):0;
+                    if(meters>0 && meters<=3){
+                        ++v.directValid;
+                        std::memcpy(&directWords[8],&meters,4);directWords[9]=count;
+                        directWords[0]=1+unsigned(meters*100);directWords[1]=count;
+                    }
+                }
+                raw=directWords;
+            }
             if(snapshot){
                 const double copy=snapshot->timer.ms(),calc=m.timer.ms();
                 v.copy.add(copy);v.compute.add(calc);

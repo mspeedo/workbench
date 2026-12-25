@@ -27,7 +27,8 @@ struct Results {
     unsigned remapFrames=0,remapWorst=0,remapPeak=0,remapComparable=0,remapWorstCm=0;
     uint64_t remapPixels=0,remapBad=0,absSum=0;
     std::array<unsigned,301> error{};
-    Timing copy,compute,combined;
+    Timing copy,compute,combined,direct;
+    unsigned directValid=0,directRead=0;
     unsigned p95()const{
         unsigned rank=paired-paired/20;
         for(unsigned i=0;i<error.size();++i){if(rank<=error[i])return i;rank-=error[i];}

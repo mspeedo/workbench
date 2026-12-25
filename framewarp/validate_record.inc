@@ -1,4 +1,6 @@
-                    m.raw.reset();
+                    m.raw.reset();m.direct.reset();
+                    m.linA=f.rawA;m.linB=f.rawB;
+                    if(n==1 && s.silhouettes[0]->recordedDirect)m.direct=s.silhouettes[0]->direct;
                     m.token=p.present_index;
                     m.cap=g_settings.near_exclude;
                     m.remap=false;

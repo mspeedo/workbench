@@ -62,6 +62,12 @@
                 list->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,.3055f,0,1,&right);
                 sil::captureRaw(list.Get(),dev.Get(),depthImage.Get(),*p);
                 if(!p->raw)return 1;
+                sil::Direct directPass;
+                ComPtr<ID3D12PipelineState> directPipeline;
+                pd.CS={directCode->GetBufferPointer(),directCode->GetBufferSize()};
+                if(!directPass.init(dev.Get()) || FAILED(dev->CreateComputePipelineState(&pd,IID_PPV_ARGS(&directPipeline))))return 1;
+                directPass.record(dev.Get(),list.Get(),depthImage.Get(),64,64,cs_rs.Get(),directPipeline.Get());
+                list->SetPipelineState(measure.Get());
                 for(unsigned i=0;i<4;i++){
                     D3D12_SHADER_RESOURCE_VIEW_DESC v{};
                     v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -122,6 +128,9 @@
                    FAILED(p->fence->SetEventOnCompletion(p->value+1,nullptr)))return 1;
                 if(FAILED(read->Map(0,nullptr,&ptr)))return 1;
                 auto h=static_cast<const uint32_t*>(ptr);
+                float directZ=0;UINT directN=0;
+                if(!directPass.result(directZ,directN) || directN!=1860 || std::abs(directZ-.90605f)>.000001f)return 1;
+                std::printf("DirectDepth GPU passed raw=%.7f interior=%u\n",directZ,directN);
                 gd::Series series;
                 const auto* raw=h+gd::baseWords;
                 const auto* cv=h+gd::validationBase;

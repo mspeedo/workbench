@@ -126,7 +126,16 @@ static bool replay(command_list* cmd,const State& s,const Key& k,ID3D12PipelineS
     drawOriginal();
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(s.original));
     list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
-    captureDepth(cmd,list,dev,s,*layer);
+    if(silhouette::directMode.load()){
+        ++layer->draws;
+        auto& state=recording(cmd);
+        resource_view view{};view.handle=s.dsv.ptr;
+        const U src=cmd->get_device()->get_resource_from_view(view).handle;
+        if(!src || (state.firstSource && state.firstSource!=src)){
+            ++silhouette::conflicts;state.conflict=true;
+        }
+        state.firstSource=state.depthSource=src;state.directLayer=layer;
+    }else captureDepth(cmd,list,dev,s,*layer);
     list->OMSetRenderTargets(4,s.colors,FALSE,&s.dsv);
     std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
     list->ResourceBarrier(1,&b);
