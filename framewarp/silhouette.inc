@@ -53,7 +53,7 @@ static silhouette::ComPtr<ID3D12PipelineState> makeMask(device* dev,pipeline_lay
     const HRESULT hr=native->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(result.GetAddressOf()));
     cloning=false;
     logf(SUCCEEDED(hr)?Log::info:Log::warning,
-         "WeaponProbe V4 %s native PSO hr=0x%08X %s VS=%zu GS=%zu inputs=%u root=%d samples=%u",
+         "WeaponProbe V5 %s native PSO hr=0x%08X %s VS=%zu GS=%zu inputs=%u root=%d samples=%u",
          label,unsigned(hr),dxil?"DXIL":"DXBC",d.VS.BytecodeLength,d.GS.BytecodeLength,
          d.InputLayout.NumElements,int(d.pRootSignature!=nullptr),samples);
     return result;
@@ -75,8 +75,26 @@ static bool beginPass(command_list* cmd,uint32_t,const render_pass_render_target
     targets(cmd,0,nullptr,{});return false;
 }
 static bool endPass(command_list* cmd){targets(cmd,0,nullptr,{});return false;}
+using SubmitFn=void (STDMETHODCALLTYPE*)(ID3D12CommandQueue*,UINT,ID3D12CommandList* const*);
+static SubmitFn submitOriginal=nullptr;
+static void STDMETHODCALLTYPE afterBatch(ID3D12CommandQueue* queue,UINT n,ID3D12CommandList* const* batch){
+    submitOriginal(queue,n,batch);
+    if(silhouette::pendingCount.load())silhouette::complete(queue,n,batch);
+}
 static void execute(command_queue* q,command_list* cmd){
-    if(!t_own_commands && silhouette::queueId.load())silhouette::submitted(cmd->get_native(),q->get_native());
+    if(t_own_commands || !silhouette::queueId.load())return;
+    auto* native=reinterpret_cast<ID3D12CommandQueue*>(q->get_native());
+    if(!native || !silhouette::arm(cmd->get_native(),native))return;
+    // Install once, only when this preview actually records its first layer.
+    // ID3D12CommandQueue slot 10 is ExecuteCommandLists. Other implementations
+    // can still publish completed layers via command-list reset.
+    static std::once_flag once;
+    std::call_once(once,[native]{
+        void* entry=(*reinterpret_cast<void***>(native))[10];
+        const bool ok=hooks::hook_function(entry,reinterpret_cast<void*>(&afterBatch),
+            reinterpret_cast<void**>(&submitOriginal),"WeaponProbe post-submit");
+        logf(Log::info,"WeaponProbe V5 completion path: %s",ok?"producer fence":"reset fence only");
+    });
 }
 static bool replay(command_list* cmd,const State& s,const Key& k,ID3D12PipelineState* clone,
                    int32_t base,uint32_t firstInstance){

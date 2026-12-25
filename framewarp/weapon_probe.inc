@@ -81,6 +81,7 @@ static void viewportChange(command_list* cmd,uint32_t first,uint32_t n,const vie
     }
 }
 static void reset(command_list* cmd){
+    if(silhouette::queueId.load())silhouette::resetList(cmd->get_native());
     if(mode.load()==Idle)return;
     std::lock_guard<std::mutex> l(dataLock);lists.erase(cmd);
 }
@@ -207,9 +208,9 @@ static void step(int dir){
 }
 static const char* stage(unsigned built){
     using namespace silhouette;
-    if(!built && failed.load())return "Mask creation failed. Check WeaponProbe V4 HRESULT in ReShade.log.";
+    if(!built && failed.load())return "Mask creation failed. Check WeaponProbe V5 HRESULT in ReShade.log.";
     if(!built)return "Waiting for a known gun or hand shader.";
-    if(!shown.load() && !miss.load())return "Waiting for in-game Frame Warp + MFG blit.";
+    if(!shown.load() && !recent.load() && !miss.load())return "Waiting for in-game Frame Warp + MFG blit.";
     if(!candidates.load())return "No matching draws yet. Equip a weapon in first person.";
     if(candidates.load()==badViewport.load())return "No matching first-person viewport.";
     if(!gun.load() && !hands.load()){
@@ -219,7 +220,9 @@ static const char* stage(unsigned built){
         return "Waiting for mask recording.";
     }
     if(!submittedCount.load())return "Recorded masks waiting for command submission.";
-    if(!shown.load())return otherQueue.load()?"Masks submitted on another queue.":"Waiting for matching presentation token.";
+    if(!signals.load())return "Waiting for producer fence signal.";
+    if(!shown.load() && !recent.load())return "Waiting for completed mask or matching frame.";
+    if(!shown.load())return "Showing recent completed masks only. May lag during movement.";
     return "Mask layers submitted to preview. Check colors on the gun and hands.";
 }
 static void tick(bool focus){
@@ -248,8 +251,8 @@ static void tick(bool focus){
             unsigned built;
             {std::lock_guard<std::mutex> l(dataLock);built=unsigned(clones.size());}
             using namespace silhouette;
-            logf(Log::info,"WeaponProbe V4 %s built=%u failed=%u draws=%u wrongVP=%u noPSO=%u unbound=%u noCamera=%u gun=%u hands=%u submitted=%u otherQueue=%u matched=%u missing=%u overflow=%u",
-                stage(built),built,failed.load(),candidates.load(),badViewport.load(),noPSO.load(),unbound.load(),noCamera.load(),gun.load(),hands.load(),submittedCount.load(),otherQueue.load(),shown.load(),miss.load(),overflow.load());
+            logf(Log::info,"WeaponProbe V5 %s built=%u failed=%u draws=%u wrongVP=%u noPSO=%u unbound=%u noCamera=%u gun=%u hands=%u submitted=%u otherQueue=%u signals=%u resetSignals=%u signalErrors=%u pending=%u notReady=%u exact=%u recent=%u missing=%u overflow=%u",
+                stage(built),built,failed.load(),candidates.load(),badViewport.load(),noPSO.load(),unbound.load(),noCamera.load(),gun.load(),hands.load(),submittedCount.load(),otherQueue.load(),signals.load(),lateSignals.load(),errors.load(),pendingCount.load(),waiting.load(),shown.load(),recent.load(),miss.load(),overflow.load());
         }
     }
     if(!shortcuts)return;
@@ -298,16 +301,23 @@ static void panel(){
             silhouette::overflow=0;silhouette::unbound=0;
             silhouette::candidates=0;silhouette::noCamera=0;silhouette::noPSO=0;
             silhouette::submittedCount=0;silhouette::otherQueue=0;silhouette::badViewport=0;
-            silhouette::queueId=0;silhouette::enabled=true;mode=Silhouette;
+            ++silhouette::generation;
+            silhouette::signals=0;silhouette::recent=0;silhouette::lateSignals=0;
+            silhouette::waiting=0;silhouette::errors=0;
+            silhouette::enabled=true;mode=Silhouette;
         }
     }
     if(show){
         ImGui::TextWrapped("Magenta = gun, cyan = hands. In-game Frame Warp + MFG required. Preview only. Protection is unchanged.");
         unsigned built;
         {std::lock_guard<std::mutex> l(dataLock);built=unsigned(clones.size());}
-        ImGui::TextWrapped("V4  %s",stage(built));
+        ImGui::TextWrapped("V5  %s",stage(built));
         ImGui::Text("Mask pipelines %u, failed %u | Gun %u, hands %u",built,silhouette::failed.load(),silhouette::gun.load(),silhouette::hands.load());
-        ImGui::Text("Matched %u, missing %u, unbound %u, overflow %u",silhouette::shown.load(),silhouette::miss.load(),silhouette::unbound.load(),silhouette::overflow.load());
+        bool recentMasks=silhouette::allowRecent.load();
+        if(ImGui::Checkbox("Preview recent completed masks when exact frame is unavailable",&recentMasks))
+            silhouette::allowRecent=recentMasks;
+        ImGui::Text("Signaled %u, recent %u, errors %u",silhouette::signals.load(),silhouette::recent.load(),silhouette::errors.load());
+        ImGui::Text("Exact %u, missing %u, unbound %u, overflow %u",silhouette::shown.load(),silhouette::miss.load(),silhouette::unbound.load(),silhouette::overflow.load());
     }
     ImGui::TextWrapped("Keep the camera still. Close the overlay after each capture button. Recording starts after 3 seconds and lasts about 0.75 s.");
     if(ImGui::Button("A: Holstered"))start(1);

@@ -1,14 +1,16 @@
 # Universal FrameWarp + MFG
 ## Cyberpunk 2077 weapon draw probe (diagnostic build)
-### Gun and hand silhouette test (V4)
+### Gun and hand silhouette test (V5)
 
-V4 creates native D3D12 mask pipelines using matching DXIL or DXBC bytecode. The Windows build requires both SDK compilers (dxc and fxc). The game needs neither compiler for this mask. The panel reports the last stage reached and ReShade.log includes pipeline creation results and WeaponProbe V4 counters every two seconds while previewing.
+V5 uses producer fences for masks recorded on a separate graphics queue. The preview prefers the exact camera token. An optional fallback shows the most recent completed prior token within three frames and 90 ms. This can lag and is never used for protection. Disable the recent mask checkbox to check exact matches only. Two small swatches at the top center indicate that a preview layer reached the final blit.
+
+V5 creates native D3D12 mask pipelines using matching DXIL or DXBC bytecode. The Windows build requires both SDK compilers (dxc and fxc). The game needs neither compiler for this mask. The panel reports the last stage reached and ReShade.log includes pipeline creation results and WeaponProbe V5 counters every two seconds while previewing.
 
 Use the in-game FrameWarp path with Frame Generation enabled. Set **First-person near exclusion** to 0 for inspection. Enable **Show gun and hand silhouettes** above the capture controls. This uses the tested shader pairs directly. No scan or pins are needed. Leave the game in focus. Starting a scan, hiding a candidate, using Restore or switching away from the game ends the preview.
 
 Magenta indicates gun geometry and cyan indicates hands. The diagnostic replays matching indexed draws into a separate render target with depth equality testing and depth and stencil writes disabled. The preview draws over the final picture and leaves the protection mask unchanged. The animated scope and sight use separate shaders. A color can cover elements drawn later. Internal resolution edges and differences between real and generated poses are expected. This diagnostic can cost performance.
 
-Check a pistol and a scoped rifle in front of a wall. Try aiming, moving, reloading and holstering. Look for missed parts, wall color, flicker or trailing edges. If blank or intermittent, send a screenshot of the counters and ReShade.log. Pipeline failures, unavailable bindings (including explicit render passes), unmatched frame tokens and layer capacity limits can prevent capture. The preview uses up to seven submitted layers on the presentation queue per token. This is a diagnostic build for Cyberpunk 2077, not a production mask.
+Check a pistol and a scoped rifle in front of a wall. Try aiming, moving, reloading and holstering. Look for missed parts, wall color, flicker or trailing edges. If blank or intermittent, send a screenshot of the counters and ReShade.log. Pipeline failures, unavailable bindings (including explicit render passes), unmatched frame tokens and layer capacity limits can prevent capture. The preview uses up to seven completed layers per token. This is a diagnostic build for Cyberpunk 2077, not a production mask.
 
 
 This build adds a temporary draw browser in the Frame Warp panel, independent of near exclusion, reticle correction and F8. It identifies candidates by hiding game draws. The draw browser is independent of the silhouette test. Use the stable build for regular gameplay. The diagnostic build tracks pipeline metadata at startup and can slow recording.

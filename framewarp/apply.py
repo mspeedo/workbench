@@ -1244,6 +1244,8 @@ Texture2D<float> mask6 : register(t6);
 float4 ps_main(V i) : SV_Target
 {
     [branch] if(debug_view==77u){
+        if(i.pos.y < 24 && abs(i.pos.x - size.x*0.5)<24)
+            return i.pos.x<size.x*0.5 ? float4(.54,.04,.54,1) : float4(.04,.54,.54,1);
         uint w,h;
         warped.GetDimensions(w,h);
         int3 q=int3(i.pos.xy*float2(w,h)/size,0);
@@ -1270,5 +1272,55 @@ edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    for(unsigned 
         hr=dev->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(&maskPSO));
         std::printf("WeaponProbe PSO family %u kind %u 0x%08X\n",family,kind,unsigned(hr));
         if(FAILED(hr))return 1;
+    }
+    ID3DBlob* cs[] = {''')
+
+# Exercise the producer-to-presenter handoff with independent D3D12 queues.
+edit("../tools/check_shaders.cpp",'#include "../src/probe_pso.h"','#include "../src/probe_pso.h"\n#include "../src/silhouette.h"')
+edit("../tools/check_shaders.cpp","    ID3DBlob* cs[] = {",r'''    {
+        namespace sil=r2w::silhouette;
+        D3D12_COMMAND_QUEUE_DESC desc{};
+        ComPtr<ID3D12CommandQueue> render,present;
+        if(FAILED(dev->CreateCommandQueue(&desc,IID_PPV_ARGS(&render))) ||
+           FAILED(dev->CreateCommandQueue(&desc,IID_PPV_ARGS(&present))))return 1;
+        const auto display=reinterpret_cast<uint64_t>(present.Get());
+        sil::Ref picked[7];
+        if(sil::pick(display,100,picked))return 1;
+        for(unsigned t=100;t<180;++t){
+            ComPtr<ID3D12CommandAllocator> allocator;
+            ComPtr<ID3D12GraphicsCommandList> list;
+            if(FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator))) ||
+               FAILED(dev->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&list))))return 1;
+            ID3D12CommandList* batch[]={list.Get()};
+            const auto key=reinterpret_cast<uint64_t>(batch[0]);
+            bool clear=false;
+            auto p=sil::target(dev.Get(),key,t,64,64,clear);
+            if(!p || !clear || p->ready())return 1;
+            D3D12_RESOURCE_BARRIER b{};
+            b.Transition.pResource=p->image.Get();
+            b.Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            b.Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
+            list->ResourceBarrier(1,&b);
+            const float color[4]={1,0,0,0};
+            list->ClearRenderTargetView(p->heap->GetCPUDescriptorHandleForHeapStart(),color,0,nullptr);
+            std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+            list->ResourceBarrier(1,&b);
+            if(FAILED(list->Close()) || !sil::arm(key,render.Get()))return 1;
+            sil::allowRecent=false;
+            if(sil::pick(display,t,picked))return 1;
+            render->ExecuteCommandLists(1,batch);
+            if(t%2)sil::complete(render.Get(),1,batch);
+            else sil::resetList(key);
+            if(!p->value || FAILED(p->fence->SetEventOnCompletion(p->value,nullptr)))return 1;
+            if(sil::pick(display,t,picked)!=1 || picked[0]!=p)return 1;
+            if(sil::pick(display,t+1,picked))return 1;
+            sil::allowRecent=true;
+            if(sil::pick(display,t+1,picked)!=1 || picked[0]!=p)return 1;
+            if(sil::pick(display,t+4,picked))return 1;
+            picked[0].reset();
+        }
+        if(sil::otherQueue!=80 || sil::signals!=80 || sil::lateSignals!=40 || sil::pendingCount)return 1;
+        sil::release();
+        std::puts("WeaponProbe V5: 80 cross-queue mask submissions, fence readiness and reuse passed");
     }
     ID3DBlob* cs[] = {''')
