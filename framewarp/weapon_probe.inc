@@ -23,7 +23,6 @@ static std::atomic<int> mode{Idle};
 static Scan working,base,armed;
 static std::vector<Rule> live,pins;
 static unsigned hits=0;
-static int64_t expiry=0;
 static const char* names[]={"Draw range","Count + instances","VS + PS","Vertex shader","Pixel shader"};
 
 static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subobject* sub,pipeline p){
@@ -92,7 +91,6 @@ static bool direct(command_list* cmd,unsigned indexed,unsigned n,unsigned instan
         ++working.keys[k];
     }else{
         for(const auto& rule:live)if(rule.matches(k)){
-            if(qpc_now()>=expiry)return false;
             ++hits;return true;
         }
     }
@@ -159,27 +157,27 @@ static void report(const char* label,const Rule& rule){
          label,names[rule.scope],(unsigned long long)k.vs,(unsigned long long)k.ps,k.rt,k.color,k.ds,k.z,k.w,k.h,k.lo,k.hi,k.indexed,k.n,k.instances,k.first);
 }
 static void preview(bool combined){
-    stop();
+    if(pending)return;
     if(combined?pins.empty():rows.empty())return;
     std::vector<Rule> rules=combined?pins:std::vector<Rule>{{rows[pos],scope}};
     for(const auto& rule:rules){
-        if(!rule.matches(rule.k)){std::snprintf(status,sizeof(status),"Selected shader missing. Choose another scope.");return;}
-        report("hide",rule);
+        if(!rule.matches(rule.k)){stop();std::snprintf(status,sizeof(status),"Selected shader missing. Choose another scope.");return;}
+        if(combined)report("hide",rule);
     }
     std::lock_guard<std::mutex> l(dataLock);
-    live=std::move(rules);hits=0;expiry=qpc_now()+15*qpc_freq();mode=Preview;
+    // Swap rules without an idle gap or dropping in-flight list bindings.
+    if(mode!=Preview)lists.clear();
+    live=std::move(rules);hits=0;mode=Preview;
 }
 static void step(int dir){
     if(rows.empty())return;
-    const bool playing=mode==Preview;
-    stop();pos=(pos+dir+int(rows.size()))%int(rows.size());
-    if(playing)preview(false);
+    pos=(pos+dir+int(rows.size()))%int(rows.size());
+    preview(false);
 }
 static void tick(bool focus){
     if(!installed)return;
     std::lock_guard<std::mutex> u(uiLock);
     if(!focus){if(pending || mode!=Idle)stop();return;}
-    if(mode==Preview && qpc_now()>=expiry)stop();
     if(pending && qpc_now()>=startAt){
         if(mode==Idle){
             std::lock_guard<std::mutex> l(dataLock);
@@ -243,8 +241,8 @@ static void panel(){
     }
     if(mode==Preview){
         unsigned n;{std::lock_guard<std::mutex> l(dataLock);n=hits;}
-        ImGui::TextColored(ImVec4(1,.65f,.2f,1),"Hiding %u rules, skipped %u calls. Restore in %.1f s",
-            unsigned(live.size()),n,std::max(0.,qpc_ms(expiry-qpc_now())*.001));
+        ImGui::TextColored(ImVec4(1,.65f,.2f,1),"Hiding %u rule(s), skipped %u calls. Use Restore / cancel to stop.",
+            unsigned(live.size()),n);
     }else ImGui::TextWrapped("%s",status);
     ImGui::Text("Unique draws A %u   B %u   Visible list %u",unsigned(base.keys.size()),unsigned(armed.keys.size()),unsigned(rows.size()));
     ImGui::Checkbox("Numpad shortcuts (4/6 browse, 5 hide/restore, 0 cancel)",&shortcuts);
@@ -254,14 +252,18 @@ static void panel(){
     ImGui::SameLine();changed|=ImGui::Checkbox("Custom viewport depth",&ranged);
     if(changed){stop();rebuild();}
     if(!rows.empty()){
+        ImGui::TextDisabled("Drag to hide immediately. Preview stays on after release.");
         int pick=pos+1;
-        if(ImGui::SliderInt("Candidate",&pick,1,int(rows.size()),"%d",ImGuiSliderFlags_AlwaysClamp)){
-            stop();pos=std::clamp(pick-1,0,int(rows.size())-1);
+        const bool moved=ImGui::SliderInt("Candidate",&pick,1,int(rows.size()),"%d",ImGuiSliderFlags_AlwaysClamp);
+        if(moved || ImGui::IsItemActivated()){
+            pos=std::clamp(pick-1,0,int(rows.size())-1);
+            preview(false);
         }
         if(ImGui::Button("Previous"))step(-1);
         ImGui::SameLine();if(ImGui::Button("Next"))step(1);
-        ImGui::SameLine();if(ImGui::Button("Hide selected (15s)"))preview(false);
-        if(ImGui::Combo("Match",&scope,names,5,-1))stop();
+        ImGui::SameLine();if(ImGui::Button("Hide selected"))preview(false);
+        ImGui::SameLine();if(ImGui::Button("Restore"))stop();
+        if(ImGui::Combo("Match",&scope,names,5,-1))preview(false);
         const auto& k=rows[pos];
         ImGui::Text("VS %016llx  PS %016llx",(unsigned long long)k.vs,(unsigned long long)k.ps);
         ImGui::Text("%s %u x %u  first %u   A %u / B %u",k.indexed?"Indexed":"Draw",k.n,k.instances,k.first,
