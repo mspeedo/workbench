@@ -74,7 +74,7 @@ struct Window {
         Average a{};
         for(unsigned i=0;i<size;++i){
             const auto& s=samples[(head+capacity-1-i)%capacity];
-            if(now-s.finish>2*hz)break;
+            if(now-s.finish>hz)break;
             a.add(s,1000./double(hz));
         }
         return a;
