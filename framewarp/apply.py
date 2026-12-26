@@ -1198,3 +1198,4 @@ edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
 exec(compile(insert("weapon_apply.py"), "weapon_apply.py", "exec"))
+exec(compile(insert("latency_apply.py"), "latency_apply.py", "exec"))
