@@ -450,7 +450,7 @@ void install(const EngineImage& image) {
     }
 }
 
-void project_sphere(Vec3f pt, float rad, Vec3f cam, float sin_p, float cos_p,
+void project_sphere(Vec3f pt, float rad, float depth_radius, Vec3f cam, float sin_p, float cos_p,
                     float inv_2tx, float inv_2ty,
                     float& u0, float& v0, float& u1, float& v1, float& zmax, bool& any) {
     const float dx = pt.x - cam.x;
@@ -473,7 +473,7 @@ void project_sphere(Vec3f pt, float rad, Vec3f cam, float sin_p, float cos_p,
     v0 = std::min(v0, std::clamp(pv0, 0.0f, 1.0f));
     u1 = std::max(u1, std::clamp(pu1, 0.0f, 1.0f));
     v1 = std::max(v1, std::clamp(pv1, 0.0f, 1.0f));
-    zmax = std::max(zmax, cy + rad);
+    zmax = std::max(zmax, cy + depth_radius);
     any = true;
 }
 
@@ -531,7 +531,7 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
     bool any = false;
 
     auto add = [&](Vec3f pt, float r) {
-        project_sphere(pt, r, pose.cam, sin_p, cos_p, inv_2tx, inv_2ty, u0, v0, u1, v1, zmax, any);
+        project_sphere(pt, r, r, pose.cam, sin_p, cos_p, inv_2tx, inv_2ty, u0, v0, u1, v1, zmax, any);
     };
 
     if (pose.has_pt[kTgtRHand]) add(pose.pts[kTgtRHand], 0.14f);
@@ -556,7 +556,7 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         // and optics/scopes (above receiver).
         Vec3f mn = aw.bmin, mx = aw.bmax;
         const float ex = mx.x - mn.x, ey = mx.y - mn.y, ez = mx.z - mn.z;
-        constexpr float kMuzzlePad = 0.24f;
+        constexpr float kMuzzlePad = 0.10f;
         constexpr float kOpticPad = 0.16f;
         if (ey >= ex && ey >= ez) {
             mn.y -= 0.08f; mx.y += kMuzzlePad;
@@ -578,7 +578,11 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
             for (int iy = 0; iy < 2; ++iy)
                 for (int iz = 0; iz < 2; ++iz) {
                     const Vec3f r = qrot(pose.r_weap_rot, {xs[ix], ys[iy], zs[iz]});
-                    add({pose.pts[kTgtRWeap].x + r.x, pose.pts[kTgtRWeap].y + r.y, pose.pts[kTgtRWeap].z + r.z}, 0.12f);
+                    const Vec3f origin = pose.pts[kTgtRWeap];
+                    // Keep the screen-space coverage radius while tightening only corner depth.
+                    project_sphere({origin.x + r.x, origin.y + r.y, origin.z + r.z},
+                                   0.12f, 0.04f, pose.cam, sin_p, cos_p, inv_2tx, inv_2ty,
+                                   u0, v0, u1, v1, zmax, any);
                 }
         g_last_weap_len.store(aw.length, std::memory_order_relaxed);
     } else if (any && pose.has_pt[kTgtRWeap]) {
