@@ -45,6 +45,14 @@ The in-game command-list ring is also expanded to 8 slots so 4×–6× MFG burst
 
 Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repositories, runs `apply.py` and `integrate_mfg.py` from the Reflex2Warp checkout, builds the MFG object, links it into `reflex2warp.addon64` and runs the timing and upstream checks. See `LICENSE`, `LICENSE-MFG.txt`, `LICENSE-Detours.md` and `THIRD_PARTY_NOTICES.md` in the distribution.
 
+## Mouse latency comparison — Dynamic-Bounds
+
+Enable **Show mouse latency (FG)** in Status and pan continuously with Fresh mouse sampling in the game's frames. A two-second mean weights each movement report equally. The counter requires five eligible moving frames per reading. Normal CSV capture also collects these fields without drawing the overlay. Use identical smoothing limits on both builds.
+
+The start is the GameInput timestamp of each newly included movement report. With interpolation, a report counts when the sampled timeline reaches its full timestamp. Partial earlier effects are possible. Gaps in fresh warps restart tracking. Present return is the ReShade finish callback after the DXGI call. Refresh requires the same present ID and matching Sync and Present refresh counts. Missing matches are excluded, so check coverage. Neither includes mouse hardware or panel response. These estimates are specific to fresh warps with frame generation.
+
+CSV adds mouse_reports, mouse_present_return_ms and mouse_refresh_ms. Each row gives the mean over that frame's new reports. Weight by mouse_reports and exclude negative values. Unmatched or pending refresh timestamps stay at -1.
+
 ## Present trace
 
 Use In the game's frames. Click **Record frame timing in 4s** and close the ReShade panel. Recording starts after four seconds. Pan slowly across a high contrast edge, then reverse. Wait six seconds before leaving the game. A timestamped `FrameWarp-*.csv` is saved beside the add-on. Capture ends early on focus loss, a change to Own presentation or after 4096 rows. `ReShade.log` reports the filename. The standard timing capture records no image, keyboard history, absolute cursor coordinates or automatic upload. The CSV contains relative mouse motion, camera orientation, `aim_clock`, `aim_ms`, `burst_pace`, and `mouse_hz`.
