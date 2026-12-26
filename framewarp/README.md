@@ -47,7 +47,7 @@ Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repos
 
 ## Mouse latency comparison — Dynamic-Bounds
 
-Enable **Show mouse latency (FG)** in Status and pan continuously with Fresh mouse sampling in the game's frames. A two-second mean weights each movement report equally. The counter requires five eligible moving frames per reading. Normal CSV capture also collects these fields without drawing the overlay. Use identical smoothing limits on both builds.
+Enable **Show mouse latency (FG)** in Status and pan continuously with Fresh mouse sampling in the game's frames. A one-second mean weights each movement report equally. The counter requires five eligible moving frames per reading. Normal CSV capture also collects these fields without drawing the overlay. Use identical smoothing limits on both builds.
 
 The start is the GameInput timestamp of each newly included movement report. With interpolation, a report counts when the sampled timeline reaches its full timestamp. Partial earlier effects are possible. Gaps in fresh warps restart tracking. Present return is the ReShade finish callback after the DXGI call. Refresh requires the same present ID and matching Sync and Present refresh counts. Missing matches are excluded, so check coverage. Neither includes mouse hardware or panel response. These estimates are specific to fresh warps with frame generation.
 

@@ -11,7 +11,7 @@ static void draw_turn_latency(reshade::api::effect_runtime*){
         else ImGui::TextDisabled("Mouse to Present return  --");
         if(recent && d>=0)ImGui::Text("Mouse to refresh        %.2f ms",d*.001);
         else ImGui::TextDisabled("Mouse to refresh        --");
-        if(recent && p>=0)ImGui::TextDisabled("2 s mean  |  DXGI matches %u / %u",latency::matches.load(),latency::frames.load());
+        if(recent && p>=0)ImGui::TextDisabled("1 s mean  |  DXGI matches %u / %u",latency::matches.load(),latency::frames.load());
         else ImGui::TextDisabled("Pan with Fresh mouse and FG enabled");
     }
     ImGui::End();

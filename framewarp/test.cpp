@@ -22,12 +22,13 @@ int main() {
         assert(!w.advance(0,131,1000) && !w.advance(124,133,1000));
         Reports r;r.add(104);r.add(100);assert(r.mean()==102);
         Sample s{};s.count=r.n;s.input=r.mean();s.submit=106;s.finish=107;
-        w.push(s,true,10);w.push({},true,11);
+        w.push(s,true,10);Sample idle{};idle.finish=108;w.push(idle,true,11);
         assert(!w.match(9,110,111,1000) && !w.match(10,105,111,1000));
         assert(w.match(10,110,111,1000) && !w.match(10,110,112,1000));
         auto a=w.summarize(115,1000);
         assert(a.matches==1 && a.frames==1 && a.present/a.packets==5 && a.display/a.shown==8);
-        assert(!w.summarize(2300,1000).packets);
+        assert(w.summarize(1107,1000).packets==2);
+        assert(!w.summarize(1108,1000).packets);
         w.reset();assert(!w.match(10,110,111,1000));
     }
     {
