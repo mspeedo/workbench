@@ -47,11 +47,15 @@ Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repos
 
 ## Mouse latency comparison — Automatic-Depth
 
-Enable **Show mouse latency (FG)** in Status and pan continuously with Fresh mouse sampling in the game's frames. A one-second mean weights each movement report equally. The counter requires five eligible moving frames per reading. Normal CSV capture also collects these fields without drawing the overlay. Use identical smoothing limits on both builds.
+Turn on **Show mouse latency** in Status, close the panel and pan continuously. The values are one-second averages weighted by GameInput movement reports. Each endpoint needs five contributing pictures. The overlay updates five times per second. A dash means insufficient data. Recording a timing CSV also activates measurement with the overlay hidden.
 
-The start is the GameInput timestamp of each newly included movement report. With interpolation, a report counts when the sampled timeline reaches its full timestamp. Partial earlier effects are possible. Gaps in fresh warps restart tracking. Present return is the ReShade finish callback after the DXGI call. Refresh requires the same present ID and matching Sync and Present refresh counts. Missing matches are excluded, so check coverage. Neither includes mouse hardware or panel response. These estimates are specific to fresh warps with frame generation.
+* **Mouse to Present return** ends at ReShade's finish_present callback.
+* **Mouse to GPU** uses a calibrated D3D12 timestamp at the end of the warp list. When FrameWarp is off, a short timestamp list marks work already on the game's presentation queue. Both exclude later overlay and display work. Calibration failures and busy slots leave missing data. No query waits occur during measurement.
+* **Mouse to refresh** requires a matching DXGI present ID, equal sync and present refresh counters, and a plausible timestamp. Movement from an unobserved picture is attributed to the next observed eligible picture within the same continuous sequence. This is a conservative estimate and can run high with sparse matches. The GPU and refresh paths advance independent report cursors. No endpoint measures mouse hardware, display processing or panel response.
 
-CSV adds mouse_reports, mouse_present_return_ms and mouse_refresh_ms. Each row gives the mean over that frame's new reports. Weight by mouse_reports and exclude negative values. Unmatched or pending refresh timestamps stay at -1.
+FrameWarp ON uses fresh FG warps in the game's frames. Smoothed motion counts when its timestamp is fully reached. FrameWarp OFF (F8) uses the newest movement packet at the original frame's Reflex input sample marker, or simulation start if unavailable. This estimates what the game read. Generated frames do not consume packets in this mode. Missing markers, discontinuities and mode changes can leave gaps. Own presentation is unsupported.
+
+CSV times are per-picture means. Weight mouse_present_return_ms, mouse_gpu_ms and mouse_refresh_ms by mouse_reports, mouse_gpu_reports and mouse_refresh_reports respectively. Ignore negative values. mouse_source identifies fresh, input_sample, simulation_start, generated or unavailable. The final in-flight GPU and refresh results can be missing. Compare equal smoothing limits and similar sample coverage. Measurement adds clock queries, readback and some CPU work. Keep it disabled outside testing.
 
 ## Present trace
 

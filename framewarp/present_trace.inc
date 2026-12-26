@@ -1,7 +1,8 @@
 // Recorded only on the game's present thread. Do not retain native objects.
 // A missing finish event remains explicit rather than shifting later IDs.
 struct PresentRow {
-    unsigned turnCount=0;double turnPresent=-1,turnRefresh=-1;
+    unsigned turnCount=0,gpuReports=0,refreshReports=0;double turnPresent=-1,turnRefresh=-1,turnGpu=-1;
+    const char* turnSource="none";
     unsigned wmActive=0,wmStage=0,wmFlags=0,wmSource=0,wmRegions=0,wmBoxes=0,wmAvailable=0;
     const char* wmResult="inactive";
     bool wmOwnerChanged=false,cpMenu=false;
@@ -54,7 +55,7 @@ struct PresentTrace {
         if(file) {
             std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green,wm_active,wm_stage,wm_flags,wm_source,wm_regions,wm_boxes,wm_available,cp_warp_scale,cp_hud_suppressed,cp_hud_only,"
                 "wm_result,wm_token,color_token,mask_token,wm_retained_boxes,wm_list,hud_serial,hud_previous,hud_epoch,hud_ready,hud_exact,hud_hold,hud_misses,hud_composed,hud_fallback,"
-                "aim_source,packet_ms,pace_wait_ms,deadline_ms,pace_overrun_ms,flush_ms,slot_wait_ms,gpu_common_ms,gpu_compose_ms,gpu_warp_blit_ms,wm_owner_changed,cp_menu_passthrough,mouse_reports,mouse_present_return_ms,mouse_refresh_ms\n",file);
+                "aim_source,packet_ms,pace_wait_ms,deadline_ms,pace_overrun_ms,flush_ms,slot_wait_ms,gpu_common_ms,gpu_compose_ms,gpu_warp_blit_ms,wm_owner_changed,cp_menu_passthrough,mouse_reports,mouse_present_return_ms,mouse_refresh_ms,mouse_gpu_ms,mouse_gpu_reports,mouse_refresh_reports,mouse_source\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
@@ -92,12 +93,12 @@ struct PresentTrace {
                     r.wmToken,r.colorToken,r.maskToken,r.retainedBoxes,int(r.markerList),
                     (unsigned long long)r.hudSerial,(unsigned long long)r.hudPrevious,(unsigned long long)r.hudEpoch,
                     int(r.hudReady),int(r.exact),int(r.held),r.hudMisses,int(r.composed),int(r.hudFallback));
-                std::fprintf(file,",%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d,%u,%.6f,%.6f\n",
+                std::fprintf(file,",%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d,%u,%.6f,%.6f,%.6f,%u,%u,%s\n",
                     r.aimSource,time(r.packet),r.paceStart?qpc_ms(r.flushStart-r.paceStart):0.,
                     time(r.deadline),r.deadline?qpc_ms(r.flushStart-r.deadline):-99999.,
                     r.flushEnd?qpc_ms(r.flushEnd-r.flushStart):-1.,
                     r.fenceStart?(r.fenceEnd?qpc_ms(r.fenceEnd-r.fenceStart):-1.):0.,
-                    r.gpu[0],r.gpu[1],r.gpu[2],int(r.wmOwnerChanged),int(r.cpMenu),r.turnCount,r.turnPresent,r.turnRefresh);
+                    r.gpu[0],r.gpu[1],r.gpu[2],int(r.wmOwnerChanged),int(r.cpMenu),r.turnCount,r.turnPresent,r.turnRefresh,r.turnGpu,r.gpuReports,r.refreshReports,r.turnSource);
             }
             ok=!std::ferror(file);
             ok=std::fclose(file)==0 && ok;

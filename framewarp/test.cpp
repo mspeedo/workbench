@@ -23,14 +23,27 @@ int main() {
         assert(!w.advance(0,131,1000) && !w.advance(124,133,1000));
         Reports r;r.add(104);r.add(100);assert(r.mean()==102);
         Sample s{};s.count=r.n;s.input=r.mean();s.submit=106;s.finish=107;
-        w.push(s,true,10);Sample idle{};idle.finish=108;w.push(idle,true,11);
-        assert(!w.match(9,110,111,1000) && !w.match(10,105,111,1000));
-        assert(w.match(10,110,111,1000) && !w.match(10,110,112,1000));
+        s.eligible=true;s.serial=1;
+        w.push(s,true,10);Sample idle{};idle.finish=108;idle.serial=2;w.push(idle,true,11);
+        assert(!w.complete(true,9,110,111,1000) && !w.complete(true,10,105,111,1000));
+        assert(w.complete(true,10,110,111,1000) && !w.complete(true,10,110,112,1000));
+        assert(w.complete(false,1,109,112,1000));
         auto a=w.summarize(115,1000);
         assert(a.matches==1 && a.frames==1 && a.present/a.packets==5 && a.display/a.shown==8);
-        assert(w.summarize(1107,1000).packets==2);
-        assert(!w.summarize(1108,1000).packets);
-        w.reset();assert(!w.match(10,110,111,1000));
+        assert(a.gpuFrames==1 && a.gpu/a.gpuPackets==7);
+        assert(w.summarize(1107,1000).packets==2 && !w.summarize(1108,1000).packets);
+        w.reset();assert(!w.complete(true,10,110,111,1000));
+        // DXGI skipped one picture. Its displacement reaches the next matched picture.
+        w.push(s,true,23);s.serial=2;s.input=110;s.submit=112;s.finish=113;w.push(s,true,24);
+        auto m=w.complete(true,24,120,121,1000);
+        assert(m && m->displayCount==4 && m->displayInput==106);
+        assert(!w.complete(true,23,111,122,1000));
+        assert(w.complete(false,1,109,122,1000)->gpuCount==2);
+        assert(w.complete(false,2,114,122,1000)->gpuCount==2);
+        w.reset();assert(!w.complete(false,2,114,122,1000));
+        Calibration clock{100,2000,300};
+        assert(clock.convert(120,1000)==310 && !clock.convert(99,1000));
+        clock.frequency=0;assert(!clock.convert(120,1000));
     }
     {
         using namespace r2w::cp_tracking;
