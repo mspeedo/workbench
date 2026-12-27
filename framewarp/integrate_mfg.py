@@ -181,3 +181,47 @@ inline SetTagFn g_real_set_tag = nullptr;'''),
     hooks.push_back({"slEvaluateFeature",reinterpret_cast<void**>(&internal::s2_real_eval),
                      reinterpret_cast<void*>(&internal::S2Evaluate)});
   if (GetProcAddress(interposer, "slSetTag") != nullptr) {'''))
+
+# Read the same SDK fields MFG consumes. Some hosts populate a descriptor
+# without constructing the nested BaseStructure. Normalize a private copy
+# for our observer only. Always leave the game's actual arguments untouched.
+patch(header,
+    ('  ObserveWarpTags(nullptr, &viewport, tags, count, command_buffer);',
+     '  S2ObserveBatch(nullptr, &viewport, tags, count, command_buffer);'),
+    ('  ObserveWarpTags(&frame, &viewport, tags, count, command_buffer);',
+     '  S2ObserveBatch(&frame, &viewport, tags, count, command_buffer);'),
+    ('extern "C" bool WarpStalkerProcess();', '''extern "C" bool WarpStalkerProcess();
+extern "C" bool WarpStalkerEnabled();
+extern "C" void WarpStalkerNormalized(uint32_t);
+inline void S2ObserveBatch(const void* frame,const void* viewport,const sl::ResourceTag* tags,
+                           uint32_t count,sl::CommandBuffer* cmd) {
+  if (!tags || !count || count>64 || !WarpStalkerEnabled()) {
+    ObserveWarpTags(frame,viewport,tags,count,cmd);
+    return;
+  }
+  static_assert(offsetof(sl::ResourceTag,resource)==32 && offsetof(sl::Resource,native)==40 &&
+                offsetof(sl::Resource,state)==64, "Check the Streamline SDK layout");
+  const unsigned char zeros[16]={};
+  bool fix[64]{};
+  bool any=false;
+  for (uint32_t i=0;i<count;++i) {
+    const auto& tag=tags[i];
+    const auto* r=tag.resource;
+    if (r && !memcmp(&tag.structType,&sl::ResourceTag::s_structType,16) &&
+        !memcmp(&r->structType,zeros,16) && r->structVersion<=1 && r->type==sl::ResourceType::eTex2d &&
+        r->native && r->state!=UINT32_MAX && static_cast<uint32_t>(tag.lifecycle)<=2) {
+      fix[i]=true;
+      any=true;
+    }
+  }
+  if (!any) { ObserveWarpTags(frame,viewport,tags,count,cmd); return; }
+  // Keep the frame and viewport. The observer consumes each description synchronously.
+  for (uint32_t i=0;i<count;++i) {
+    if (!fix[i]) { ObserveWarpTags(frame,viewport,&tags[i],1,cmd); continue; }
+    const auto& r=*tags[i].resource;
+    sl::Resource resource(r.type,r.native,r.state);
+    sl::ResourceTag local(&resource,tags[i].type,tags[i].lifecycle,&tags[i].extent);
+    WarpStalkerNormalized(static_cast<uint32_t>(local.type));
+    ObserveWarpTags(frame,viewport,&local,1,cmd);
+  }
+}'''))

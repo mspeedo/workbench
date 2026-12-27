@@ -2,18 +2,27 @@
 Path("src/stalker2.h").write_text(insert("stalker2.h"), encoding="utf-8")
 warp('#include "warp.h"', '#include "warp.h"\n#include "stalker2.h"')
 edit("settings.h", "    bool cp_hud = false;", """    bool stalker2_enhancements = false;
+    int stalker2_preview = 0;
     bool cp_hud = false;""")
 edit("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);', '''    f("Stalker2Enhancements", s.stalker2_enhancements);
+    f("Stalker2HUDPreview", s.stalker2_preview);
+    s.stalker2_preview = std::clamp(s.stalker2_preview,0,3);
     f("Cyberpunk2077HUD", s.cp_hud);''')
 header = '    if (ImGui::CollapsingHeader("Game-specific", 0)) {'
 edit("main.cpp", header, header + """
         changed(ImGui::Checkbox("STALKER 2 enhancements", &s.stalker2_enhancements));
-        ImGui::SetItemTooltip("Adjusts mouse sensitivity for zoom, keeps DLSS depth within the MFG group and enables UI capture diagnostics. HUD capture requires Streamline. MFG works independently.");
-        if (s.stalker2_enhancements && (!s.hud_enable || !s.hud_streamline))
-            ImGui::TextDisabled("Enable HUD protection and Streamline capture for STALKER 2.");""")
+        ImGui::SetItemTooltip("Adjusts mouse sensitivity for zoom, keeps DLSS depth within the MFG group and enables UI capture diagnostics. HUD preview is independent of Streamline capture.");
+        if (s.stalker2_enhancements) {
+            ImGui::Indent();
+            const char* const previews[]={"Disabled","Native HUD color","Native HUD alpha","Native HUD overlay"};
+            changed(ImGui::Combo("STALKER 2 HUD preview", &s.stalker2_preview, previews, 4, -1));
+            ImGui::SetItemTooltip("Saved until manually changed. Overlay highlights candidate HUD opacity in green. Use In the game's frames.");
+            if (s.stalker2_preview) ImGui::TextDisabled("HUD snapshots this session: %u", stalker2::captured.load());
+            ImGui::Unindent();
+        }""")
 warp("std::mutex g_hud_mutex;", "bool stalker2_active();\nstd::mutex g_hud_mutex;")
 warp('    logf(Log::info, "frame textures created:', '''    if (stalker2_active())
-        logf(Log::info, "STALKER2 Phase 2: %ux%u format=%d HUD=%d Streamline=%d FG support=%d present mode=%d",
+        logf(Log::info, "STALKER2 Phase 3: %ux%u format=%d HUD=%d Streamline=%d FG support=%d present mode=%d",
              w, h, int(format), int(g_settings.hud_enable), int(g_settings.hud_streamline),
              int(g_settings.fg_support), int(g_settings.present_mode));
     logf(Log::info, "frame textures created:''')
@@ -104,6 +113,7 @@ warp("Warp g_warp;", """bool stalker2::detected() {
     return result;
 }
 bool stalker2::enabled() { return g_settings.stalker2_enhancements && stalker2::detected(); }
+extern "C" bool WarpStalkerEnabled() { return stalker2::enabled(); }
 extern "C" bool WarpStalkerProcess() { return stalker2::detected(); }
 Warp g_warp;""")
 # One bounded render-pass trace per long recording. Include a whole MFG burst.
@@ -125,7 +135,6 @@ edit("hooks.cpp",'#include "warp.h"', '#include "warp.h"\n#include "stalker2.h"'
 # camera-follow classifier and the final warp use the same per-frame scale.
 edit("camera.cpp", '#include "camera.h"', '#include "camera.h"\n#include "stalker2.h"')
 edit("camera.cpp","Ratios g_yaw_ratios, g_pitch_ratios;", """Ratios g_yaw_ratios, g_pitch_ratios;
-Ratios s2_zoom_x, s2_zoom_y;
 bool s2_tracking = false;""")
 edit("camera.cpp","void judge(const Step& step, bool direct) {","void judge(const Step& step, bool direct, float s2_fov) {")
 edit("camera.cpp","    sensitivity(yaw, pitch);","""    sensitivity(yaw, pitch);
@@ -135,8 +144,7 @@ edit("camera.cpp","    judge(sample, b.ngx);","""    const bool tracking = g_set
         s2_tracking = tracking;
         g_stretch = {};
         stalker2::optic.reference.store(0);
-        stalker2::optic.reset_zoom(0);
-        s2_zoom_x = s2_zoom_y = {};
+        stalker2::optic.reset_zoom();
     }
     judge(sample, b.ngx, tracking ? b.vfov : 0.f);""")
 edit("camera.cpp","    if (g_follow.load() != 1) {","""    if (s2_tracking && (!stalker2::valid(a.vfov) || !stalker2::valid(b.vfov) ||
@@ -154,12 +162,7 @@ edit("camera.cpp","    if (std::fabs(s.dx) >= 30.0 && std::fabs(s.yaw) >= 0.1 &&
                 if (b.vfov < 0.60f) return;
                 optic.reference.store(b.vfov);
             } else if (std::fabs(b.vfov-ref) >= 0.002f) {
-                if (std::fabs(b.vfov-optic.fov.load()) >= 0.002f) {
-                    optic.reset_zoom(b.vfov);
-                    s2_zoom_x = s2_zoom_y = {};
-                }
-                if (horizontal) push_ratio(s2_zoom_x,value,optic.yaw,optic.nx);
-                else push_ratio(s2_zoom_y,value,optic.pitch,optic.ny);
+                optic.add(b.vfov,horizontal,value);
                 return;
             }
         }
@@ -217,7 +220,19 @@ edit("hooks.cpp","        if (!stride) return;", """        if (!stride || (diag
 edit("hooks.cpp","        const uint8_t* tag = base + i * stride;", """        const uint8_t* tag = base + i * stride;
         if (diagnostic && i>=2 && !s2_tag(tag)) { ++s2_tags.stride; continue; }""")
 edit("hooks.cpp","        if (!res || !guid_is(res, 0x3a9d70cf, 0x2418, 0x4b72, kResourceD4)) continue;", """        if (!res || !guid_is(res, 0x3a9d70cf, 0x2418, 0x4b72, kResourceD4)) {
-            if (diagnostic) ++s2_tags.resource;
+            if (diagnostic) {
+                ++s2_tags.resource;
+                if (!res) ++s2_tags.empty;
+                else ++s2_tags.mismatch;
+                static std::atomic<unsigned> samples{0};
+                if (samples.load(std::memory_order_relaxed)<12 && samples.fetch_add(1)<12) {
+                    uint32_t words[6]={};
+                    const bool readable=res && safe_read(res+8,words,sizeof(words));
+                    logf(Log::info,"STALKER2 rejected type=%u lifetime=%u reason=%s guid=%08X-%08X-%08X-%08X version=%u",
+                        type,lifecycle,!res?"null":readable?"identifier":"unreadable",
+                        words[0],words[1],words[2],words[3],words[4]);
+                }
+            }
             continue;
         }
         if (diagnostic) {
@@ -234,10 +249,109 @@ edit("hooks.cpp","    handle_tags(tags, count, cmd, has_index, index);", """    
 edit("hooks.cpp","}  // namespace r2w::hooks", """extern "C" void ObserveStalkerEval(uint32_t feature,const void* inputs,uint32_t count) {
     s2_evaluate(feature,inputs,count);
 }
+extern "C" void WarpStalkerNormalized(uint32_t type) {
+    if (++s2_tags.normalized==1) logf(Log::info,"STALKER2 normalized SDK resource type=%u",type);
+}
 void stalker_report() {
     const auto& t=s2_tags;
+    logf(Log::info,"STALKER2 resources null=%u mismatched=%u normalized=%u preview=%u",
+        t.empty.load(),t.mismatch.load(),t.normalized.load(),stalker2::captured.load());
     logf(Log::info,"STALKER2 SL totals: SetTag=%u SetTagForFrame=%u Evaluate=%u inline=%u invalid=%u bad_guid=%u bad_stride=%u bad_resource=%u valid=%u textures_checked=%u",
         t.plain.load(),t.framed.load(),t.eval.load(),t.inline_tags.load(),t.invalid.load(),t.guid.load(),
         t.stride.load(),t.resource.load(),t.valid.load(),t.textures.load());
 }
 }  // namespace r2w::hooks""")
+
+# Preview is a saved game setting, independent of the short diagnostic trace.
+edit("main.cpp",'#include "warp.h"', '#include "warp.h"\n#include "stalker2.h"')
+edit("hud_capture.cpp","struct ListState {","""bool preview_on() {
+    return g_settings.stalker2_preview && g_settings.enabled && !g_settings.present_mode && stalker2::enabled();
+}
+struct ListState {
+    stalker2::Candidate preview;""")
+edit("hud_capture.cpp","    if (!trace && !(t_hud_draw.rendering && t_hud_draw.list == cmd)) return false;",
+"""    const bool preview=preview_on();
+    if (!trace && !preview && !(t_hud_draw.rendering && t_hud_draw.list == cmd)) return false;""")
+anchor="    if (t_hud_draw.list == cmd && t_hud_draw.target == res) t_hud_draw.copy(nullptr, 0);"
+edit("hud_capture.cpp",anchor,anchor+"""
+    if (preview && res) {
+        auto& candidate=list_state(cmd).preview;
+        if (candidate.res==res) candidate={};
+        if (color && !color[0] && !color[1] && !color[2] && !color[3]) {
+            const auto d=dev->get_resource_desc(resource{res});
+            if (screen_sized(d) && d.texture.samples==1 && d.texture.levels==1 &&
+                d.texture.depth_or_layers==1 && uint32_t(d.texture.format)==90)
+                candidate={res,0};
+        }
+    }""")
+anchor="    const uint8_t blend = s.info & kBlendMask;"
+edit("hud_capture.cpp",anchor,anchor+"""
+    if (s.preview.res && s.bound==s.preview.res)
+        s.preview.draw(known && !depth_tested && blend==kBlendAlpha);""")
+edit("hud_capture.cpp","    if (!trace && !patterns) return;",
+     "    if (!trace && !patterns && !t_list.preview.res) return;")
+anchor="        const uint32_t before = uint32_t(old_states[i]), after = uint32_t(new_states[i]);"
+edit("hud_capture.cpp",anchor,anchor+"""
+        if (s.preview.res==res && before==4) {
+            const auto candidate=s.preview;
+            s.preview={};
+            if (!s.in_pass && candidate.ready(res,before,after) && preview_on())
+                stalker2::snapshot(cmd->get_native(),res,candidate.alpha);
+        }""")
+warp("struct Frame {","struct Frame {\n    ComPtr<ID3D12Resource> s2_preview;")
+warp("    bury(std::move(f.hud[1]));","    bury(std::move(f.hud[1]));\n    bury(std::move(f.s2_preview));")
+anchor="void Warp::on_sl_tag(const SlTag& t) {"
+warp(anchor,"""// ReShade emits this event after the transition. Restore the shader-read
+// state and keep only our private copy across presentations.
+void stalker2::snapshot(uint64_t cmd,uint64_t texture,unsigned draws) {
+    auto* list=reinterpret_cast<ID3D12GraphicsCommandList*>(cmd);
+    auto* src=reinterpret_cast<ID3D12Resource*>(texture);
+    if (!list || !src || list->GetType()!=D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    std::shared_lock<std::shared_mutex> device(g_dev_lock,std::try_to_lock);
+    if (!device.owns_lock() || !g_dev.ready.load()) return;
+    ComPtr<ID3D12Device> dev;
+    if (FAILED(list->GetDevice(IID_PPV_ARGS(&dev))) ||
+        (dev.Get()!=g_dev.dev.Get() && dev.Get()!=g_dev.native)) return;
+    const auto d=src->GetDesc();
+    std::lock_guard<std::mutex> guard(g_hud_mutex);
+    auto& f=g_frame;
+    if (!f.bb_copy || d.Width!=f.w || d.Height!=f.h || d.Format!=DXGI_FORMAT_B8G8R8A8_TYPELESS ||
+        d.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.MipLevels!=1 ||
+        d.DepthOrArraySize!=1 || d.SampleDesc.Count!=1) return;
+    if (!f.s2_preview) {
+        f.s2_preview=make_texture(f.w,f.h,DXGI_FORMAT_B8G8R8A8_UNORM,D3D12_RESOURCE_FLAG_NONE,
+                                  kAllSrv,L"FrameWarp STALKER 2 HUD preview");
+        if (!f.s2_preview) return;
+        logf(Log::info,"STALKER2 HUD candidate %ux%u, %u alpha draws, format 90",f.w,f.h,draws);
+    }
+    record_copy(list,src,kAllSrv,f.s2_preview.Get(),nullptr,kAllSrv);
+    ++captured;
+}
+
+"""+anchor)
+
+# STALKER 2 and Cyberpunk never share a process. Reuse the t8 SRV and
+# existing final draw, including the original-image route when warp skips.
+warp("    const bool hudOnly=!warped && hudFallback;", """    unsigned s2_view=0;
+    if (g_settings.stalker2_preview && !p.markerFlags && stalker2_active()) {
+        std::lock_guard<std::mutex> guard(g_hud_mutex);
+        if (f.s2_preview) {
+            s2_view=unsigned(g_settings.stalker2_preview);
+            write_srv(p.base+kBlitSrv+8,f.s2_preview.Get(),DXGI_FORMAT_B8G8R8A8_UNORM);
+        }
+    }
+    const bool hudOnly=!warped && (hudFallback || s2_view);""")
+warp("    write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);",
+     "    if (!s2_view) write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);")
+warp("        set_blit_params(L,view,(sightOnly||hudOnly)?4u:",
+     "        if (s2_view) view=10u+s2_view;\n        set_blit_params(L,view,(sightOnly||hudOnly)?4u:")
+anchor="float4 ps_main(V i) : SV_Target\n{"
+both(anchor,anchor+"""
+    [branch] if (debug_view>=11u && debug_view<=13u) {
+        int3 q=int3(i.pos.xy,0);
+        float4 layer=marker_hud.Load(q);
+        if(debug_view==11u) return float4(layer.rgb*0.58,1);
+        if(debug_view==12u) return float4(layer.aaa*0.58,1);
+        float3 scene=convert==4u ? prior_or_scene.Load(q).rgb : warped.Load(q).rgb;
+        return float4(lerp(scene,float3(0.10,0.65,0.15),saturate(layer.a)*0.85),1);
+    }""")

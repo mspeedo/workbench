@@ -20,14 +20,32 @@ int main() {
         float x=.053f, y=-.0398f;
         o.apply(zoom,x,y,true);
         assert(std::fabs(x-.009414f)<.00001f && std::fabs(y+.00707f)<.00002f);
-        o.reset_zoom(zoom);
-        o.nx=7; o.yaw=.00930f;
+        for (int i=0;i<6;++i) {
+            o.add(zoom,true,.00930f);
+            o.add(.826435864f,true,.03316f);
+            o.add(.882f,true,.03454f);
+        }
+        o.add(.882f,true,.25f);
+        x=.053f; y=-.0398f; o.apply(.826435864f,x,y,true);
+        assert(std::fabs(x-.03316f)<1e-6f);
+        x=.053f; y=-.0398f; o.apply(.882f,x,y,true);
+        assert(std::fabs(x-.03454f)<1e-6f);
+        x=.053f; y=-.0398f; o.apply(.882f,x,y,false);
+        assert(x>.045f);
+        Candidate capture{123,0};
+        capture.draw(true); capture.draw(true);
+        assert(!capture.ready(123,4,0xc0));
+        capture.draw(true);
+        assert(capture.ready(123,4,0xc0) && !capture.ready(124,4,0xc0));
+        assert(!capture.ready(123,4,0));
+        capture.draw(false);
+        assert(!capture.ready(123,4,0xc0));
         x=.053f; y=-.0398f; o.apply(zoom,x,y,true);
         assert(std::fabs(x-.00930f)<1e-6f);
         x=.053f; o.apply(o.reference.load(),x,y,true);
         assert(x==.053f);
         assert(scale(0.f,zoom)==1.f && scale(1.f,0.f)==1.f);
-        assert(Optic::refine(.053f,.0093f,9)==.053f);
+        assert(Optic::refine(.053f,.0093f)==.053f);
         DepthGroup group{3,900,42,4,1,1.f};
         assert(group.matches(42,4,3,903,1.f,3));
         assert(!group.matches(43,4,3,903,1.f,3));

@@ -53,6 +53,10 @@ Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repos
 
 ## STALKER 2 test build
 
+Under **Game-specific → STALKER 2 enhancements**, choose **STALKER 2 HUD preview**. Disabled is the initial default. Color and alpha display the candidate layer on black. Overlay highlights its alpha in green. The preview uses the in-game presentation path and is independent of the timed trace. The INI saves Stalker2HUDPreview until you manually change it, including across restarts. Disabling enhancements suspends the preview and preserves the selection. If no suitable candidate has been captured, the normal picture remains visible. Check the snapshot count in the panel. Switch back to Disabled for ordinary gameplay and performance measurements.
+
+The camera keeps separate horizontal and vertical medians for up to eight zoom levels during a session. Repeated, consistent measurements can override the geometric prediction. The add-on resets the learned values on a tracking reset. Test each optic twice with steady pans in both directions.
+
 With enhancements enabled, start unzoomed and turn horizontally and vertically for several seconds to calibrate. Automatic sensitivity uses the projection of the matched camera. Stable zoom samples have a separate median. DLSS depth can follow the same MFG group while its slot, camera and token remain valid.
 
 The 60-second capture includes a brief screen-sized draw trace. STALKER2 SL totals in ReShade.log distinguish SetTag and SetTagForFrame submissions, parser failures and inline EvaluateFeature tags. The inline observer reads metadata only. For timing comparisons, exclude the opening render trace.

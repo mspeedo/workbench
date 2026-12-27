@@ -2,7 +2,7 @@
 // EvaluateFeature has an array of individual structure pointers, not a tag array.
 struct S2Tags {
     std::atomic<unsigned> plain{0}, framed{0}, eval{0}, inline_tags{0},
-        invalid{0}, guid{0}, stride{0}, resource{0}, valid{0}, textures{0};
+        empty{0}, mismatch{0}, normalized{0}, invalid{0}, guid{0}, stride{0}, resource{0}, valid{0}, textures{0};
 };
 S2Tags s2_tags;
 
