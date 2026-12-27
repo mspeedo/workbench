@@ -15,6 +15,27 @@
 #include "src/s2_discovery.h"
 int main() {
     {
+        using namespace r2w::s2visual;
+        r2w::Settings s{};
+        assert(pack(s.s2_draw)==0);
+        for (const auto& rule:rules) {
+            assert(match(rule.vs,rule.ps,rule.indices,rule.first,1,rule.targets)==rule.group);
+            assert(match(rule.vs,rule.ps,rule.indices,rule.first+1,1,rule.targets)==Count);
+            assert(match(rule.vs,rule.ps,rule.indices,rule.first,2,rule.targets)==Count);
+            assert(match(rule.vs,rule.ps,rule.indices,rule.first,1,rule.targets+1)==Count);
+            assert(color_pair(rule.vs,rule.ps)==bool(rule.targets));
+        }
+        // Shared shaders also render scenery. Never match by shader alone.
+        assert(match(0x53eed39c1f898c31ull,0x8ad0bd1936565978ull,12000,0,1,7)==Count);
+        s.s2_draw[Weapon]=Hide;
+        s.s2_draw[Attachment]=Highlight;
+        s.s2_draw[AdsB]=Hide;
+        const unsigned saved=pack(s.s2_draw);
+        assert(saved==(2u|(1u<<(2*Attachment))|(2u<<(2*AdsB))));
+        r2w::stalker2::apply_recommended(s);
+        assert(pack(s.s2_draw)==saved);
+    }
+    {
         using namespace r2w::s2diag;
         rec.begin(42,32,1);
         auto id=rec.epoch.load();

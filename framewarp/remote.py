@@ -121,3 +121,84 @@ s2hud("uint32_t indices, uint32_t instances, uint32_t, int32_t, uint32_t) {",
                 {s.vs,s.ps,indices,instances,first_index,flags,s.rt});
         }
     }""")
+
+# These visual selectors are controlled locally, independently of bridge jobs.
+for unit in ("s2_visual.h","s2_visual.inc"):
+    Path("src",unit).write_text(insert(unit),encoding="utf-8")
+edit("settings.h","#pragma once",'#pragma once\n#include "s2_visual.h"')
+edit("settings.h","    int stalker2_preview = 0;", """    int stalker2_preview = 0;
+    int s2_draw[s2visual::Count]{};""")
+edit("settings.cpp",'    f("Stalker2HUDPreview", s.stalker2_preview);','''    f("Stalker2HUDPreview", s.stalker2_preview);
+    for (unsigned i=0;i<s2visual::Count;++i) {
+        f(s2visual::keys[i],s.s2_draw[i]);
+        if (s.s2_draw[i]<0 || s.s2_draw[i]>2) s.s2_draw[i]=0;
+    }''')
+edit("main.cpp","    f8_down = down;", """    f8_down = down;
+    const unsigned visual=g_settings.enabled && stalker2::enabled()?s2visual::pack(g_settings.s2_draw):0;
+    if (visual!=s2visual::modes.load(std::memory_order_relaxed))
+        s2visual::modes.store(visual,std::memory_order_relaxed);""")
+anchor='            changed(ImGui::Checkbox("Protect weapon during fresh rotation (experimental)", &s.s2_weapon));'
+edit("main.cpp",anchor,'''            if (ImGui::TreeNode("Geometry identification")) {
+                ImGui::TextWrapped("Candidate groups. Highlight draws magenta. Hide stays active until changed, including after a restart.");
+                const char* const modes[]={"Normal","Highlight","Hide"};
+                bool edited=false;
+                for (unsigned i=0;i<s2visual::Count;++i) {
+                    ImGui::SetNextItemWidth(116.f);
+                    edited |= ImGui::Combo(s2visual::labels[i], &s.s2_draw[i], modes, 3, -1);
+                    if (s.s2_draw[i]) {
+                        ImGui::TextDisabled("Matches this session: %u",s2visual::hits[i].load());
+                        if (s.s2_draw[i]==1 && s2visual::failures[i].load())
+                            ImGui::TextWrapped("Some highlights unavailable. Original draws kept.");
+                    }
+                }
+                if (ImGui::Button("Restore all candidate draws")) {
+                    for (int& mode:s.s2_draw) mode=0;
+                    edited=true;
+                }
+                if (edited) { save_settings(); g_settings_dirty=false; }
+                ImGui::TreePop();
+            }
+'''+anchor)
+s2hud("#include <d3d12.h>","#include <d3d12.h>\n#include <d3dcompiler.h>\n#include <vector>")
+s2hud("struct PipeMeta { uint8_t flags=0; uint64_t ps=0, vs=0; };",
+      """struct PipeMeta { uint8_t flags=0; uint64_t ps=0, vs=0; ID3D12PipelineState* tint=nullptr; };""")
+s2hud("    unsigned discovery=0;", """    unsigned discovery=0,colors=0;
+    ID3D12PipelineState* tint=nullptr;""")
+s2hud("void on_init_pipeline(device* dev, pipeline_layout,",
+      '#include "s2_visual.inc"\nvoid on_init_pipeline(device* dev, pipeline_layout layout,')
+s2hud("    std::unique_lock<std::shared_mutex> lock(g_pipe_mutex);\n    PipeMeta meta{info,0};",
+      "    PipeMeta meta{info,0};")
+s2hud("    g_pipes[pipe.handle] = meta;", """    if (stalker2::detected() && s2visual::color_pair(meta.vs,meta.ps))
+        meta.tint=make_s2_tint(dev,layout,pipe,count,subobjects);
+    std::unique_lock<std::shared_mutex> lock(g_pipe_mutex);
+    g_pipes[pipe.handle] = meta;""")
+s2hud("    s.vs = it != g_pipes.end() ? it->second.vs : 0;", """    s.vs = it != g_pipes.end() ? it->second.vs : 0;
+    s.tint = it != g_pipes.end() ? it->second.tint : nullptr;""")
+s2hud("    s.discovery=s2diag::rec.epoch.load(std::memory_order_relaxed);",
+      "    s.colors=count;\n    s.discovery=s2diag::rec.epoch.load(std::memory_order_relaxed);")
+s2hud("uint32_t first_index, int32_t, uint32_t) {",
+      "uint32_t first_index, int32_t base_vertex, uint32_t first_instance) {")
+s2hud("    on_draw_any(cmd, (indices == 3 || indices == 6) && instances == 1);",
+"""    const unsigned modes=s2visual::modes.load(std::memory_order_relaxed);
+    if (modes && watching() && t_list.cmd==cmd && t_list.dsv && t_list.pipeline) {
+        const auto& s=t_list;
+        const auto group=s2visual::match(s.vs,s.ps,indices,first_index,instances,s.colors);
+        if (group!=s2visual::Count) {
+            const unsigned mode=(modes>>(2*group))&3u;
+            if (mode && s.colors) ++s2visual::hits[group];
+            if (mode==s2visual::Hide) return true;
+            if (mode==s2visual::Highlight && s.colors) {
+                if (s.tint) {
+                    auto* list=reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native());
+                    auto* original=reinterpret_cast<ID3D12PipelineState*>(s.pipeline);
+                    list->DrawIndexedInstanced(indices,instances,first_index,base_vertex,first_instance);
+                    list->SetPipelineState(s.tint);
+                    list->DrawIndexedInstanced(indices,instances,first_index,base_vertex,first_instance);
+                    list->SetPipelineState(original);
+                    return true;
+                }
+                ++s2visual::failures[group];
+            }
+        }
+    }
+    on_draw_any(cmd, (indices == 3 || indices == 6) && instances == 1);""")
