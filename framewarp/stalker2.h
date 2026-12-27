@@ -17,6 +17,7 @@ inline bool full_view(uint64_t width, uint32_t height, const uint32_t* area,
            (!area[3] || area[3] == height);
 }
 
+inline std::atomic<bool> trace_requested{false};
 bool enabled();
 bool detected();
 

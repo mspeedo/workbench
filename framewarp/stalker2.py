@@ -90,7 +90,9 @@ warp("    const bool autoFP16=g_settings.hud_enable", """    if (f.temporary_ui_
     const bool autoFP16=g_settings.hud_enable""")
 
 # Share process detection with the camera, Streamline bridge and HUD recorder.
-warp('#include "stalker2.h"', '#include "stalker2.h"\n#include "hud_capture.h"')
+edit("hud_capture.cpp", "    if (g_trace_request.exchange(false)) {", """    if (stalker2::trace_requested.load(std::memory_order_relaxed) &&
+        stalker2::trace_requested.exchange(false) && stalker2::enabled()) request_trace();
+    if (g_trace_request.exchange(false)) {""")
 warp("Warp g_warp;", """bool stalker2::detected() {
     static const bool result=[] {
         wchar_t path[32768];
@@ -106,7 +108,7 @@ extern "C" bool WarpStalkerProcess() { return stalker2::detected(); }
 Warp g_warp;""")
 # One bounded render-pass trace per long recording. Include a whole MFG burst.
 warp("            trace_state.store(1);","""            if (max_seconds==60 && stalker2_active()) {
-                hud::request_trace();
+                stalker2::trace_requested.store(true);
                 hooks::stalker_report();
             }
             trace_state.store(1);""")
