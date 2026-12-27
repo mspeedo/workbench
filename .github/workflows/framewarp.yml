@@ -65,9 +65,18 @@ jobs:
         working-directory: base
         shell: cmd
         run: call build.bat --check
+      - name: Verify and package the diagnostic companion
+        working-directory: framewarp
+        shell: cmd
+        run: |
+          python test_fw_bridge.py || exit /b 1
+          python -m pip install --disable-pip-version-check pyinstaller || exit /b 1
+          python -m PyInstaller --clean --noconfirm --onefile --name FrameWarpBridge fw_bridge.py || exit /b 1
+          dist\FrameWarpBridge.exe --help || exit /b 1
       - name: Package
         working-directory: base
         run: |
+          Copy-Item ../framewarp/dist/FrameWarpBridge.exe,../framewarp/REMOTE.md bin
           Copy-Item LICENSE,THIRD_PARTY_NOTICES.md,README.md bin
           Copy-Item ../framewarp/README.md bin/START-HERE.md
           Copy-Item ../mfg/LICENSE bin/LICENSE-MFG.txt

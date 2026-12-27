@@ -4,6 +4,10 @@ Use only in offline single-player games. Install current ReShade 6.x with full a
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
+## Remote diagnostics
+
+See [REMOTE.md](REMOTE.md) for the optional one-click diagnostic connection to the private X36 mailbox.
+
 ## Phase 1 test build
 
 The pacer rescales its history when the multiplier changes. Its final spin window starts at 625 µs and adapts between 125 and 1,000 µs based on timer wake errors. Slot 0 remains immediate. Compare fixed 4× and 6×, then dynamic transitions using the timing capture below. Check `pace_overrun_ms` and displayed frame intervals alongside CPU usage.
