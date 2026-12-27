@@ -1,5 +1,6 @@
 // Process identification is cached. No UE object access or game memory offsets.
-bool is_stalker2() {
+bool stalker2_active() {
+    if (!g_settings.stalker2_enhancements) return false;
     static const bool result = [] {
         wchar_t path[32768];
         const DWORD size = GetModuleFileNameW(nullptr, path, 32768);

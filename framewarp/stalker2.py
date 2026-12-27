@@ -1,8 +1,18 @@
 """Apply the STALKER 2 changes after the other warp.cpp patches."""
 Path("src/stalker2.h").write_text(insert("stalker2.h"), encoding="utf-8")
 warp('#include "warp.h"', '#include "warp.h"\n#include "stalker2.h"')
-warp("std::mutex g_hud_mutex;", "bool is_stalker2();\nstd::mutex g_hud_mutex;")
-warp('    logf(Log::info, "frame textures created:', '''    if (is_stalker2())
+edit("settings.h", "    bool cp_hud = false;", """    bool stalker2_enhancements = false;
+    bool cp_hud = false;""")
+edit("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);', '''    f("Stalker2Enhancements", s.stalker2_enhancements);
+    f("Cyberpunk2077HUD", s.cp_hud);''')
+header = '    if (ImGui::CollapsingHeader("Game-specific", 0)) {'
+edit("main.cpp", header, header + """
+        changed(ImGui::Checkbox("STALKER 2 enhancements", &s.stalker2_enhancements));
+        ImGui::SetItemTooltip("Enables temporary Streamline UI capture and diagnostics in STALKER 2 only. Requires HUD protection and Streamline capture. MFG works independently.");
+        if (s.stalker2_enhancements && (!s.hud_enable || !s.hud_streamline))
+            ImGui::TextDisabled("Enable HUD protection and Streamline capture for STALKER 2.");""")
+warp("std::mutex g_hud_mutex;", "bool stalker2_active();\nstd::mutex g_hud_mutex;")
+warp('    logf(Log::info, "frame textures created:', '''    if (stalker2_active())
         logf(Log::info, "STALKER2 Phase 1: %ux%u format=%d HUD=%d Streamline=%d FG support=%d present mode=%d",
              w, h, int(format), int(g_settings.hud_enable), int(g_settings.hud_streamline),
              int(g_settings.fg_support), int(g_settings.present_mode));
@@ -47,18 +57,34 @@ warp("""        if (t.until_present && t.has_index && g_settings.hud_enable && g
             store_tag(t.type == 69 ? g_tags_alpha : g_tags_ui, t);""",
      """        if (!g_settings.hud_enable || !g_settings.hud_streamline) return;
         auto& ring = t.type == 69 ? g_tags_alpha : g_tags_ui;
-        if (is_stalker2()) observe_stalker_ui(t, ring);
+        if (stalker2_active()) observe_stalker_ui(t, ring);
         else if (t.until_present && t.has_index) store_tag(ring, t);""")
-warp("        s.held[4] = p.sl_ui.res;", """        if (native && is_stalker2())
+warp("        s.held[4] = p.sl_ui.res;", """        if (native && stalker2_active())
             ++(p.alpha_only ? s2_alpha : s2_color).selected;
         s.held[4] = p.sl_ui.res;""")
 warp("        trace->hud=p.hud_used;", """        trace->hud=p.hud_used;
-        trace->sceneSource=int(p.hud_source);
-        trace->sceneMatch=p.hud_match;
-        trace->uiTag=p.sl_ui.res ? (p.alpha_only ? 69 : 23) : 0;
-        trace->uiSnapshot=p.sl_ui.snapshot;
-        trace->uiMeasured=p.hud_measured && p.sl_ui.res;
-        trace->depthSource=int(p.depth_source);
-        trace->depthWidth=p.depth_w;
-        trace->depthHeight=p.depth_h;
-        trace->motionUsed=p.character_motion;""")
+        if (stalker2_active()) {
+            trace->sceneSource=int(p.hud_source);
+            trace->sceneMatch=p.hud_match;
+            trace->uiTag=p.sl_ui.res ? (p.alpha_only ? 69 : 23) : 0;
+            trace->uiSnapshot=p.sl_ui.snapshot;
+            trace->uiMeasured=p.hud_measured && p.sl_ui.res;
+            trace->depthSource=int(p.depth_source);
+            trace->depthWidth=p.depth_w;
+            trace->depthHeight=p.depth_h;
+            trace->motionUsed=p.character_motion;
+        }""")
+
+# Leave live UI tags available to the generic path. Ignore previously copied
+# UI when disabled without releasing textures still in flight on the GPU.
+warp("        if (ms_since(e.qpc) > lifetime) continue;", """        if (ms_since(e.qpc) > lifetime) continue;
+        if (e.snapshot && (&ring == &g_tags_ui || &ring == &g_tags_alpha) && !stalker2_active()) continue;""")
+warp("    bool color_ok = false, depth_ok = false, last_ui_ok = false, native_ui = false, draw_ui = false;",
+     """    bool temporary_ui_mask = false;
+    bool color_ok = false, depth_ok = false, last_ui_ok = false, native_ui = false, draw_ui = false;""")
+warp("            f.native_ui = native;", """            f.temporary_ui_mask = native && p.sl_ui.snapshot;
+            f.native_ui = native;""")
+warp("    const bool autoFP16=g_settings.hud_enable", """    if (f.temporary_ui_mask && !stalker2_active()) {
+        f.temporary_ui_mask = f.last_ui_ok = f.native_ui = f.previous_ok = false;
+    }
+    const bool autoFP16=g_settings.hud_enable""")
