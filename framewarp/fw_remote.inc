@@ -7,6 +7,7 @@ uint64_t end_frame=0;
 int64_t last_info=0;
 
 void close_link() {
+    s2diag::rec.cancel();
     active=false;
     AcquireSRWLockExclusive(&lock);
     if (bus) {
@@ -70,6 +71,38 @@ void panel() {
     ImGui::Text("Remote diagnostics | %s | %.8s",labels[state>=0 && state<=5?state:0],id);
     if (ImGui::Button("Stop remote diagnostics")) close_link();
 }
+// Finalize before acknowledging so the helper only reads a complete capture.
+// All writers recheck the epoch under the recorder mutex.
+void finish_discovery(Channel& out) {
+    auto& r=s2diag::rec;
+    r.cancel();
+    AcquireSRWLockExclusive(&lock);
+    auto emit=[&](const char* fmt,auto... args) {
+        const unsigned n=unsigned(out.written)%lines;
+        std::snprintf(out.log[n],stride,fmt,args...);
+        InterlockedIncrement(&out.written);
+    };
+    for (unsigned i=0;i<r.samples;++i) {
+        const auto& c=r.cams[i];
+        const float* p=c.proj;
+        emit("S2V camera %llu %.4f %u %u %.4f %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g"
+             " %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g %.8g",
+             static_cast<unsigned long long>(c.frame),qpc_ms(c.time-r.origin),c.token,c.flags,
+             c.marker?qpc_ms(c.time-c.marker):-99999.0,c.fov,c.near_z,
+             c.forward[0],c.forward[1],c.forward[2],c.pos[0],c.pos[1],c.pos[2],
+             p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]);
+    }
+    for (unsigned i=0;i<r.used;++i) {
+        const auto& d=r.rows[i];
+        const auto& k=d.key;
+        emit("S2V draw %016llx %016llx %u %u %u %u %u %u %u %u %u %08x %.4f %.4f",
+             static_cast<unsigned long long>(k.vs),static_cast<unsigned long long>(k.ps),
+             k.count,k.instances,k.first,k.flags,k.rt.w,k.rt.h,k.rt.fmt,k.rt.colors,
+             d.calls,d.seen,qpc_ms(d.first-r.origin),qpc_ms(d.last-r.origin));
+    }
+    emit("S2V end %llu %u %u %u %u %u",static_cast<unsigned long long>(r.start),r.span,r.samples,r.used,r.missed,r.overflow);
+    ReleaseSRWLockExclusive(&lock);
+}
 void tick(bool foreground) {
     if (!active.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> guard(lifecycle);
@@ -98,10 +131,20 @@ void tick(bool foreground) {
     if (!pending) {
         pending=req;
         b.result=0;b.csv[0]=0;
+        if (b.kind==7) {
+            if (!stalker2::enabled()) b.result=4;
+            else if (!foreground || g_settings.present_mode || b.trace==1 || b.trace>=4) b.result=2;
+            else {
+                const auto span=std::clamp(unsigned(b.span),1u,32u);
+                s2diag::rec.begin(frame,span,now);
+                end_frame=frame+span;
+                return;
+            }
+        }
         const bool time=b.kind>=3 && b.kind<=5;
         const bool render=b.kind==2 || b.kind==5;
         if (time && (b.trace==1 || b.trace>=4 || g_settings.present_mode || !foreground)) b.result=2;
-        else {
+        else if (b.kind!=7) {
             if (render) {
                 frames=std::clamp(unsigned(b.span),1u,32u);
                 scope=b.scope==1?1u:0u;format=unsigned(b.format);
@@ -116,6 +159,13 @@ void tick(bool foreground) {
             if (render) return;
             b.result=1;
         }
+    }
+    if (b.kind==7 && !b.result) {
+        if (!stalker2::enabled() || !foreground || g_settings.present_mode) {
+            s2diag::rec.cancel();
+            b.result=3;
+        } else if (frame<end_frame) return;
+        else finish_discovery(b);
     }
     if (frames && frame<end_frame) return;
     scope=0;frames=0;format=0;

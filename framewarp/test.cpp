@@ -12,7 +12,38 @@
 #include "src/cp_profile.h"
 #include "src/stalker2.h"
 #include "src/stalker2_preset.h"
+#include "src/s2_discovery.h"
 int main() {
+    {
+        using namespace r2w::s2diag;
+        rec.begin(42,32,1);
+        auto id=rec.epoch.load();
+        Key k{1,2,900,1,0,7,{1720,720,10,3}};
+        rec.draw(id,41,1,k);
+        rec.draw(id,74,1,k);
+        assert(!rec.used);
+        rec.draw(id,42,10,k);
+        rec.draw(id,73,30,k);
+        assert(rec.used==1 && rec.rows[0].calls==2 && rec.rows[0].seen==0x80000001u);
+        k.vs=8;
+        rec.draw(id,42,2,k);
+        assert(rec.used==2);
+        rec.cancel();
+        rec.begin(42,4,0);
+        rec.draw(id,42,3,k);
+        assert(!rec.used);
+        id=rec.epoch.load();
+        Sample sample{};
+        sample.frame=42;
+        for (unsigned i=0;i<3073;++i) {
+            k.first=i;
+            rec.draw(id,42,2,k);
+            if (i<129) rec.camera(id,sample);
+        }
+        assert(rec.used==3072 && rec.missed==1 && rec.samples==128 && rec.overflow==1);
+        rec.cancel();
+        assert(!rec.epoch.load());
+    }
     for (int preview=0;preview<=3;++preview) {
         r2w::Settings s{};
         s.cp_hud=true;

@@ -35,3 +35,21 @@ Up to 8 ordered jobs, 8192 request bytes. Per job delay 0–120 seconds, frames 
 Results go to framewarp/sessions/<session>/<seq>/result.json. Each result includes a summary or error. Individual results are also published for multi-job requests. Concatenate the base64-decoded gzip_part values from the listed parts in order, decompress once and verify the SHA-256 digest of the original bytes. Open the CSV with a standard CSV reader. A short log appears inline. Unknown operations, paths and stale sequence numbers cannot start a capture. Check rejected.json for invalid envelopes. The helper has no autonomous AI worker. An operator must submit and interpret jobs while the session is active.
 
 The probes work at the ReShade/D3D12 and FrameWarp boundaries. The ps value is a prefix of the existing DXBC/DXIL container digest in little-endian order, not a bytecode dump. Zero indicates unavailable metadata. New engine-specific data sources, unobserved shader inputs or additional instrumentation need a new build.
+
+## STALKER 2 view discovery (Phase 1)
+
+Use the matching bridge and add-on, the STALKER 2 enhancements checkbox and in-game presentation. The game must stay in the foreground. The operator can send the following jobs separately, using the existing request protocol. Hold each pose until its capture completes. Use the same spot and direction with the same graphics settings for all comparisons.
+
+```json
+{"op":"s2view","scene":"holstered","frames":24}
+{"op":"s2view","scene":"equipped","frames":24}
+{"op":"s2view","scene":"ads","frames":24}
+{"op":"s2view","scene":"alternate","frames":24}
+{"op":"s2view","scene":"turn","frames":24}
+```
+
+The operator supplies the scene label. It does not control the game or detect a weapon. The last usable holstered baseline stays in the helper until a replacement baseline or session end. A failed baseline clears it. Results include up to 40 recurring single-instance indexed draw candidates absent from that baseline. Compare across weapons and repeat with the same background to exclude incidental scene changes. The signature is a hypothesis, never an object ID. Zero shader IDs mean unavailable. Draws with six or fewer indices, indirect draws, and command lists without observed bindings can be missed. Recording covers the add-on's present counter, not GPU execution order. Diagnostic captures may perturb timing.
+
+Camera rows report the main viewport Streamline constants including its 16 projection coefficients, vertical FOV in radians, position, forward direction, frame token, present number, CPU milliseconds since the start and elapsed time from a matched Reflex marker (null if unavailable). Camera flags from bit 0 indicate token, orientation, position, depth and clip-to-previous validity. This does not read UE camera manager objects or weapon-specific matrices.
+
+Raw S2V draw records contain VS and PS digest prefixes, index count, instances, first index, flags (DSV, depth test, known pipeline, then blend bits), width, height, format, color count, call count, hexadecimal present mask, first and last CPU times in milliseconds. Target dimensions use the first color target, or depth if no color is bound. Up to 3072 unique signatures and 128 camera samples are collected per job. Overflow is reported and suppresses automatic comparison. Set raw=false to skip the packed log. Camera summaries and comparison results remain included. Use 1–32 presents, default 8, and allow several real frames at the current FG multiplier.

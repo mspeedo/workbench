@@ -40,6 +40,39 @@ class Tests(unittest.TestCase):
         self.assertNotIn("secret",b.redact("path C:\\secret\\file"))
         with self.assertRaises(ValueError): b.trace_file(b.HOME,"../trace.csv")
 
+    def test_s2view(self):
+        for bad in [{"op":"s2view"},{"op":"s2view","scene":"cmd"},{"op":"s2view","scene":"ads","contains":"X"}]:
+            with self.assertRaises(ValueError): b.validate(bad)
+        with self.assertRaises(ValueError): b.discovery(["S2V end 5 8 0 1 0 0"])
+        link=b.Link(bytearray(b.SIZE))
+        link.write(0,1)
+        session=b.Session(Fake(),link,"a",lambda:True)
+        def game(delay):
+            if link.read(8)==link.read(12): return
+            self.assertEqual(link.read(16),7)
+            seq=link.read(8)
+            lines=["S2V camera 1 0.1 3 31 1.2 1.0 .1 "+" ".join(["0"]*22)]
+            for i in range(seq):
+                lines.append(f"S2V draw {i+1:016x} a 900 1 0 7 1720 720 10 3 2 00000011 1.0 4.0")
+            lines.append(f"S2V end 1 8 1 {seq} {int(seq==3)} 0")
+            for line in lines:
+                n=link.read(32)
+                off=4096+512*n
+                link.mem[off:off+len(line)]=line.encode()
+                link.write(32,n+1)
+            link.write(36,1)
+            link.write(12,seq)
+        session.wait=game
+        def run(scene):
+            return session.run_job(b.validate({"op":"s2view","scene":scene,"raw":False}),scene)
+        self.assertTrue(run("holstered")["usable"])
+        result=run("equipped")
+        self.assertEqual(result["candidate_count"],1)
+        self.assertEqual(result["candidates"][0]["vs"],"0000000000000002")
+        self.assertEqual(len(result["summary"]["cameras"][0]["projection"]),16)
+        self.assertNotIn("candidates",run("ads"))
+        self.assertNotIn("log",result)
+
     def test_capture(self):
         with tempfile.TemporaryDirectory() as td:
             b.HOME=b.Path(td).resolve()

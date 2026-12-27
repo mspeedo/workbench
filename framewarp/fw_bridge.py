@@ -5,9 +5,9 @@ from pathlib import Path
 
 REPO = "mspeedo/x36-bridge-mailbox"
 ROOT = "https://api.github.com/repos/" + REPO
-OPS = {"status":1, "render":2, "timing":3, "gpu":4, "survey":5, "logs":6}
+OPS = {"status":1, "render":2, "timing":3, "gpu":4, "survey":5, "logs":6, "s2view":7}
 SIZE = 4096 + 4096*512
-CODES = {2:"busy, game not foreground or own presentation", 3:"recording failed or cancelled"}
+CODES = {2:"busy, game not foreground or own presentation", 3:"recording failed or cancelled", 4:"Enable STALKER 2 enhancements in STALKER 2"}
 KEY = Path(os.getenv("LOCALAPPDATA","."))/"X36Bridge"/"framewarp.dpapi"
 HOME = Path(sys.executable if getattr(sys,"frozen",False) else __file__).resolve().parent
 
@@ -87,7 +87,10 @@ class Git:
             raise
 
 def validate(job):
-    if not isinstance(job,dict) or set(job)-{"op","seconds","frames","scope","format","delay","raw","contains"}: raise ValueError()
+    if isinstance(job,dict) and job.get("op")=="s2view":
+        if set(job)-{"op","scene","frames","delay","raw"}: raise ValueError()
+        if job.get("scene") not in ("holstered","equipped","ads","alternate","turn"): raise ValueError()
+    elif not isinstance(job,dict) or set(job)-{"op","seconds","frames","scope","format","delay","raw","contains"}: raise ValueError()
     op=job.get("op")
     if op not in OPS or job.get("scope","screen") not in ("screen","all"): raise ValueError()
     for k,lo,hi in (("seconds",1,60),("frames",1,32),("format",0,255),("delay",0,120)):
@@ -141,6 +144,37 @@ def redact(line):
     line=re.sub(r"(?i)(?:github_pat_|gh[pousr]_)[a-z0-9_]+","<credential>",line)
     return line[:510]
 
+def discovery(lines):
+    cameras, draws, end = [], {}, None
+    for line in lines:
+        if not line.startswith("S2V "): continue
+        _,kind,*v=line.split()
+        if kind=="end" and len(v)==6:
+            end=list(map(int,v))
+        elif kind=="camera" and len(v)==29:
+            cameras.append({"present":int(v[0]),"ms":float(v[1]),"token":int(v[2]),"flags":int(v[3]),
+                "marker_to_sl_ms":None if v[4]=="-99999.0000" else float(v[4]),"vfov":float(v[5]),
+                "near":float(v[6]),"forward":list(map(float,v[7:10])),"position":list(map(float,v[10:13])),
+                "projection":list(map(float,v[13:]))})
+        elif kind=="draw" and len(v)==14:
+            draws[tuple(v[:10])]={"calls":int(v[10]),"mask":int(v[11],16),
+                "first_ms":float(v[12]),"last_ms":float(v[13])}
+    if not end or len(cameras)!=end[2] or len(draws)!=end[3]:
+        raise ValueError("Incomplete s2view data. Use the matching add-on.")
+    return {"start_present":end[0],"span":end[1],"cameras":cameras,"unique_draws":end[3],
+            "dropped_draws":end[4],"dropped_cameras":end[5]},draws
+
+def candidates(baseline,draws):
+    # Presence in distinct presents ranks above repeated instancing in one frame.
+    ranked=[]
+    for key,row in draws.items():
+        vs,ps,count,instances,first,flags,w,h,fmt,colors=key
+        seen=row["mask"].bit_count()
+        if key in baseline or seen<2 or int(vs,16)==0 or int(instances)!=1: continue
+        ranked.append({"vs":vs,"ps":ps,"indices":int(count),"first_index":int(first),
+            "flags":int(flags),"target":[int(w),int(h),int(fmt),int(colors)],"presents":seen,**row})
+    return sorted(ranked,key=lambda r:(-r["presents"],-int(bool(r["flags"]&2)),r["calls"],r["vs"]))
+
 class Link:
     def __init__(self,mem): self.mem=mem
     def read(self,offset): return struct.unpack_from("<I",self.mem,offset)[0]
@@ -171,6 +205,7 @@ class Session:
         self.base="sessions/"+sid+"/"
         self.last=0
         self.etag=None
+        self.holstered=None
 
     def check(self):
         if not self.link.read(0) or not self.alive(): raise End()
@@ -210,6 +245,7 @@ class Session:
         self.wait(job.get("delay",0))
         op=job["op"]
         link=self.link
+        if op=="s2view" and job["scene"]=="holstered": self.holstered=None
         start=link.read(32)
         result={"op":op}
         if op not in ("logs","status"):
@@ -225,7 +261,23 @@ class Session:
                 result["summary"]=summarize(data)
                 if job.get("raw",True):result["csv"]=self.pack(path+"-csv",data)
         result.update(link.snapshot())
-        if op!="status":
+        if op=="s2view" and "error" not in result:
+            scene=job["scene"]
+            lines=link.logs(start,"S2V ")
+            summary,draws=discovery(lines)
+            result.update(scene=scene,summary=summary)
+            usable=bool(summary["cameras"] and draws and not summary["dropped_draws"] and not summary["dropped_cameras"])
+            result["usable"]=usable
+            if scene=="holstered":
+                self.holstered=(path,set(draws)) if usable else None
+            elif self.holstered and usable:
+                result["baseline"]=self.holstered[0]
+                matches=candidates(self.holstered[1],draws)
+                result["candidate_count"]=len(matches)
+                result["candidates"]=matches[:40]
+            if job.get("raw",True):
+                result["log"]=self.pack(path+"-view",("\n".join(lines)+"\n").encode())
+        elif op!="status" and op!="s2view":
             lines=link.logs(max(0,start-4096) if op=="logs" else start,job.get("contains",""))
             result["lines"]=len(lines)
             result["tail"]=lines[-12:]
