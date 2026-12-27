@@ -191,6 +191,28 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
     if (std::fabs(cur.bias_y) < 1e-6f) cur.bias_y = 0.f;
 }
 
+// Track the largest wake error in each window of 32 successful timer waits.
+// Increase immediately on a late wake, decay slowly after stable windows.
+struct WakeMargin {
+    int64_t margin_us = 625, peak_us = 0;
+    unsigned samples = 0;
+
+    int64_t ticks(int64_t hz) const { return margin_us * hz / 1000000; }
+
+    void observe(int64_t error, int64_t hz) {
+        if (hz <= 0) return;
+        const int64_t us = std::clamp<int64_t>(error, 0, hz) * 1000000 / hz;
+        peak_us = std::max(peak_us, us);
+        const int64_t required = std::clamp<int64_t>(peak_us + 75, 125, 1000);
+        margin_us = std::max(margin_us, required);
+        if (++samples == 32) {
+            margin_us = std::max(required, margin_us - 50);
+            samples = 0;
+            peak_us = 0;
+        }
+    }
+};
+
 // Software burst present pacer for GPUs/drivers without Hardware Flip Metering (HFM).
 // Slot 0 submits immediately (zero added latency); slots 1..size-1 that arrive in a tight
 // burst are paced at 90% of the smoothed picture period so DXGI FLIP_DISCARD does not
@@ -244,6 +266,12 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
             if (p.clean_streak < 100) ++p.clean_streak;
         }
 
+        // Detect overruns in the previous group's units first. Carry the
+        // smoothed real-frame duration across multiplier changes, including
+        // groups with no fresh timing sample.
+        if (p.last_size && p.last_size != size && p.period_ema > 0.0)
+            p.period_ema = std::clamp(p.period_ema * p.last_size / size,
+                                      double(hz) * 0.001, double(hz) * 0.025);
         double measured = 0.0;
         if (period > 0) {
             measured = double(period);

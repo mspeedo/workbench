@@ -4,6 +4,12 @@ Use only in offline single-player games. Install current ReShade 6.x with full a
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
+## Phase 1 test build
+
+The pacer rescales its history when the multiplier changes. Its final spin window starts at 625 µs and adapts between 125 and 1,000 µs based on timer wake errors. Slot 0 remains immediate. Compare fixed 4× and 6×, then dynamic transitions using the timing capture below. Check `pace_overrun_ms` and displayed frame intervals alongside CPU usage.
+
+GameInput tracks movement even while the matrix worker sleeps. Only pending matrix updates need 0.5 ms polling. F8 leaves MFG active and suspends extra mouse history writes unless calibration or tracing needs them. Check slow pans, stopping and restarting motion, F8 toggles, separate presentation and shutdown.
+
 ## MFG Unlock
 
 Use the MFG Unlock tab in ReShade. Enable DLSS Frame Generation in the game and leave the multiplier under game control for the benchmark. For a game with only an on/off switch, choose a fixed multiplier from 2× through 6× in the tab. Dynamic MFG takes priority over fixed settings and needs a compatible Streamline runtime and driver. Turn Dynamic off before comparing fixed multipliers. Keep Frame Warp disabled for an MFG-only test. For a Frame Warp-only test leave game FG off.

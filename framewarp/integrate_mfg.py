@@ -107,3 +107,58 @@ patch('src/warp.cpp',
         logf(Log::warning, "No benchmark warps at %llu: %s, NGX %s, SL %d, FG size %u",
             (unsigned long long)frame, st.state, g_lw.status, int(hooks::g_info.sl_hooked), unsigned(g_fg.cadence.size));
     }'''))
+
+# Publish diagnostics at the end of sampling and on resets. Keep the existing
+# snapshot lock for overlay readers, without taking it on every Present.
+patch(addon, ('  mfgunlock::framecount::PublishLatencyGuardView();', ''))
+patch(mfg / 'addon_latency.inl',
+      ('  LARGE_INTEGER sample_begin{}, sample_end{};', '''  struct PublishOnExit {
+    ~PublishOnExit() { mfgunlock::framecount::PublishLatencyGuardView(); }
+  } publish_on_exit;
+  LARGE_INTEGER sample_begin{}, sample_end{};'''),
+      ('    return; // Never replay Reflex options', '''    mfgunlock::framecount::PublishLatencyGuardView();
+    return; // Never replay Reflex options'''),
+      ('    mfgunlock::framecount::internal::RefreshReflexTarget();\n  }\n  if (guard_mode',
+       '    mfgunlock::framecount::internal::RefreshReflexTarget();\n    mfgunlock::framecount::PublishLatencyGuardView();\n  }\n  if (guard_mode'))
+patch(header,
+      ('    g_latency_guard_active_source_cap_fps.store(0, std::memory_order_relaxed);\n    g_latency_guard_epoch',
+       '    g_latency_guard_active_source_cap_fps.store(0, std::memory_order_relaxed);\n    PublishLatencyGuardView();\n    g_latency_guard_epoch'),
+      ('  ResetVramEstimate();\n  internal::ForgetOutputDescriptions();',
+       '  PublishLatencyGuardView();\n  ResetVramEstimate();\n  internal::ForgetOutputDescriptions();'),
+      ('  g_latency_guard_multiplier_override.store(0, std::memory_order_release);\n  g_latency_guard_epoch',
+       '  g_latency_guard_multiplier_override.store(0, std::memory_order_release);\n  PublishLatencyGuardView();\n  g_latency_guard_epoch'))
+
+# Stage the tagged states before acquiring the table lock. Preserve original
+# order, duplicate updates and the 64-tag input limit.
+patch(mfg / 'tag_states.hpp',
+      ('inline void Record(const void* resource, uint32_t state) {\n  if (resource == nullptr) return;\n  AcquireSRWLockExclusive(&lock);',
+       'inline void RecordLocked(const void* resource, uint32_t state) {'),
+      ('if (entry.resource == resource) slot = &entry;',
+       'if (entry.resource == resource) { slot = &entry; break; }'),
+      ('  *slot = {resource, state};', '''  *slot = {resource, state};
+}
+
+inline void RecordBatch(const Entry* batch, uint32_t count) {
+  if (!count) return;
+  AcquireSRWLockExclusive(&lock);
+  for (uint32_t i = 0; i < count; ++i)
+    RecordLocked(batch[i].resource, batch[i].state);'''),
+      ('// The tagged state,', '''inline void Record(const void* resource, uint32_t state) {
+  if (!resource) return;
+  const Entry entry{resource, state};
+  RecordBatch(&entry, 1);
+}
+
+// The tagged state,'''),
+      ('if (entry.resource == resource && resource != nullptr) state = entry.state;',
+       'if (entry.resource == resource && resource != nullptr) { state = entry.state; break; }'))
+patch(header,
+      ('''  for (uint32_t i = 0; i < count && i < 64; ++i)
+    if (tags[i].resource != nullptr && tags[i].resource->native != nullptr)
+      tagstates::Record(tags[i].resource->native, tags[i].resource->state);''',
+       '''  tagstates::Entry batch[64];
+  uint32_t used = 0;
+  for (uint32_t i = 0; i < count && i < 64; ++i)
+    if (const auto* resource = tags[i].resource; resource && resource->native)
+      batch[used++] = {resource->native, static_cast<uint32_t>(resource->state)};
+  tagstates::RecordBatch(batch, used);'''))

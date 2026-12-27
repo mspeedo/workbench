@@ -430,21 +430,46 @@ void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchai
     const auto trace_entry=qpc_now();""")
 warp("    if (foreground) handle_keys();", """    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
 
-warp("bool latch_once() {", "std::atomic<bool> g_fresh_poll{false};\n\nbool latch_once() {")
-warp("""    g_input.read(x, y);
-    const int64_t now = qpc_now();
-    camera::record_mouse(now, x, y);""", """    const int64_t packet_qpc = g_input.read(x, y);
-    const int64_t now = qpc_now();
-    camera::record_mouse(now, x, y);
-    camera::record_mouse_event(packet_qpc, x, y);""")
-warp("    g_input.read(mx, my);", "    const int64_t packet_qpc = g_input.read(mx, my);")
+# GameInput owns movement detection even while the matrix worker is parked.
+remove_anchor = Path("src/warp.cpp").read_text(encoding="utf-8")
+a = remove_anchor.index("    // Moved, not just nudged:", remove_anchor.index("bool latch_once()"))
+b = remove_anchor.index("    bool any = false;", a)
+warp(remove_anchor[a:b], "")
+warp("std::atomic<int64_t> g_mouse_moved{0};  // when the mouse last moved (QPC, latch thread)", "")
+warp("g_mouse_moved.load()", "g_input.last_motion_qpc()")
+warp("bool latch_once() {", """// The predicate survives a submission racing the final idle scan.
+SRWLOCK latch_lock = SRWLOCK_INIT;
+CONDITION_VARIABLE latch_cv = CONDITION_VARIABLE_INIT;
+bool latch_pending = false;
+
+void wake_latch() {
+    AcquireSRWLockExclusive(&latch_lock);
+    latch_pending = true;
+    ReleaseSRWLockExclusive(&latch_lock);
+    WakeConditionVariable(&latch_cv);
+}
+
+bool latch_once() {""")
+warp("        const bool busy = latch_once();", """        if (!latch_once()) {
+            AcquireSRWLockExclusive(&latch_lock);
+            while (!latch_pending && !g_latch_stop.load())
+                SleepConditionVariableSRW(&latch_cv, &latch_lock, INFINITE, 0);
+            latch_pending = false;
+            ReleaseSRWLockExclusive(&latch_lock);
+            continue;
+        }""")
 warp("        due.QuadPart = busy ? -5000 : -10000;  // 0.5 ms while a frame waits for the GPU, else 1 ms",
-     "        due.QuadPart = (busy || g_fresh_poll.load(std::memory_order_relaxed)) ? -5000 : -10000;  // 0.5 ms while active or Fresh FG")
+     "        due.QuadPart = -5000;  // 0.5 ms only while a matrix needs late updates")
+warp("    g_latch_stop = true;", "    g_latch_stop = true;\n    wake_latch();")
+warp("        ps.held[0] = shown.color;", """        if (!fixed_refresh && in.route != WarpRoute::clean) wake_latch();
+        ps.held[0] = shown.color;""")
+# Keep the raw history ring for mode changes, but avoid the extra camera
+# history lock while F8 is off. Packet edges come directly from GameInput.
 warp("    g_hist_qpc[frame % 32] = qpc_now();",
      """    g_hist_qpc[frame % 32] = qpc_now();
-    camera::record_mouse(g_hist_qpc[frame % 32], mx, my);
-    camera::record_mouse_event(packet_qpc, mx, my);
-    g_fresh_poll.store(g_fg.on && g_settings.fg_fresh_mouse, std::memory_order_relaxed);""")
+    const bool need_history = g_settings.enabled || g_calibrating || trace_state.load() == 1;
+    g_input.enable_history(need_history);
+    if (need_history) camera::record_mouse(g_hist_qpc[frame % 32], mx, my);""")
 
 warp("    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)", """    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)
     FreshMouse fresh;
@@ -627,7 +652,7 @@ warp("""        int64_t x, y;
         g_input.read(x, y);
         submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);""",
      """        static thread_local BurstPacer burst_pacer;
-        static thread_local HANDLE pace_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        static thread_local WakeMargin wake_margin;
         if (g_fg.on && g_fg.by_index && g_settings.fg_burst_pace && !observe && timed && g_fg.cadence.size >= 2) {
             const int64_t pace_period = target.interval > 0 ? target.interval :
                 (g_fg.current_ok && g_fg.prev_ok && g_fg.current.base.t > g_fg.prev.base.t
@@ -637,14 +662,17 @@ warp("""        int64_t x, y;
             if (deadline > 0) {
                 if(trace){trace->paceStart=qpc_now();trace->deadline=deadline;}
                 const int64_t hz = qpc_freq();
-                const int64_t spin_margin = hz / 1600;
+                static thread_local HANDLE pace_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                const int64_t spin_margin = wake_margin.ticks(hz);
                 for (int64_t rem = deadline - qpc_now(); rem > spin_margin; rem = deadline - qpc_now()) {
                     const int64_t sleep_100ns = int64_t(double(rem - spin_margin) * 10000000.0 / double(hz));
                     if (pace_timer && sleep_100ns > 1000) {
                         LARGE_INTEGER due;
                         due.QuadPart = -sleep_100ns;
                         if (SetWaitableTimer(pace_timer, &due, 0, nullptr, nullptr, FALSE)) {
-                            WaitForSingleObject(pace_timer, 15);
+                            const DWORD result = WaitForSingleObject(pace_timer, 20);
+                            if (result != WAIT_OBJECT_0) break;
+                            wake_margin.observe(qpc_now() - (deadline - spin_margin), hz);
                             continue;
                         }
                     }
@@ -672,6 +700,10 @@ warp("""        int64_t x, y;
 
 warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
      "s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);")
+warp("        s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);\n    }",
+     """        s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
+    }
+    if (s.active.load(std::memory_order_relaxed)) wake_latch();""")
 warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used = warped && submitted.fresh;
     // Publish once, only after submission. Route trials must not advance history.
     last_fresh = st.fresh_mouse_used && target.aim_clock
@@ -871,6 +903,11 @@ public:
     // Returns the packet timestamp for these exact cumulative X/Y counts.
     int64_t read(int64_t& x, int64_t& y) const { return snapshot_.read(x, y); }
     int64_t events() const { return snapshot_.events(); }
+    void enable_history(bool enabled) {
+        if (history_.load(std::memory_order_relaxed) != enabled)
+            history_.store(enabled, std::memory_order_relaxed);
+    }
+    int64_t last_motion_qpc() const { return motion_qpc_.load(std::memory_order_relaxed); }
     int64_t last_event_qpc() const { return snapshot_.last_event_qpc(); }
     const char* status() const;
     double measured_hz() const;
@@ -891,6 +928,9 @@ private:
     mutable SRWLOCK lock_ = SRWLOCK_INIT;
     MouseDeviceTracker devices_{};
     MouseRateTracker rate_{};
+    std::atomic<bool> history_{true};
+    std::atomic<int64_t> motion_qpc_{0};
+    int64_t anchor_x_ = 0, anchor_y_ = 0;
     int64_t acc_x_ = 0;
     int64_t acc_y_ = 0;
     int64_t last_qpc_ = 0;
@@ -908,6 +948,7 @@ extern InputClient g_input;
 
 Path("src/input_client.cpp").write_text(r'''#include "input_client.h"
 #include "camera.h"
+#include <cstdlib>
 #include <cstdio>
 
 namespace r2w {
@@ -950,6 +991,12 @@ void InputClient::on_gi_reading(gi_v0::IReading* reading) {
         acc_x_ += dx;
         acc_y_ += dy;
         last_qpc_ = pkt_qpc;
+        // Preserve the three-count noise threshold under the existing writer lock.
+        if (std::abs(acc_x_ - anchor_x_) + std::abs(acc_y_ - anchor_y_) >= 3) {
+            anchor_x_ = acc_x_;
+            anchor_y_ = acc_y_;
+            motion_qpc_.store(pkt_qpc, std::memory_order_relaxed);
+        }
         ++events_;
         rate_.record(pkt_qpc, freq);
         out_x = acc_x_;
@@ -960,7 +1007,7 @@ void InputClient::on_gi_reading(gi_v0::IReading* reading) {
     }
     ReleaseSRWLockExclusive(&lock_);
 
-    if (moved && !gi_stopping_.load(std::memory_order_acquire)) {
+    if (moved && history_.load(std::memory_order_relaxed) && !gi_stopping_.load(std::memory_order_acquire)) {
         camera::record_mouse(out_qpc, out_x, out_y);
         camera::record_mouse_event(out_qpc, out_x, out_y);
     }
@@ -1039,6 +1086,8 @@ bool InputClient::start() {
     AcquireSRWLockExclusive(&lock_);
     devices_.reset();
     rate_.reset();
+    anchor_x_ = anchor_y_ = 0;
+    motion_qpc_.store(0, std::memory_order_relaxed);
     acc_x_ = acc_y_ = last_qpc_ = events_ = 0;
     publish_locked();
     ReleaseSRWLockExclusive(&lock_);

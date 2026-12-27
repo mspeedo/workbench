@@ -480,6 +480,43 @@ int main() {
         assert(std::fabs(cut.bias_x) < 0.6f * std::fabs(cur.bias_x));
     }
 
+    // All fixed and changing multipliers, with measured and inferred periods.
+    for (unsigned from = 2; from <= 6; ++from) {
+        for (unsigned to = 2; to <= 6; ++to) {
+            for (bool inferred : {false, true}) {
+                BurstPacer p{};
+                constexpr int64_t hz = 1000000, span = 24000;
+                for (unsigned group = 1; group <= 5; ++group) {
+                    const unsigned n = group < 4 ? from : to;
+                    const int64_t start = group * span, period = span / n;
+                    int64_t now = start;
+                    for (unsigned slot = 0; slot < n; ++slot) {
+                        auto due = burst_pace_deadline(p, group, slot, n, now,
+                                                       inferred ? 0 : period, hz);
+                        if (!slot || (inferred && group == 1)) assert(!due);
+                        else assert(due == start + slot * period * 9 / 10);
+                        now = (due ? due : now) + 100;
+                    }
+                    assert(now < start + span);
+                }
+            }
+        }
+    }
+    {
+        WakeMargin margin;
+        constexpr int64_t hz = 10000000;
+        assert(margin.ticks(hz) == 6250);
+        for (int i = 0; i < 320; ++i) margin.observe(100, hz);
+        assert(margin.ticks(hz) == 1250);
+        margin.observe(6000, hz);
+        assert(margin.ticks(hz) == 6750);
+        margin.observe(hz, hz);
+        assert(margin.ticks(hz) == 10000);
+        for (int i = 0; i < 30; ++i) margin.observe(-1, hz);
+        assert(margin.ticks(hz) == 10000);
+        for (int i = 0; i < 32; ++i) margin.observe(0, hz);
+        assert(margin.ticks(hz) == 9500);
+    }
     // BurstPacer never delays slot 0 and spaces burst slots 1..size-1 evenly with headroom.
     {
         constexpr int64_t hz = 10000000;
