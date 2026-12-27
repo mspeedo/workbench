@@ -3,9 +3,19 @@ Path("src/stalker2.h").write_text(insert("stalker2.h"), encoding="utf-8")
 warp('#include "warp.h"', '#include "warp.h"\n#include "stalker2.h"')
 edit("settings.h", "    bool cp_hud = false;", """    bool stalker2_enhancements = false;
     int stalker2_preview = 0;
+    bool s2_weapon = false;
+    bool s2_weapon_preview = false;
+    int s2_weapon_range = 10;
+    int s2_weapon_strength = 100;
     bool cp_hud = false;""")
 edit("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);', '''    f("Stalker2Enhancements", s.stalker2_enhancements);
     f("Stalker2HUDPreview", s.stalker2_preview);
+    f("Stalker2FreshWeapon", s.s2_weapon);
+    f("Stalker2FreshWeaponPreview", s.s2_weapon_preview);
+    f("Stalker2FreshWeaponRange", s.s2_weapon_range);
+    f("Stalker2FreshWeaponStrength", s.s2_weapon_strength);
+    s.s2_weapon_range = std::clamp(s.s2_weapon_range,2,100);
+    s.s2_weapon_strength = std::clamp(s.s2_weapon_strength,0,100);
     s.stalker2_preview = std::clamp(s.stalker2_preview,0,3);
     f("Cyberpunk2077HUD", s.cp_hud);''')
 Path("src/stalker2_preset.h").write_text(insert("stalker2_preset.h"),encoding="utf-8")
@@ -26,6 +36,19 @@ edit("main.cpp", header, header + """
             ImGui::SetItemTooltip("Applies and saves first-person FrameWarp, 5 ms mouse smoothing, FG pacing, Streamline HUD and depth. Turns off Cyberpunk enhancements. Keeps the MFG multiplier and HUD preview selection.");
             if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0)
                 ImGui::TextColored(kGood, "Recommended STALKER 2 settings applied.");
+            changed(ImGui::Checkbox("Protect weapon during fresh rotation (experimental)", &s.s2_weapon));
+            ImGui::SetItemTooltip("Uses foreground depth in the subpixel pass. Close walls may also be affected.");
+            if (s.s2_weapon) {
+                changed(ImGui::Checkbox("Show weapon depth mask (green)", &s.s2_weapon_preview));
+                changed(ImGui::SliderInt("Weapon depth range", &s.s2_weapon_range, 2, 100, "%d x near plane"));
+                changed(ImGui::SliderInt("Weapon protection strength", &s.s2_weapon_strength, 0, 100, "%d%%"));
+                if (!s.fg_fresh_mouse || !s.fg_subpixel || !s.follow_game_camera || !s.use_depth || !s.fg_support)
+                    ImGui::TextWrapped("Enable FG support, camera following, game depth, fresh mouse and subpixel rotation.");
+                if (s.stalker2_preview || s.debug_view)
+                    ImGui::TextWrapped("Disable HUD preview and debug views to test weapon protection.");
+                if (s.near_exclude > 0 || s.weapon_mask)
+                    ImGui::TextWrapped("For an isolated test, disable first-person near exclusion and the generic weapon mask.");
+            }
             const char* const previews[]={"Disabled","Native HUD color","Native HUD alpha","Native HUD overlay"};
             changed(ImGui::Combo("STALKER 2 HUD preview", &s.stalker2_preview, previews, 4, -1));
             ImGui::SetItemTooltip("Saved until manually changed. Overlay highlights candidate HUD opacity in green. Use In the game's frames.");
@@ -367,3 +390,64 @@ both(anchor,anchor+"""
         float3 scene=convert==4u ? prior_or_scene.Load(q).rgb : warped.Load(q).rgb;
         return float4(lerp(scene,float3(0.10,0.65,0.15),saturate(layer.a)*0.85),1);
     }""")
+
+# t8 is unused in the STALKER 2 final draw outside native UI preview.
+# Only touch the converted, output-sized depth after Latewarp is done.
+warp("    if (!s2_view) write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);",
+"""    const bool s2_weapon = g_settings.s2_weapon && warped && !p.markerFlags && !sightFlags &&
+        !g_settings.stalker2_preview && !g_settings.debug_view && !g_settings.cp_hud &&
+        (filter_candidate || g_settings.s2_weapon_preview) && g_fg.on && !big_ui &&
+        p.depth_source!=DepthSource::none && p.cam_match==2 && !p.cam.ngx &&
+        p.cam.depth_ok && p.near_o>0 && p.far_o>p.near_o && stalker2_active();
+    if (s2_weapon) write_srv(p.base+kBlitSrv+8,f.depth.Get(),kWarpDepthFormat);
+    else if (!s2_view) write_srv(p.base+kBlitSrv+8,p.markerFlags?f.markerHUD.Get():nullptr,kWarpFormat);""")
+warp("        if (s2_view) view=10u+s2_view;", """        if (s2_weapon) {
+            barrier(L,f.depth.Get(),kNpsr,kAllSrv);
+            view=g_settings.s2_weapon_preview?15u:14u;
+        }
+        if (s2_view) view=10u+s2_view;""")
+warp("        if (sampleSource) barrier(L,sampleSource,kAllSrv,kNpsr);",
+"""        if (s2_weapon) barrier(L,f.depth.Get(),kAllSrv,kNpsr);
+        if (sampleSource) barrier(L,sampleSource,kAllSrv,kNpsr);""")
+# Reuse the three padding floats before marker_to_ink. Never shift the matrix.
+warp("""    if (filter_candidate) {
+        s.matrix_ptr[32]=filtered?1.f:0.f;""",
+"""    if (filter_candidate || s2_weapon) {
+        s.matrix_ptr[32]=filtered?1.f:0.f;
+        if (s2_weapon) {
+            s.matrix_ptr[33]=1.f-p.near_o/p.far_o;
+            s.matrix_ptr[34]=float(g_settings.s2_weapon_range);
+            s.matrix_ptr[35]=float(g_settings.s2_weapon_strength)*.01f;
+        }""")
+both("float filter_rotation; row_major float4x4 marker_to_ink;",
+     "float filter_rotation; float3 weapon_params; row_major float4x4 marker_to_ink;")
+anchor="SamplerState linear_clamp : register(s0);"
+both(anchor,anchor+"""
+// Standard Z from kDepthConvert. Use near-plane multiples so UE units cancel.
+float s2_foreground(float2 pixel)
+{
+    float2 uv=(pixel+0.5)/size;
+    float region=smoothstep(.22,.40,uv.y)*(1-smoothstep(.30,.47,abs(uv.x-.5)));
+    float d=marker_hud.SampleLevel(linear_clamp,uv,0).r;
+    float inverseZ=1-d*weapon_params.x;
+    return region*smoothstep(.8,1.2,inverseZ*weapon_params.y);
+}
+""")
+anchor="            float2 xy = (src.xy / max(src.w,1e-6) * float2(0.5,-0.5) + 0.5) * size - 0.5;"
+both(anchor,anchor+"""
+            // Modify a single source coordinate, never blend two images of the gun.
+            // Cover both ends of the displacement and taper beyond the silhouette.
+            [branch] if ((debug_view==14u || debug_view==15u) && src.w>1e-6 &&
+                         all(xy>=0) && all(xy<size-1) && i.pos.y>size.y*.20)
+            {
+                float2 dst=float2(p.xy);
+                float2 delta=xy-dst;
+                float protection=max(s2_foreground(dst),s2_foreground(xy));
+                protection=max(protection,s2_foreground(dst+delta*.5));
+                protection=max(protection,.5*max(s2_foreground(dst-.5*delta),s2_foreground(xy+.5*delta)));
+                xy=lerp(xy,dst,saturate(protection*weapon_params.z));
+            }""")
+anchor="    if (debug_view == 1) c.rgb = lerp(c.rgb, float3(1, 0, 1) * peak, 0.6 * ui.Load(p).a);"
+both(anchor,"""    [branch] if (debug_view==15u)
+        c.rgb=lerp(c.rgb,float3(.06,.68,.12),.8*s2_foreground(float2(p.xy)));
+"""+anchor)
