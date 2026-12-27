@@ -10,7 +10,21 @@
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
+#include "src/stalker2.h"
 int main() {
+    {
+        using namespace r2w::stalker2;
+        assert(matches(L"STALKER2-Win64-Shipping.exe"));
+        assert(matches(L"Stalker2-WinGDK-Shipping.exe"));
+        assert(!matches(L"OtherStalker2-Win64-Shipping.exe"));
+        assert(!matches(L"Cyberpunk2077.exe"));
+        const uint32_t all[4]{}, full[]{0,0,3440,1440}, crop[]{0,0,1720,1440}, off[]{1,0,0,0};
+        assert(full_view(3440,1440,all,3440,1440));
+        assert(full_view(3440,1440,full,3440,1440));
+        assert(!full_view(3440,1440,crop,3440,1440));
+        assert(!full_view(3440,1440,off,3440,1440));
+        assert(!full_view(3440,1440,all,1920,1080));
+    }
     {
         using namespace r2w::cp_tracking;
         struct SlotTest : HudStamp {

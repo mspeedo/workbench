@@ -51,6 +51,16 @@ The in-game command-list ring is also expanded to 8 slots so 4×–6× MFG burst
 
 Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repositories, runs `apply.py` and `integrate_mfg.py` from the Reflex2Warp checkout, builds the MFG object, links it into `reflex2warp.addon64` and runs the timing and upstream checks. See `LICENSE`, `LICENSE-MFG.txt`, `LICENSE-Detours.md` and `THIRD_PARTY_NOTICES.md` in the distribution.
 
+## STALKER 2 test build
+
+Use a fresh configuration with Cyberpunk enhancements off. Enable NVIDIA Frame Generation, 4x MFG, In the game's frames, automatic FOV, depth and HUD protection with Streamline and pattern capture. Check ReShade.log for STALKER2 Phase 1. This test recognizes the Win64 and WinGDK shipping executables.
+
+Choose **Record 60s diagnostic session in 4s**, close the overlay and spend about 10 seconds each on slow pans, fast reversals, iron sights, magnified sights, interaction prompts and the PDA. Keep the CSV and ReShade.log together. No GPU timing capture required.
+
+The log counts live and temporary UI tags separately by type. Saved means the snapshot path accepted the tag, including repeats. Selected counts native coverage calculations. In the CSV, ui_tag is 69 for alpha, 23 for color plus alpha, or 0 when no new native input was selected. ui_snapshot marks a copied input. ui_measured marks a native coverage calculation. Generated frames can reuse an existing mask with ui_tag=0. Check hud for protection use. Depth dimensions and character_motion_used describe inputs to the existing protection path. They do not prove a separate weapon layer exists.
+
+Only indexed full-screen temporary UI on supported direct lists and known states is eligible for copying while FG is active. Unsupported inputs retain normal fallback behavior. No camera, weapon or Slate hooks are installed by this test.
+
 ## Present trace
 
 Use In the game's frames. Click **Record frame timing in 4s** and close the ReShade panel. Recording starts after four seconds. Pan slowly across a high contrast edge, then reverse. Wait six seconds before leaving the game. A timestamped `FrameWarp-*.csv` is saved beside the add-on. Capture ends early on focus loss, a change to Own presentation or after 4096 rows. `ReShade.log` reports the filename. The standard timing capture records no image, keyboard history, absolute cursor coordinates or automatic upload. The CSV contains relative mouse motion, camera orientation, `aim_clock`, `aim_ms`, `burst_pace`, and `mouse_hz`.

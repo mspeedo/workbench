@@ -1259,3 +1259,5 @@ warp("turn exactly 360 degrees in the game, then press the key again",
 edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
+
+exec(compile(insert("stalker2.py"), "stalker2.py", "exec"))
