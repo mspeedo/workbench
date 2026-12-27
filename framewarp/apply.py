@@ -445,7 +445,6 @@ a = remove_anchor.index("    // Moved, not just nudged:", remove_anchor.index("b
 b = remove_anchor.index("    bool any = false;", a)
 warp(remove_anchor[a:b], "")
 warp("std::atomic<int64_t> g_mouse_moved{0};  // when the mouse last moved (QPC, latch thread)", "")
-warp("g_mouse_moved.load()", "g_input.last_motion_qpc()")
 warp("bool latch_once() {", """// The predicate survives a submission racing the final idle scan.
 SRWLOCK latch_lock = SRWLOCK_INIT;
 CONDITION_VARIABLE latch_cv = CONDITION_VARIABLE_INIT;
@@ -904,6 +903,9 @@ Path("src/input_client.h").write_text(r'''#pragma once
 
 namespace r2w {
 
+// Shared with the warp camera and the upstream composite tests.
+inline std::atomic<int64_t> g_mouse_moved{0};
+
 class InputClient {
 public:
     InputClient();
@@ -914,7 +916,6 @@ public:
     int64_t read(int64_t& x, int64_t& y) const { return snapshot_.read(x, y); }
     int64_t events() const { return snapshot_.events(); }
     void enable_history(bool enabled);
-    int64_t last_motion_qpc() const { return motion_qpc_.load(std::memory_order_relaxed); }
     int64_t last_event_qpc() const { return snapshot_.last_event_qpc(); }
     const char* status() const;
     double measured_hz() const;
@@ -936,7 +937,6 @@ private:
     MouseDeviceTracker devices_{};
     MouseRateTracker rate_{};
     std::atomic<bool> history_{true};
-    std::atomic<int64_t> motion_qpc_{0};
     int64_t anchor_x_ = 0, anchor_y_ = 0;
     int64_t acc_x_ = 0;
     int64_t acc_y_ = 0;
@@ -1008,7 +1008,7 @@ void InputClient::on_gi_reading(gi_v0::IReading* reading) {
         if (std::abs(acc_x_ - anchor_x_) + std::abs(acc_y_ - anchor_y_) >= 3) {
             anchor_x_ = acc_x_;
             anchor_y_ = acc_y_;
-            motion_qpc_.store(pkt_qpc, std::memory_order_relaxed);
+            g_mouse_moved.store(pkt_qpc, std::memory_order_relaxed);
         }
         ++events_;
         rate_.record(pkt_qpc, freq);
@@ -1100,7 +1100,7 @@ bool InputClient::start() {
     devices_.reset();
     rate_.reset();
     anchor_x_ = anchor_y_ = 0;
-    motion_qpc_.store(0, std::memory_order_relaxed);
+    g_mouse_moved.store(0, std::memory_order_relaxed);
     acc_x_ = acc_y_ = last_qpc_ = events_ = 0;
     publish_locked();
     ReleaseSRWLockExclusive(&lock_);
