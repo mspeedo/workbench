@@ -4,6 +4,12 @@ Use only in offline single-player games. Install current ReShade 6.x with full a
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
+## Streamline HUD compatibility
+
+With HUD protection and Streamline capture enabled, the in-game FG path can preserve temporary UI color/alpha (tag 23) and alpha-only (tag 69) textures. It copies supported full-size textures on the supplied D3D12 direct command list while they are valid. The matching frame token selects the UI coverage for the group. Live tags valid through Present continue to use the original path. Unsupported or missing inputs leave the existing fallback logic in control.
+
+The observer also accepts an all-zero nested resource ID on recognized version 0 or 1 texture descriptors after validation. It never rewrites the game's Streamline arguments. Both compatibility paths are automatic. The log reports the first recovered descriptor and the first successful temporary UI snapshot separately.
+
 ## Phase 1 test build
 
 The pacer rescales its history when the multiplier changes. Its final spin window starts at 625 µs and adapts between 125 and 1,000 µs based on timer wake errors. Slot 0 remains immediate. Compare fixed 4× and 6×, then dynamic transitions using the timing capture below. Check `pace_overrun_ms` and displayed frame intervals alongside CPU usage.

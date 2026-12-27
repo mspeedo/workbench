@@ -10,7 +10,46 @@
 #include "src/cp_engine_math.h"
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
+#include "src/sl_tag_policy.h"
 int main() {
+    {
+        using namespace r2w::sl_tag;
+        uint8_t id[16]{};
+        for (auto type : {0u, 1u, 2u, 23u, 69u}) {
+            assert(missing_id(id, 0, type, 0));
+            assert(missing_id(id, 1, type, 1));
+            assert(missing_id(id, 1, type, 2));
+            assert(!missing_id(id, 2, type, 1));
+            assert(!missing_id(id, 1, type, 3));
+        }
+        assert(!missing_id(id, 1, 24, 1));
+        for (auto& byte : id) {
+            byte = 1;
+            assert(!missing_id(id, 1, 23, 1));
+            byte = 0;
+        }
+        assert(ui_action(true,true,true,false,false)==UiAction::retain);
+        assert(ui_action(true,true,false,true,true)==UiAction::snapshot);
+        assert(ui_action(true,true,false,true,false)==UiAction::skip);
+        assert(ui_action(true,true,false,false,true)==UiAction::skip);
+        assert(ui_action(true,false,false,true,true)==UiAction::skip);
+        assert(ui_action(false,true,true,true,true)==UiAction::skip);
+        uint32_t area[4]{};
+        assert(full_view(3440,1440,area,3440,1440));
+        area[2]=3440; area[3]=1440;
+        assert(full_view(3440,1440,area,3440,1440));
+        assert(!full_view(3440,1440,area,2560,1440));
+        area[2]=100;
+        assert(!full_view(3440,1440,area,3440,1440));
+        area[2]=3440; area[0]=1;
+        assert(!full_view(3440,1440,area,3440,1440));
+        assert(!consumed(true,0,9,8));
+        assert(!consumed(true,1,8,8));
+        assert(!consumed(true,1,7,8));
+        assert(!consumed(false,1,9,8));
+        assert(consumed(true,1,9,8));
+        assert(consumed(true,1,0,0xffffffffu));
+    }
     {
         using namespace r2w::cp_tracking;
         struct SlotTest : HudStamp {
