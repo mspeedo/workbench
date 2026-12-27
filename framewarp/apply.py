@@ -270,6 +270,7 @@ warp("if (!consumed && e.has_index && int32_t(t.index - e.index) < 3 && ms_since
 # Packet-edge interpolated mouse history (mouse_at_f) for sub-millisecond timing across 125 Hz-8000 Hz mice.
 edit("camera.h", "bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);",
      """bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampled = nullptr);
+void reset_mouse_history();
 void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y);
 bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled = nullptr);
 double mouse_packet_period_qpc();""")
@@ -285,6 +286,14 @@ edit("camera.cpp", """    y = a.y + std::llround(double(b.y - a.y) * t);
     return true;
 }""", """    y = a.y + std::llround(double(b.y - a.y) * t);
     return true;
+}
+
+void reset_mouse_history() {
+    // Movement while F8 was off must never be interpolated into the first
+    // frame after resume. Refill both rings from current samples.
+    std::lock_guard<std::mutex> lock(g_mouse_mutex);
+    g_mouse_next = g_mouse_n = g_edge_next = g_edge_n = 0;
+    g_pkt_period_qpc = 0.0;
 }
 
 void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y) {
@@ -465,10 +474,11 @@ warp("        ps.held[0] = shown.color;", """        if (!fixed_refresh && in.ro
         ps.held[0] = shown.color;""")
 # Keep the raw history ring for mode changes, but avoid the extra camera
 # history lock while F8 is off. Packet edges come directly from GameInput.
+warp("    g_input.read(mx, my);", """    const bool need_history = g_settings.enabled || g_calibrating || trace_state.load() == 1;
+    g_input.enable_history(need_history);
+    g_input.read(mx, my);""")
 warp("    g_hist_qpc[frame % 32] = qpc_now();",
      """    g_hist_qpc[frame % 32] = qpc_now();
-    const bool need_history = g_settings.enabled || g_calibrating || trace_state.load() == 1;
-    g_input.enable_history(need_history);
     if (need_history) camera::record_mouse(g_hist_qpc[frame % 32], mx, my);""")
 
 warp("    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)", """    float reach = 1.0f;   // ... then this share of the rest of the way to the newest input (the latency setting)
@@ -903,10 +913,7 @@ public:
     // Returns the packet timestamp for these exact cumulative X/Y counts.
     int64_t read(int64_t& x, int64_t& y) const { return snapshot_.read(x, y); }
     int64_t events() const { return snapshot_.events(); }
-    void enable_history(bool enabled) {
-        if (history_.load(std::memory_order_relaxed) != enabled)
-            history_.store(enabled, std::memory_order_relaxed);
-    }
+    void enable_history(bool enabled);
     int64_t last_motion_qpc() const { return motion_qpc_.load(std::memory_order_relaxed); }
     int64_t last_event_qpc() const { return snapshot_.last_event_qpc(); }
     const char* status() const;
@@ -957,6 +964,12 @@ InputClient g_input;
 
 InputClient::InputClient() {
     std::snprintf(err_buf_, sizeof(err_buf_), "%s", "not started");
+}
+
+void InputClient::enable_history(bool enabled) {
+    if (history_.load(std::memory_order_relaxed) == enabled) return;
+    if (enabled) camera::reset_mouse_history();
+    history_.store(enabled, std::memory_order_release);
 }
 
 void InputClient::publish_locked() const {
