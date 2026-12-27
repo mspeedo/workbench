@@ -57,6 +57,8 @@ Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repos
 
 ## STALKER 2 test build
 
+Enable **Game-specific → STALKER 2 enhancements** and click **Apply recommended STALKER 2 settings**. The button saves Reflex2Warp.ini immediately. It restores in-game presentation, automatic FOV and sensitivity, first-person depth with 0.75 near exclusion, Reflex markers, fresh mouse sampling with 5 ms maximum smoothing, burst pacing, subpixel rotation, Streamline HUD and pattern fallback. It also turns off Cyberpunk enhancements and the manual weapon mask. Your MFG multiplier, manual calibration values and HUD preview selection are preserved. For normal gameplay select Disabled in the preview menu.
+
 Under **Game-specific → STALKER 2 enhancements**, choose **STALKER 2 HUD preview**. Disabled is the initial default. Color and alpha display the candidate layer on black. Overlay highlights its alpha in green. The preview uses the in-game presentation path and is independent of the timed trace. The INI saves Stalker2HUDPreview until you manually change it, including across restarts. Disabling enhancements suspends the preview and preserves the selection. If no suitable candidate has been captured, the normal picture remains visible. Check the snapshot count in the panel. Switch back to Disabled for ordinary gameplay and performance measurements.
 
 The camera keeps separate horizontal and vertical medians for up to eight zoom levels during a session. Repeated, consistent measurements can override the geometric prediction. The add-on resets the learned values on a tracking reset. Test each optic twice with steady pans in both directions.
@@ -65,7 +67,7 @@ With enhancements enabled, start unzoomed and turn horizontally and vertically f
 
 The 60-second capture includes a brief screen-sized draw trace. STALKER2 SL totals in ReShade.log distinguish SetTag and SetTagForFrame submissions, parser failures and inline EvaluateFeature tags. The inline observer reads metadata only. For timing comparisons, exclude the opening render trace.
 
-Turn on **Game-specific → STALKER 2 enhancements**. This option defaults to off and is saved as Stalker2Enhancements. Turning it off keeps generic FrameWarp and MFG available. Use a fresh configuration with Cyberpunk enhancements off. Enable NVIDIA Frame Generation, 4x MFG, In the game's frames, automatic FOV, depth and HUD protection with Streamline and pattern capture. Look for STALKER2 UI in ReShade.log when UI tags arrive. The startup banner appears when the option is already on at frame texture creation. This test recognizes the Win64 and WinGDK shipping executables.
+Turn on **Game-specific → STALKER 2 enhancements**. This option defaults to off and is saved as Stalker2Enhancements. Turning it off keeps generic FrameWarp and MFG available. Enable NVIDIA Frame Generation in the game and select 4x MFG for the tested configuration. Look for STALKER2 UI in ReShade.log when UI tags arrive. The startup banner appears when the option is already on at frame texture creation. This test recognizes the Win64 and WinGDK shipping executables.
 
 Choose **Record 60s diagnostic session in 4s**, close the overlay and spend about 10 seconds each on slow pans, fast reversals, iron sights, magnified sights, interaction prompts and the PDA. Keep the CSV and ReShade.log together. No GPU timing capture required.
 

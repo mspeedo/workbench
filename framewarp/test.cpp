@@ -11,7 +11,28 @@
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
 #include "src/stalker2.h"
+#include "src/stalker2_preset.h"
 int main() {
+    for (int preview=0;preview<=3;++preview) {
+        r2w::Settings s{};
+        s.cp_hud=true;
+        s.hud_enable=s.hud_streamline=s.hud_patterns=false;
+        s.near_exclude=1.5f; s.near_exclude_dilate=8;
+        s.enabled=s.fg_support=s.use_depth=s.sens_auto=s.auto_fov=false;
+        s.present_mode=1; s.weapon_mask=true; s.stalker2_preview=preview;
+        s.fg_advance_percent=40; s.fg_max_ms=12; s.sens_yaw=.051f;
+        s.debug_view=2; s.test_yaw=9;
+        for (int pass=0;pass<2;++pass) {
+            r2w::stalker2::apply_recommended(s);
+            assert(s.stalker2_enhancements && !s.cp_hud && s.enabled && !s.present_mode);
+            assert(s.fg_support && s.fg_advance_percent==100 && !s.fg_max_ms);
+            assert(s.fg_fresh_mouse && s.fg_aim_clock && s.fg_smoothing_ms==5 && s.fg_burst_pace && s.fg_subpixel);
+            assert(s.hud_enable && s.hud_streamline && s.hud_patterns && s.use_depth);
+            assert(!s.weapon_mask && s.near_exclude==.75f && !s.near_exclude_dilate);
+            assert(s.pivot_mode==1 && s.sens_auto && s.auto_fov && s.use_markers);
+            assert(s.stalker2_preview==preview && s.sens_yaw==.051f && !s.debug_view && !s.test_yaw);
+        }
+    }
     {
         using namespace r2w::stalker2;
         Optic o;

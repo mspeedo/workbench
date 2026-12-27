@@ -8,12 +8,24 @@ edit("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);', '''    f("Stalker2E
     f("Stalker2HUDPreview", s.stalker2_preview);
     s.stalker2_preview = std::clamp(s.stalker2_preview,0,3);
     f("Cyberpunk2077HUD", s.cp_hud);''')
+Path("src/stalker2_preset.h").write_text(insert("stalker2_preset.h"),encoding="utf-8")
+edit("main.cpp",'#include "settings.h"', '#include "settings.h"\n#include "stalker2_preset.h"')
 header = '    if (ImGui::CollapsingHeader("Game-specific", 0)) {'
 edit("main.cpp", header, header + """
         changed(ImGui::Checkbox("STALKER 2 enhancements", &s.stalker2_enhancements));
         ImGui::SetItemTooltip("Adjusts mouse sensitivity for zoom, keeps DLSS depth within the MFG group and enables UI capture diagnostics. HUD preview is independent of Streamline capture.");
         if (s.stalker2_enhancements) {
             ImGui::Indent();
+            static int64_t s2_preset_qpc = 0;
+            if (ImGui::Button("Apply recommended STALKER 2 settings")) {
+                stalker2::apply_recommended(s);
+                save_settings();
+                g_settings_dirty = false;
+                s2_preset_qpc = qpc_now();
+            }
+            ImGui::SetItemTooltip("Applies and saves first-person FrameWarp, 5 ms mouse smoothing, FG pacing, Streamline HUD and depth. Turns off Cyberpunk enhancements. Keeps the MFG multiplier and HUD preview selection.");
+            if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0)
+                ImGui::TextColored(kGood, "Recommended STALKER 2 settings applied.");
             const char* const previews[]={"Disabled","Native HUD color","Native HUD alpha","Native HUD overlay"};
             changed(ImGui::Combo("STALKER 2 HUD preview", &s.stalker2_preview, previews, 4, -1));
             ImGui::SetItemTooltip("Saved until manually changed. Overlay highlights candidate HUD opacity in green. Use In the game's frames.");
