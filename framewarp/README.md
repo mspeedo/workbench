@@ -53,6 +53,10 @@ Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repos
 
 ## STALKER 2 test build
 
+With enhancements enabled, start unzoomed and turn horizontally and vertically for several seconds to calibrate. Automatic sensitivity uses the projection of the matched camera. Stable zoom samples have a separate median. DLSS depth can follow the same MFG group while its slot, camera and token remain valid.
+
+The 60-second capture includes a brief screen-sized draw trace. STALKER2 SL totals in ReShade.log distinguish SetTag and SetTagForFrame submissions, parser failures and inline EvaluateFeature tags. The inline observer reads metadata only. For timing comparisons, exclude the opening render trace.
+
 Turn on **Game-specific → STALKER 2 enhancements**. This option defaults to off and is saved as Stalker2Enhancements. Turning it off keeps generic FrameWarp and MFG available. Use a fresh configuration with Cyberpunk enhancements off. Enable NVIDIA Frame Generation, 4x MFG, In the game's frames, automatic FOV, depth and HUD protection with Streamline and pattern capture. Look for STALKER2 UI in ReShade.log when UI tags arrive. The startup banner appears when the option is already on at frame texture creation. This test recognizes the Win64 and WinGDK shipping executables.
 
 Choose **Record 60s diagnostic session in 4s**, close the overlay and spend about 10 seconds each on slow pans, fast reversals, iron sights, magnified sights, interaction prompts and the PDA. Keep the CSV and ReShade.log together. No GPU timing capture required.

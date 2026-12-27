@@ -8,12 +8,12 @@ edit("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);', '''    f("Stalker2E
 header = '    if (ImGui::CollapsingHeader("Game-specific", 0)) {'
 edit("main.cpp", header, header + """
         changed(ImGui::Checkbox("STALKER 2 enhancements", &s.stalker2_enhancements));
-        ImGui::SetItemTooltip("Enables temporary Streamline UI capture and diagnostics in STALKER 2 only. Requires HUD protection and Streamline capture. MFG works independently.");
+        ImGui::SetItemTooltip("Adjusts mouse sensitivity for zoom, keeps DLSS depth within the MFG group and enables UI capture diagnostics. HUD capture requires Streamline. MFG works independently.");
         if (s.stalker2_enhancements && (!s.hud_enable || !s.hud_streamline))
             ImGui::TextDisabled("Enable HUD protection and Streamline capture for STALKER 2.");""")
 warp("std::mutex g_hud_mutex;", "bool stalker2_active();\nstd::mutex g_hud_mutex;")
 warp('    logf(Log::info, "frame textures created:', '''    if (stalker2_active())
-        logf(Log::info, "STALKER2 Phase 1: %ux%u format=%d HUD=%d Streamline=%d FG support=%d present mode=%d",
+        logf(Log::info, "STALKER2 Phase 2: %ux%u format=%d HUD=%d Streamline=%d FG support=%d present mode=%d",
              w, h, int(format), int(g_settings.hud_enable), int(g_settings.hud_streamline),
              int(g_settings.fg_support), int(g_settings.present_mode));
     logf(Log::info, "frame textures created:''')
@@ -88,3 +88,154 @@ warp("    const bool autoFP16=g_settings.hud_enable", """    if (f.temporary_ui_
         f.temporary_ui_mask = f.last_ui_ok = f.native_ui = f.previous_ok = false;
     }
     const bool autoFP16=g_settings.hud_enable""")
+
+# Share process detection with the camera, Streamline bridge and HUD recorder.
+warp('#include "stalker2.h"', '#include "stalker2.h"\n#include "hud_capture.h"')
+warp("Warp g_warp;", """bool stalker2::detected() {
+    static const bool result=[] {
+        wchar_t path[32768];
+        const DWORD size=GetModuleFileNameW(nullptr,path,32768);
+        if (!size || size>=32768) return false;
+        const auto* slash=std::wcsrchr(path,L'\\\\');
+        return stalker2::matches(slash ? slash+1 : path);
+    }();
+    return result;
+}
+bool stalker2::enabled() { return g_settings.stalker2_enhancements && stalker2::detected(); }
+extern "C" bool WarpStalkerProcess() { return stalker2::detected(); }
+Warp g_warp;""")
+# One bounded render-pass trace per long recording. Include a whole MFG burst.
+warp("            trace_state.store(1);","""            if (max_seconds==60 && stalker2_active()) {
+                hud::request_trace();
+                hooks::stalker_report();
+            }
+            trace_state.store(1);""")
+warp("        trace_state.store(ok?2:3);", """        if (stalker2_active()) hooks::stalker_report();
+        trace_state.store(ok?2:3);""")
+edit("hud_capture.cpp",'#include "hud_capture.h"', '#include "hud_capture.h"\n#include "stalker2.h"')
+edit("hud_capture.cpp","        g_trace_to = frame + 1 + kTraceFrames;", """        const uint64_t span=stalker2::enabled() ? 8 : kTraceFrames;
+        g_trace_to = frame + 1 + span;""")
+edit("hud_capture.cpp","static_cast<unsigned long long>(frame + kTraceFrames)", "static_cast<unsigned long long>(frame + span)")
+edit("hooks.h","namespace r2w::hooks {","namespace r2w::hooks {\nvoid stalker_report();")
+edit("hooks.cpp",'#include "warp.h"', '#include "warp.h"\n#include "stalker2.h"')
+
+# Store optic measurements separately from the hip-fire median. Both the
+# camera-follow classifier and the final warp use the same per-frame scale.
+edit("camera.cpp", '#include "camera.h"', '#include "camera.h"\n#include "stalker2.h"')
+edit("camera.cpp","Ratios g_yaw_ratios, g_pitch_ratios;", """Ratios g_yaw_ratios, g_pitch_ratios;
+Ratios s2_zoom_x, s2_zoom_y;
+bool s2_tracking = false;""")
+edit("camera.cpp","void judge(const Step& step, bool direct) {","void judge(const Step& step, bool direct, float s2_fov) {")
+edit("camera.cpp","    sensitivity(yaw, pitch);","""    sensitivity(yaw, pitch);
+    if (s2_fov > 0) stalker2::optic.apply(s2_fov, yaw, pitch, g_settings.sens_auto);""")
+edit("camera.cpp","    judge(sample, b.ngx);","""    const bool tracking = g_settings.stalker2_enhancements && stalker2::enabled() && !b.ngx;
+    if (tracking != s2_tracking) {
+        s2_tracking = tracking;
+        g_stretch = {};
+        stalker2::optic.reference.store(0);
+        stalker2::optic.reset_zoom(0);
+        s2_zoom_x = s2_zoom_y = {};
+    }
+    judge(sample, b.ngx, tracking ? b.vfov : 0.f);""")
+edit("camera.cpp","    if (g_follow.load() != 1) {","""    if (s2_tracking && (!stalker2::valid(a.vfov) || !stalker2::valid(b.vfov) ||
+        std::fabs(a.vfov-b.vfov)>0.001f || !a.has_index || !b.has_index || b.index!=a.index+1)) {
+        s = {};
+        return;
+    }
+    if (g_follow.load() != 1) {""")
+edit("camera.cpp","    if (std::fabs(s.dx) >= 30.0 && std::fabs(s.yaw) >= 0.1 &&", """    auto& optic = stalker2::optic;
+    auto submit_ratio = [&](bool horizontal, float value) {
+        if (s2_tracking) {
+            const float ref = optic.reference.load();
+            if (!ref) {
+                // Starting a session inside a magnified scope must not train hip fire.
+                if (b.vfov < 0.60f) return;
+                optic.reference.store(b.vfov);
+            } else if (std::fabs(b.vfov-ref) >= 0.002f) {
+                if (std::fabs(b.vfov-optic.fov.load()) >= 0.002f) {
+                    optic.reset_zoom(b.vfov);
+                    s2_zoom_x = s2_zoom_y = {};
+                }
+                if (horizontal) push_ratio(s2_zoom_x,value,optic.yaw,optic.nx);
+                else push_ratio(s2_zoom_y,value,optic.pitch,optic.ny);
+                return;
+            }
+        }
+        if (horizontal) push_ratio(g_yaw_ratios,value,g_sens_yaw,g_sens_yaw_n);
+        else push_ratio(g_pitch_ratios,value,g_sens_pitch,g_sens_pitch_n);
+    };
+    if (std::fabs(s.dx) >= 30.0 && std::fabs(s.yaw) >= 0.1 &&""")
+edit("camera.cpp", "push_ratio(g_yaw_ratios, float(r), g_sens_yaw, g_sens_yaw_n);", "submit_ratio(true,float(r));")
+edit("camera.cpp", "push_ratio(g_pitch_ratios, float(r), g_sens_pitch, g_sens_pitch_n);", "submit_ratio(false,float(r));")
+warp("    c.yaw_per_count = yaw * d2r;", """    if (stalker2_active() && p.cam_match == 2 && !p.cam.ngx && p.cam.has_index &&
+        p.cam.index == p.present_index && stalker2::valid(p.cam.vfov)) {
+        stalker2::optic.apply(p.cam.vfov,yaw,pitch,g_settings.sens_auto);
+    }
+    c.yaw_per_count = yaw * d2r;""")
+
+# Track a DLSS ring slot only for the exact MFG group that selected it.
+warp("struct Frame {", "struct Frame {\n    stalker2::DepthGroup s2_depth;")
+warp("struct DepthEntry {","struct DepthEntry {\n    uint64_t serial=0;")
+warp("    e.camera_qpc = camera_qpc;", """    static uint64_t capture_serial=0; // protected by g_depth_mutex
+    if (g_settings.stalker2_enhancements && stalker2_active()) e.serial=++capture_serial;
+    else e.serial=0;
+    e.camera_qpc = camera_qpc;""")
+warp("        const int k = depth_copy_for(p);", """        int k = depth_copy_for(p);
+        bool paired_depth=false;
+        if (g_settings.stalker2_enhancements && stalker2_active()) {
+            auto& group=f.s2_depth;
+            const uint32_t place=g_fg.cadence.place, count=g_fg.cadence.size;
+            const bool exact=g_fg.on && p.by_index && !p.cam.ngx && p.cam_match==2 &&
+                p.cam.has_index && p.cam.index==p.present_index && p.cam.depth_ok &&
+                p.cam.orientation_ok && ms_since(p.cam.qpc)<100.0 && count>=2 && count<=8 &&
+                place<count && stalker2::valid(p.cam.vfov);
+            if (!exact || !place) group={};
+            if (exact && !place && k>=0 && g_depth[k].tex && g_depth[k].serial &&
+                g_depth[k].frame<=p.frame && p.frame-g_depth[k].frame<=2) {
+                group={g_depth[k].serial,p.frame,p.present_index,count,k,p.cam.vfov};
+            } else if (exact && place && group.slot>=0 && group.slot<kDepthEntries &&
+                       group.matches(p.present_index,count,place,p.frame,p.cam.vfov,g_depth[group.slot].serial)) {
+                k=group.slot;
+                paired_depth=true;
+            }
+        }""")
+warp("(p.grouped_camera || g_depth[k].frame + depth_span >= p.frame)",
+     "(paired_depth || p.grouped_camera || g_depth[k].frame + depth_span >= p.frame)")
+
+tag_entry="void handle_tags(const void* tags, uint32_t count, void* cmd, bool has_index, uint32_t index) {"
+edit("hooks.cpp", tag_entry, insert("stalker2_tags.inc")+"\n"+tag_entry+"""
+    const bool diagnostic=g_settings.stalker2_enhancements && stalker2::enabled();
+    if (diagnostic && (!tags || !count || count>64)) ++s2_tags.invalid;""")
+edit("hooks.cpp","    if (!guid_is(base, 0x4c6a5aad, 0xb445, 0x496c, kResourceTagD4)) return;",
+     "    if (!s2_tag(base)) { if (diagnostic) ++s2_tags.guid; return; }")
+edit("hooks.cpp","        if (!stride) return;", """        if (!stride || (diagnostic && stride<64)) {
+            if (diagnostic) ++s2_tags.stride;
+            return;
+        }""")
+edit("hooks.cpp","        const uint8_t* tag = base + i * stride;", """        const uint8_t* tag = base + i * stride;
+        if (diagnostic && i>=2 && !s2_tag(tag)) { ++s2_tags.stride; continue; }""")
+edit("hooks.cpp","        if (!res || !guid_is(res, 0x3a9d70cf, 0x2418, 0x4b72, kResourceD4)) continue;", """        if (!res || !guid_is(res, 0x3a9d70cf, 0x2418, 0x4b72, kResourceD4)) {
+            if (diagnostic) ++s2_tags.resource;
+            continue;
+        }
+        if (diagnostic) {
+            if (lifecycle>2) { ++s2_tags.invalid; continue; }
+            ++s2_tags.valid;
+        }""")
+edit("hooks.cpp","        if (first) {\n            const D3D12_RESOURCE_DESC d = r->GetDesc();", """        if (diagnostic) ++s2_tags.textures;
+        if (first) {
+            const D3D12_RESOURCE_DESC d = r->GetDesc();""")
+edit("hooks.cpp","    handle_tags(tags, count, cmd, false, 0);", """    if (g_settings.stalker2_enhancements && stalker2::enabled()) ++s2_tags.plain;
+    handle_tags(tags, count, cmd, false, 0);""")
+edit("hooks.cpp","    handle_tags(tags, count, cmd, has_index, index);", """    if (g_settings.stalker2_enhancements && stalker2::enabled()) ++s2_tags.framed;
+    handle_tags(tags, count, cmd, has_index, index);""")
+edit("hooks.cpp","}  // namespace r2w::hooks", """extern "C" void ObserveStalkerEval(uint32_t feature,const void* inputs,uint32_t count) {
+    s2_evaluate(feature,inputs,count);
+}
+void stalker_report() {
+    const auto& t=s2_tags;
+    logf(Log::info,"STALKER2 SL totals: SetTag=%u SetTagForFrame=%u Evaluate=%u inline=%u invalid=%u bad_guid=%u bad_stride=%u bad_resource=%u valid=%u textures_checked=%u",
+        t.plain.load(),t.framed.load(),t.eval.load(),t.inline_tags.load(),t.invalid.load(),t.guid.load(),
+        t.stride.load(),t.resource.load(),t.valid.load(),t.textures.load());
+}
+}  // namespace r2w::hooks""")

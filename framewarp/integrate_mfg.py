@@ -162,3 +162,22 @@ patch(header,
     if (const auto* resource = tags[i].resource; resource && resource->native)
       batch[used++] = {resource->native, static_cast<uint32_t>(resource->state)};
   tagstates::RecordBatch(batch, used);'''))
+
+# The interposer owns this export too. Only install in STALKER 2, and
+# inspect metadata only while the game's checkbox is on. Never submit twice.
+patch(header,
+      ('namespace mfgunlock::framecount {', '''extern "C" bool WarpStalkerProcess();
+extern "C" void ObserveStalkerEval(std::uint32_t,const void*,std::uint32_t);
+namespace mfgunlock::framecount {'''),
+      ('inline SetTagFn g_real_set_tag = nullptr;', '''inline PFun_slEvaluateFeature* s2_real_eval = nullptr;
+inline sl::Result S2Evaluate(sl::Feature feature, const sl::FrameToken& frame,
+                             const sl::BaseStructure** inputs, uint32_t count, sl::CommandBuffer* cmd) {
+  if (!s2_real_eval) return sl::Result::eErrorNotInitialized;
+  ObserveStalkerEval(static_cast<uint32_t>(feature),inputs,count);
+  return s2_real_eval(feature,frame,inputs,count,cmd);
+}
+inline SetTagFn g_real_set_tag = nullptr;'''),
+      ('  if (GetProcAddress(interposer, "slSetTag") != nullptr) {', '''  if (WarpStalkerProcess() && GetProcAddress(interposer,"slEvaluateFeature"))
+    hooks.push_back({"slEvaluateFeature",reinterpret_cast<void**>(&internal::s2_real_eval),
+                     reinterpret_cast<void*>(&internal::S2Evaluate)});
+  if (GetProcAddress(interposer, "slSetTag") != nullptr) {'''))

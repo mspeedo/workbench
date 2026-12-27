@@ -1,15 +1,4 @@
-// Process identification is cached. No UE object access or game memory offsets.
-bool stalker2_active() {
-    if (!g_settings.stalker2_enhancements) return false;
-    static const bool result = [] {
-        wchar_t path[32768];
-        const DWORD size = GetModuleFileNameW(nullptr, path, 32768);
-        if (!size || size >= 32768) return false;
-        const auto* slash = std::wcsrchr(path, L'\\');
-        return stalker2::matches(slash ? slash + 1 : path);
-    }();
-    return result;
-}
+bool stalker2_active() { return stalker2::enabled(); }
 
 struct StalkerUiStats {
     std::atomic<unsigned> live{0}, temporary{0}, unindexed{0}, no_list{0},

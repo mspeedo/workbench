@@ -14,6 +14,30 @@
 int main() {
     {
         using namespace r2w::stalker2;
+        Optic o;
+        o.reference=1.00343704f;
+        const float zoom=0.194257051f;
+        float x=.053f, y=-.0398f;
+        o.apply(zoom,x,y,true);
+        assert(std::fabs(x-.009414f)<.00001f && std::fabs(y+.00707f)<.00002f);
+        o.reset_zoom(zoom);
+        o.nx=7; o.yaw=.00930f;
+        x=.053f; y=-.0398f; o.apply(zoom,x,y,true);
+        assert(std::fabs(x-.00930f)<1e-6f);
+        x=.053f; o.apply(o.reference.load(),x,y,true);
+        assert(x==.053f);
+        assert(scale(0.f,zoom)==1.f && scale(1.f,0.f)==1.f);
+        assert(Optic::refine(.053f,.0093f,9)==.053f);
+        DepthGroup group{3,900,42,4,1,1.f};
+        assert(group.matches(42,4,3,903,1.f,3));
+        assert(!group.matches(43,4,3,903,1.f,3));
+        assert(!group.matches(42,4,3,903,zoom,3));
+        assert(!group.matches(42,4,3,903,1.f,4));
+        assert(!group.matches(42,4,3,904,1.f,3));
+        assert(!group.matches(42,6,3,903,1.f,3));
+        assert(!group.matches(42,4,4,904,1.f,3));
+        group.size=6;
+        assert(group.matches(42,6,5,905,1.f,3));
         assert(matches(L"STALKER2-Win64-Shipping.exe"));
         assert(matches(L"Stalker2-WinGDK-Shipping.exe"));
         assert(!matches(L"OtherStalker2-Win64-Shipping.exe"));
