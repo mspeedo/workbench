@@ -27,8 +27,16 @@ def protect(data, save=False):
     finally:
         ct.windll.kernel32.LocalFree(ct.c_void_p(dst.data))
 
+def local_token():
+    try:
+        return (HOME/"token.txt").read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        return ""
+
 def token():
     value=os.getenv("X36_BRIDGE_TOKEN","").strip()
+    if value: return value
+    value=local_token()
     if value: return value
     if KEY.is_file(): return protect(KEY.read_bytes()).decode().strip()
     return (KEY.parent/"token.txt").read_text(encoding="utf-8-sig").strip()
@@ -278,11 +286,16 @@ def main():
     if not args.session:
         print("FrameWarp diagnostics | private "+REPO+" | fine-grained Contents read/write")
         try:
-            key=getpass.getpass("Mailbox-only token (hidden): ").strip()
-            Git(key)
-            KEY.parent.mkdir(exist_ok=True,parents=True)
-            KEY.write_bytes(protect(key.encode(),True))
-            print("Saved for this Windows user. Start remote diagnostics in the overlay.")
+            key=local_token()
+            if key:
+                Git(key)
+                print("Verified token.txt beside the bridge. Start remote diagnostics in the overlay.")
+            else:
+                key=getpass.getpass("Mailbox-only token (hidden): ").strip()
+                Git(key)
+                KEY.parent.mkdir(exist_ok=True,parents=True)
+                KEY.write_bytes(protect(key.encode(),True))
+                print("Saved for this Windows user. Start remote diagnostics in the overlay.")
         except Exception:print("Could not verify or store the token.")
         input("Press Enter to close.")
         return

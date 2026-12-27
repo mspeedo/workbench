@@ -1,4 +1,5 @@
 import base64, json, gzip, tempfile, unittest, os
+from unittest import mock
 import fw_bridge as b
 
 class Fake:
@@ -10,6 +11,26 @@ class Fake:
         self.files[name]=obj
 
 class Tests(unittest.TestCase):
+    def test_local_token(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, X36_BRIDGE_TOKEN=""):
+            home=b.Path(d)
+            with mock.patch.object(b,"HOME",home), mock.patch.object(b,"KEY",home/"user"/"key"):
+                b.KEY.parent.mkdir()
+                (b.KEY.parent/"token.txt").write_text("fallback")
+                self.assertEqual(b.token(),"fallback")
+                local=home/"token.txt"
+                local.write_text("   ")
+                self.assertEqual(b.token(),"fallback")
+                local.write_text(" dummy\r\n",encoding="utf-8-sig")
+                b.KEY.write_bytes(b"unused")
+                self.assertEqual(b.token(),"dummy")
+                with mock.patch.object(b.sys,"argv",["bridge"]), mock.patch.object(b,"Git") as git, mock.patch("builtins.input"):
+                    b.main()
+                    git.assert_called_once_with("dummy")
+                    self.assertEqual(b.KEY.read_bytes(),b"unused")
+                os.environ["X36_BRIDGE_TOKEN"]="override"
+                self.assertEqual(b.token(),"override")
+
     def test_protocol(self):
         for req in [{"op":"shell"},{"op":"render","path":"."},{"op":"gpu","seconds":99},
                     {"op":"status","raw":1},{"op":"render","format":-1}]:
