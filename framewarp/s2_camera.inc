@@ -1,4 +1,4 @@
-// Inside hooks.cpp, after MinHook initialization. Only a local opt-in test changes returned yaw.
+// Inside hooks.cpp, after MinHook initialization. Both experiments operate on the returned view only.
 namespace camera_probe {
 using GetView = void (*)(void*,float,void*);
 GetView original=nullptr;
@@ -8,17 +8,65 @@ bool return_yaw(void* out,double yaw) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool return_rotation(void* out,const s2cam::View& v,s2ahead::Lead lead) {
+    const double rotation[2]={v.pitch+lead.pitch/s2ahead::rad,v.yaw+lead.yaw/s2ahead::rad};
+    __try {
+        std::memcpy(static_cast<unsigned char*>(out)+offsetof(s2cam::View,pitch),rotation,sizeof(rotation));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void predict_view(void* component,void* out,const s2cam::Sample& s) {
+    namespace a=s2ahead;
+    const auto frame=a::marker.load(std::memory_order_acquire);
+    if (!frame || !component) return;
+    const auto token=uint32_t(frame);
+    const auto id=reinterpret_cast<uintptr_t>(component);
+    const int64_t hz=qpc_freq(),now=s.time;
+    std::lock_guard<std::mutex> l(a::guard);
+    const auto amount=a::percent.load();
+    if (!amount || a::marker.load()!=frame) return;
+    auto& tracker=a::tracker;
+    auto& h=tracker.entries[token%16];
+    if (h.source && h.token==token && now>=h.stamp && now-h.stamp<hz/10) {
+        // UE queries the same view repeatedly. Never add a second prediction.
+        if (h.source==id && !h.done && h.turned() && s.pose.yaw==h.raw.yaw &&
+            s.pose.pitch==h.raw.pitch && s.pose.hfov==h.raw.hfov)
+            return_rotation(out,s.pose,h.lead);
+        return;
+    }
+    const auto& ref=g_refs[frame%64];
+    if (ref.frame.load(std::memory_order_acquire)!=frame) return;
+    const int64_t time=ref.qpc.load(),mx=ref.x.load(),my=ref.y.load();
+    if (!time || time>now || now-time>hz/20 || ref.frame.load()!=frame) return;
+    h={id,now,token,s.pose};
+    if (!tracker.eligible(h,hz) || camera::follows_mouse()!=1) return;
+    int64_t x=0,y=0;
+    const auto ev=g_input.read(x,y);
+    const int64_t win=std::max<int64_t>(1,hz/200);
+    const auto hold=std::max(win,int64_t(camera::mouse_packet_period_qpc()*1.5));
+    double vx=0,vy=0,x0=0,y0=0,x1=0,y1=0;
+    if (ev>0 && ev<=now && now-ev<=hold &&
+        camera::mouse_at_f(now,x1,y1) && camera::mouse_at_f(now-win,x0,y0)) {
+        vx=(x1-x0)*double(hz)/win;
+        vy=(y1-y0)*double(hz)/win;
+    }
+    h.lead=tracker.predict(amount*.01,s.pose.pitch,double(x)-double(mx),double(y)-double(my),vx,vy);
+    if (h.turned() && !return_rotation(out,s.pose,h.lead)) h.lead={};
+}
 void observe(void* component,float dt,void* out) {
     original(component,dt,out);
     if (!s2cam::armed.load(std::memory_order_relaxed)) return;
     ++s2cam::calls;
     const auto epoch=s2diag::rec.epoch.load();
     const auto test=s2cam::mode.load(std::memory_order_relaxed);
-    if ((!epoch && !test) || !out) return;
+    const auto ahead=s2ahead::percent.load(std::memory_order_relaxed);
+    if ((!epoch && !test && !ahead) || !out) return;
     s2cam::Sample s{};
     s.time=qpc_now();
     if (!safe_read(out,&s.pose,52) || !s.pose.valid()) return;
-    if (test) {
+    if (ahead) predict_view(component,out,s);
+    else if (test) {
         std::lock_guard<std::mutex> guard(s2cam::test_mutex);
         if (s2cam::armed.load() && s2cam::mode.load()==test) {
             double yaw=0;

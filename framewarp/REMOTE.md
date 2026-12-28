@@ -75,3 +75,9 @@ During this test s2view reports original UE poses. Use the raw rows for analysis
 The STALKER 2 workflow includes FrameWarpBridge.exe in every package. For add-on-only updates with unchanged bridge source and packaging script, keep the installed bridge and replace reflex2warp.addon64. Install both files when the bridge changes.
 
 Windows builds reuse a verified executable keyed by fw_bridge.py and build_bridge.cmd. A change to either file or an empty cache triggers a fresh build. The Python tests and executable startup check run every time. For a one-off rebuild, set the workflow_dispatch input rebuild_bridge to true. This bypasses the cache for that package. To refresh the shared build after changing dependencies, update build_bridge.cmd.
+
+### STALKER 2 camera Draw Ahead
+
+Under STALKER 2 enhancements, enable Draw Ahead locally. This persistent experimental option arms the camera hook independently of Camera discovery and clears the stationary yaw test. Start at 100% with Frame Warp, Reflex markers, Follow game camera and fresh mouse sampling enabled. The percentage scales the measured camera-to-warp prediction horizon. The first test limits total rotation to 5 degrees. Look for increasing predicted matches while turning. A mismatch suspends prediction until the view is confirmed again. No bridge or capture is required.
+
+The weapon and sights move with the UE view. Check ADS alignment before firing. Weapon protection only affects the remaining warp. Disable Draw Ahead to stop new predictions. With discovery also disabled, restarting unloads the hook.

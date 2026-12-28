@@ -13,7 +13,35 @@
 #include "src/stalker2.h"
 #include "src/stalker2_preset.h"
 #include "src/s2_discovery.h"
+#include "src/s2_ahead.h"
 int main() {
+    {
+        using namespace r2w::s2ahead;
+        Tracker tr;
+        r2w::s2cam::View v{{1,2,3},-10,179.9,0,90};
+        for (unsigned i=1;i<=3;i++) {
+            tr.entries[i]={1,i*16000,i,v};
+            assert(tr.match(i,i*16000+11000,1000000,v.yaw,v.pitch,v.hfov));
+        }
+        tr.presented(63000,.015,.001,-.001);
+        Handoff h{1,64000,4,v};
+        assert(tr.eligible(h,1000000));
+        h.raw.hfov=65;
+        assert(!tr.eligible(h,1000000));
+        h.raw=v;
+        h.lead=tr.predict(1,v.pitch,1,2,200,100);
+        assert(std::abs(h.lead.yaw-.004)<1e-8 && std::abs(h.lead.pitch+.0035)<1e-8);
+        const auto cap=tr.predict(1,v.pitch,0,0,100000,100000);
+        assert(std::abs(std::hypot(cap.yaw,cap.pitch)-5*rad)<1e-8);
+        tr.entries[4]=h;
+        for (int i=0;i<2;++i)
+            assert(tr.match(4,75000,1000000,v.yaw-360+h.lead.yaw/rad,v.pitch+h.lead.pitch/rad,90));
+        assert(tr.turns==1 && !tr.match(20,75000,1000000,0,0,90));
+        assert(!tr.match(4,180000,1000000,v.yaw+h.lead.yaw/rad,v.pitch+h.lead.pitch/rad,90));
+        h.token=5; h.stamp=80000; tr.entries[5]=h;
+        assert(!tr.match(5,91000,1000000,v.yaw,v.pitch,90));
+        assert(!tr.active && !tr.streak && tr.misses==1);
+    }
     {
         using namespace r2w::s2cam;
         View p{{1,2,3},-40,155,0,90};

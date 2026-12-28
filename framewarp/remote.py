@@ -66,15 +66,28 @@ for unit in ("main.cpp","hooks.cpp","hud_capture.cpp"):
     edit(unit,'#include "warp.h"','#include "warp.h"\n#include "s2_discovery.h"')
 
 edit("hooks.cpp","    camera::on_constants(c);\n\n    static std::atomic<int> logged{0};",
-"""    if (s2cam::mode.load(std::memory_order_relaxed) && c.has_index && c.orientation_ok &&
-        c.depth_ok && std::isfinite(proj[0]) && std::abs(proj[0])>0.05f) {
+"""    const bool predict=s2ahead::percent.load(std::memory_order_relaxed) || c.qpc<s2ahead::drain.load();
+    if ((predict || (s2cam::mode.load(std::memory_order_relaxed) && c.depth_ok)) &&
+        c.has_index && c.orientation_ok && std::isfinite(proj[0]) && std::abs(proj[0])>0.05f) {
         constexpr double degrees=57.29577951308232;
         const double yaw=degrees*std::atan2(double(c.fwd[1]),double(c.fwd[0]));
         const double pitch=degrees*std::atan2(double(c.fwd[2]),std::hypot(double(c.fwd[0]),double(c.fwd[1])));
         const double hfov=2*degrees*std::atan(1.0/std::abs(double(proj[0])));
-        std::lock_guard<std::mutex> guard(s2cam::test_mutex);
-        if (s2cam::mode.load() && s2cam::trial.observe_sl(c.index,qpc_ms(c.qpc),yaw,pitch,hfov))
-            ++s2cam::confirmed;
+        if (predict) {
+            std::lock_guard<std::mutex> guard(s2ahead::guard);
+            if (auto* h=s2ahead::tracker.match(c.index,c.qpc,qpc_freq(),yaw,pitch,hfov)) {
+                c.cp_handed_qpc=h->stamp;
+                c.cp_lead_yaw=float(h->lead.yaw);
+                c.cp_lead_pitch=float(h->lead.pitch);
+                c.cp_has_lead=h->turned();
+                c.s2_prediction=true;
+            }
+        }
+        if (s2cam::mode.load()) {
+            std::lock_guard<std::mutex> guard(s2cam::test_mutex);
+            if (s2cam::mode.load() && s2cam::trial.observe_sl(c.index,qpc_ms(c.qpc),yaw,pitch,hfov))
+                ++s2cam::confirmed;
+        }
     }
     if (const unsigned id=s2diag::rec.epoch.load(std::memory_order_relaxed)) {
         int64_t x=0,y=0,t=0;
@@ -216,23 +229,54 @@ s2hud("    on_draw_any(cmd, (indices == 3 || indices == 6) && instances == 1);",
 # STALKER 2 camera discovery, controlled by the local selector only.
 Path("src/s2_camera.h").write_text(insert("s2_camera.h"),encoding="utf-8")
 edit("hooks.cpp","void poll() {",insert("s2_camera.inc")+"\nvoid poll() {\n    camera_probe::poll_camera();")
-edit("settings.h","    bool s2_weapon = false;","    bool s2_camera_probe = false;\n    int s2_camera_test = 0;\n    bool s2_weapon = false;")
+edit("settings.h","    bool s2_weapon = false;","    bool s2_draw_ahead = false;\n    int s2_ahead_percent = 100;\n    bool s2_camera_probe = false;\n    int s2_camera_test = 0;\n    bool s2_weapon = false;")
 anchor='    f("Stalker2Enhancements", s.stalker2_enhancements);'
 edit("settings.cpp",anchor,anchor+'''
     f("Stalker2CameraProbe", s.s2_camera_probe);
     f("Stalker2CameraYawTest", s.s2_camera_test);
-    if (s.s2_camera_test<0 || s.s2_camera_test>2) s.s2_camera_test=0;''')
+    f("Stalker2DrawAhead", s.s2_draw_ahead);
+    f("Stalker2DrawAheadPercent", s.s2_ahead_percent);
+    if (s.s2_ahead_percent<1 || s.s2_ahead_percent>150) s.s2_ahead_percent=100;
+    if (s.s2_draw_ahead || s.s2_camera_test<0 || s.s2_camera_test>2) s.s2_camera_test=0;''')
 anchor="    f8_down = down;"
 edit("main.cpp",anchor,anchor+"""
-    const bool probe=g_settings.s2_camera_probe && g_settings.enabled && stalker2::enabled();
-    s2cam::select_mode(probe && !g_settings.present_mode && game_in_foreground()?g_settings.s2_camera_test:0);
+    const bool s2_on=g_settings.enabled && stalker2::enabled();
+    const bool view_active=s2_on && (g_settings.s2_draw_ahead || g_settings.s2_camera_probe) &&
+        !g_settings.present_mode && game_in_foreground();
+    const bool ahead=view_active && g_settings.s2_draw_ahead && g_settings.use_markers &&
+        g_settings.follow_game_camera && !g_settings.test_yaw && !g_settings.debug_view && !g_settings.stalker2_preview;
+    const bool probe=(s2_on && g_settings.s2_camera_probe) || ahead;
+    s2cam::select_mode(view_active && !g_settings.s2_draw_ahead?g_settings.s2_camera_test:0);
+    s2ahead::configure(ahead?g_settings.s2_ahead_percent:0,qpc_now(),qpc_freq());
     if (probe!=s2cam::armed.load(std::memory_order_relaxed)) s2cam::armed.store(probe);""")
 anchor='            if (ImGui::TreeNode("Geometry identification")) {'
-edit("main.cpp",anchor,'''            if (ImGui::Checkbox("Camera discovery", &s.s2_camera_probe)) {
+edit("main.cpp",anchor,'''            if (ImGui::Checkbox("Draw Ahead##Stalker2",&s.s2_draw_ahead)) {
+                if (s.s2_draw_ahead) s.s2_camera_test=0;
+                save_settings(); g_settings_dirty=false;
+            }
+            ImGui::SetItemTooltip("Predict mouse rotation before UE renders. Moves the weapon too, including ADS. Aim may differ. Requires Reflex markers and Follow game camera.");
+            if (s.s2_draw_ahead) {
+                if (ImGui::SliderInt("Camera prediction##S2",&s.s2_ahead_percent,1,150,"%d%%",ImGuiSliderFlags_AlwaysClamp))
+                    g_settings_dirty=true;
+                if (ImGui::IsItemDeactivatedAfterEdit()) { save_settings(); g_settings_dirty=false; }
+                double reach;
+                unsigned turns,misses;
+                {
+                    std::lock_guard<std::mutex> guard(s2ahead::guard);
+                    reach=s2ahead::tracker.reach;
+                    turns=s2ahead::tracker.turns;
+                    misses=s2ahead::tracker.misses;
+                }
+                ImGui::TextWrapped("Camera: %s | delay %.1f ms | predicted matches %u | mismatches %u",
+                    s2cam::status[s2cam::state.load()],reach*1000,turns,misses);
+                if (!s.use_markers || !s.follow_game_camera)
+                    ImGui::TextWrapped("Enable Reflex markers and Follow game camera for Draw Ahead.");
+            }
+            if (ImGui::Checkbox("Camera discovery", &s.s2_camera_probe)) {
                 save_settings(); g_settings_dirty=false;
             }
             ImGui::SetItemTooltip("Observe the UE camera during bridge s2view captures. Read only while the yaw test is off. Saves until manually changed. Restart after disabling to unload the hook.");
-            if (s.s2_camera_probe) {
+            if (s.s2_camera_probe && !s.s2_draw_ahead) {
                 const char* const shifts[]={"Off","Right (+1 degree)","Left (-1 degree)"};
                 if (ImGui::Combo("Camera yaw test",&s.s2_camera_test,shifts,3)) {
                     save_settings(); g_settings_dirty=false;
@@ -246,3 +290,34 @@ edit("main.cpp",anchor,'''            if (ImGui::Checkbox("Camera discovery", &s
                     s2cam::status[s2cam::state.load()],s2cam::calls.load(),s2cam::valid.load());
             }
 '''+anchor)
+
+# Reuse the pre-render lead fields and FMS compensation from cp_engine.py.
+Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"),encoding="utf-8")
+for unit in ("main.cpp","warp.cpp","hooks.cpp"):
+    cp_after(unit,'#include "warp.h"','#include "s2_ahead.h"')
+cp_after("hooks.cpp","        r.frame.store(frame, std::memory_order_release);",
+         "        s2ahead::marker.store(frame,std::memory_order_release);")
+cp_after("camera.h","    int64_t cp_handed_qpc = 0;", "    bool s2_prediction = false;")
+cp_after("warp.cpp","    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
+"""    if (s2ahead::percent.load(std::memory_order_relaxed) && warped && p.cam_match==2 &&
+        p.cam.s2_prediction && !p.cam.ngx && (!g_fg.on || g_fg.cadence.original()) &&
+        cam.orbit==0 && (!g_settings.sens_auto || camera::measured().yaw_ok)) {
+        const auto when=qpc_now();
+        std::lock_guard<std::mutex> lock(s2ahead::guard);
+        s2ahead::tracker.presented(when,qpc_ms(when-p.cam.cp_handed_qpc)*.001,
+                                   cam.yaw_per_count,cam.pitch_per_count);
+    }""")
+
+# Ordinary camera following targets an unpredicted pose. FMS does its own
+# subtraction at the marker and must still see the rendered rotation.
+cp_after("camera.h","    bool smooth_picture = false;", "    bool unlead_s2 = false;")
+cp_after("camera.cpp","struct Sample {", "    float s2_yaw=0,s2_pitch=0;")
+cp_after("camera.cpp","            e.pitch = f.pitch;",
+"""            if (options.unlead_s2 && f.s2_prediction) {
+                e.s2_yaw=f.cp_lead_yaw;
+                e.s2_pitch=f.cp_lead_pitch;
+            }""")
+cp_after("camera.cpp","    r.pitch = s.pitch - base.pitch;",
+         "    r.yaw -= s.s2_yaw; r.pitch -= s.s2_pitch;")
+cp_after("warp.cpp","    options.smooth_picture = phase && c.character_mask;",
+         "    options.unlead_s2 = true;")
