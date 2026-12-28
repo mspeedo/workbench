@@ -4,6 +4,11 @@ on:
     branches: [test/stalker2-framewarp-mfg, test/framewarp-mfg-phase1, feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth, fix/framewarp-near-border]
     paths: ['framewarp/**', '.github/workflows/framewarp.yml']
   workflow_dispatch:
+    inputs:
+      rebuild_bridge:
+        description: Rebuild FrameWarpBridge.exe for this package even if cached
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -65,14 +70,29 @@ jobs:
         working-directory: base
         shell: cmd
         run: call build.bat --check
-      - name: Verify and package the diagnostic companion
+      - name: Test bridge source
         working-directory: framewarp
+        run: python test_fw_bridge.py
+      - name: Restore matching bridge executable
+        id: bridge
+        if: ${{ !inputs.rebuild_bridge }}
+        uses: actions/cache/restore@v4
+        with:
+          path: framewarp/dist/FrameWarpBridge.exe
+          key: framewarp-bridge-win-x64-v1-${{ hashFiles('framewarp/fw_bridge.py', 'framewarp/build_bridge.cmd') }}
+      - name: Compile bridge
+        if: steps.bridge.outputs.cache-hit != 'true'
         shell: cmd
-        run: |
-          python test_fw_bridge.py || exit /b 1
-          python -m pip install --disable-pip-version-check pyinstaller || exit /b 1
-          python -m PyInstaller --clean --noconfirm --onefile --name FrameWarpBridge fw_bridge.py || exit /b 1
-          dist\FrameWarpBridge.exe --help || exit /b 1
+        run: call framewarp\build_bridge.cmd
+      - name: Check packaged bridge
+        shell: cmd
+        run: framewarp\dist\FrameWarpBridge.exe --help
+      - name: Save verified bridge executable
+        if: ${{ !inputs.rebuild_bridge && steps.bridge.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: framewarp/dist/FrameWarpBridge.exe
+          key: ${{ steps.bridge.outputs.cache-primary-key }}
       - name: Package
         working-directory: base
         run: |
