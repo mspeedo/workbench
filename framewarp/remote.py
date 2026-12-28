@@ -298,7 +298,7 @@ for unit in ("main.cpp","warp.cpp","hooks.cpp"):
 cp_after("hooks.cpp","        r.frame.store(frame, std::memory_order_release);",
          "        s2ahead::marker.store(frame,std::memory_order_release);")
 cp_after("camera.h","    int64_t cp_handed_qpc = 0;", "    bool s2_prediction = false;")
-cp_after("warp.cpp","    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
+cp_after("warp.cpp","    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);",
 """    if (s2ahead::percent.load(std::memory_order_relaxed) && warped && p.cam_match==2 &&
         p.cam.s2_prediction && !p.cam.ngx && (!g_fg.on || g_fg.cadence.original()) &&
         cam.orbit==0 && (!g_settings.sens_auto || camera::measured().yaw_ok)) {
