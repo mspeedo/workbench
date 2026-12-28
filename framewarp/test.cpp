@@ -15,6 +15,11 @@
 #include "src/s2_discovery.h"
 #include "src/s2_ahead.h"
 int main() {
+    static_assert(r2w::s2ahead::finish_four(21883,21884,4,2,true,0));
+    static_assert(!r2w::s2ahead::finish_four(21883,21884,4,2,true,4));
+    static_assert(!r2w::s2ahead::finish_four(21883,21884,4,3,true,0));
+    static_assert(!r2w::s2ahead::finish_four(21883,21884,4,2,false,0));
+    static_assert(!r2w::s2ahead::finish_four(21883,21885,4,2,true,0));
     {
         using namespace r2w::s2ahead;
         Tracker tr;

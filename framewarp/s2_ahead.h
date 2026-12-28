@@ -4,6 +4,12 @@
 
 namespace r2w::s2ahead {
 constexpr double rad=0.017453292519943295;
+// A confirmed four-picture group can get the next Reflex marker one
+// present early. Only defer an unconfirmed adjacent token at its last slot.
+constexpr bool finish_four(uint32_t old_id,uint32_t new_id,unsigned size,unsigned place,
+                           bool reported,unsigned incoming_batch) {
+    return reported && size==4 && place==2 && new_id==old_id+1 && !incoming_batch;
+}
 struct Lead { double yaw=0,pitch=0; }; // radians, +right/+up
 struct Handoff {
     uintptr_t source=0;

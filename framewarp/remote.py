@@ -332,3 +332,16 @@ cp_after("camera.cpp","    r.pitch = s.pitch - base.pitch;",
          "    r.yaw -= s.s2_yaw; r.pitch -= s.s2_pitch;")
 cp_after("warp.cpp","    options.smooth_picture = phase && c.character_mask;",
          "    options.unlead_s2 = true;")
+
+# Resolve the present token before rotating camera state. Reuse the
+# existing batch query, including on an early marker.
+warp("        const uint32_t batch = first && g_settings.fg_support ? camera::batch_size(g_fg.index, qpc_now()) : 0;", "")
+warp("        const bool first = !cadence.have_index || g_fg.index != cadence.index;",
+"""        bool first = !cadence.have_index || g_fg.index != cadence.index;
+        const uint32_t batch = first && g_settings.fg_support ? camera::batch_size(g_fg.index, qpc_now()) : 0;
+        if (first && cadence.have_index && g_fg.current_ok && g_settings.fg_support &&
+            s2ahead::percent.load(std::memory_order_relaxed) &&
+            s2ahead::finish_four(cadence.index,g_fg.index,cadence.size,cadence.place,cadence.reported,batch)) {
+            g_fg.index=cadence.index;
+            first=false;
+        }""")
