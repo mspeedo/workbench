@@ -11,6 +11,21 @@ class Fake:
         self.files[name]=obj
 
 class Tests(unittest.TestCase):
+    def test_camera(self):
+        lines=["S2V probe 5 99 8 0"]
+        for i in range(8):
+            a=b.math.radians(i*2)
+            lines.append(f"S2V ue {i*10} 1 2 3 0 {i*2} 0 90")
+            lines.append(f"S2V camera 1 {i*10+12} {i} 31 1 1 .1 {b.math.cos(a)} {b.math.sin(a)} 0 1 2 3 "+" ".join(["0"]*16))
+        lines.append("S2V end 1 32 8 0 0 0")
+        summary,_=b.discovery(lines)
+        result=summary["camera_probe"]["comparison"]
+        self.assertEqual(result["status"],"candidate")
+        self.assertEqual(result["offsets"][0]["median_ms"],12)
+        with self.assertRaises(ValueError): b.discovery(lines[:1]+lines[2:])
+        cams=summary["cameras"]
+        for c in cams: c["forward"]=[1,0,0]
+        self.assertEqual(b.camera_comparison([[10*i,1,2,3,0,0,0,90] for i in range(8)],cams)["status"],"need moving camera")
     def test_local_token(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, X36_BRIDGE_TOKEN=""):
             home=b.Path(d)

@@ -1,4 +1,5 @@
 #pragma once
+#include "s2_camera.h"
 #include <atomic>
 #include <mutex>
 #include <cstdint>
@@ -34,11 +35,13 @@ struct Recorder {
     // Fixed storage avoids allocation in the draw callback. Index zero is empty.
     unsigned short table[8192]{};
     Row rows[3072]{};
+    s2cam::Sample native[128]{};
+    unsigned views=0,viewDrops=0;
     Sample cams[128]{};
     void begin(uint64_t frame, unsigned frames, int64_t now) {
         std::lock_guard<std::mutex> l(guard);
         std::fill_n(table,8192,0);
-        used=missed=samples=overflow=0;
+        views=viewDrops=used=missed=samples=overflow=0;
         start=frame; span=std::clamp(frames,1u,32u); origin=now;
         if (++serial==0) ++serial;
         epoch.store(serial);

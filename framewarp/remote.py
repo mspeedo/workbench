@@ -202,3 +202,24 @@ s2hud("    on_draw_any(cmd, (indices == 3 || indices == 6) && instances == 1);",
         }
     }
     on_draw_any(cmd, (indices == 3 || indices == 6) && instances == 1);""")
+
+# STALKER 2 camera discovery, controlled by the local selector only.
+Path("src/s2_camera.h").write_text(insert("s2_camera.h"),encoding="utf-8")
+edit("hooks.cpp","void poll() {",insert("s2_camera.inc")+"\nvoid poll() {\n    camera_probe::poll_camera();")
+edit("settings.h","    bool s2_weapon = false;","    bool s2_camera_probe = false;\n    bool s2_weapon = false;")
+anchor='    f("Stalker2Enhancements", s.stalker2_enhancements);'
+edit("settings.cpp",anchor,anchor+'\n    f("Stalker2CameraProbe", s.s2_camera_probe);')
+anchor="    f8_down = down;"
+edit("main.cpp",anchor,anchor+"""
+    const bool probe=g_settings.s2_camera_probe && g_settings.enabled && stalker2::enabled();
+    if (probe!=s2cam::armed.load(std::memory_order_relaxed)) s2cam::armed.store(probe);""")
+anchor='            if (ImGui::TreeNode("Geometry identification")) {'
+edit("main.cpp",anchor,'''            if (ImGui::Checkbox("Camera discovery (read only)", &s.s2_camera_probe)) {
+                save_settings(); g_settings_dirty=false;
+            }
+            ImGui::SetItemTooltip("Observe the UE camera during bridge s2view captures. No camera movement. Saves until manually changed. Restart after disabling to unload the hook.");
+            if (s.s2_camera_probe) {
+                ImGui::TextWrapped("Camera probe: %s. Calls %u, valid capture samples %u.",
+                    s2cam::status[s2cam::state.load()],s2cam::calls.load(),s2cam::valid.load());
+            }
+'''+anchor)

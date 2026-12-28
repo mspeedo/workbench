@@ -15,6 +15,20 @@
 #include "src/s2_discovery.h"
 int main() {
     {
+        using namespace r2w::s2cam;
+        View p{{1,2,3},-40,155,0,90};
+        assert(p.valid());
+        p.pitch=NAN; assert(!p.valid());
+        p.pitch=0; p.hfov=0; assert(!p.valid());
+        p.hfov=90; p.xyz[1]=INFINITY; assert(!p.valid());
+        unsigned char bytes[48]={};
+        assert(!writer(bytes));
+        static r2w::s2diag::Recorder r;
+        r.views=r.viewDrops=2;
+        r.begin(0,8,1);
+        assert(!r.views && !r.viewDrops);
+    }
+    {
         using namespace r2w::s2visual;
         r2w::Settings s{};
         assert(pack(s.s2_draw)==0);

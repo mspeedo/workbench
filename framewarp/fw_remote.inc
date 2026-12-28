@@ -92,6 +92,15 @@ void finish_discovery(Channel& out) {
              c.forward[0],c.forward[1],c.forward[2],c.pos[0],c.pos[1],c.pos[2],
              p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]);
     }
+    if (s2cam::armed.load()) {
+        emit("S2V probe %u %u %u %u",s2cam::state.load(),s2cam::calls.load(),r.views,r.viewDrops);
+        for (unsigned i=0;i<r.views;++i) {
+            const auto& v=r.native[i];
+            const auto& p=v.pose;
+            emit("S2V ue %.4f %.10g %.10g %.10g %.9g %.9g %.9g %.8g",
+                 qpc_ms(v.time-r.origin),p.xyz[0],p.xyz[1],p.xyz[2],p.pitch,p.yaw,p.roll,p.hfov);
+        }
+    }
     for (unsigned i=0;i<r.used;++i) {
         const auto& d=r.rows[i];
         const auto& k=d.key;

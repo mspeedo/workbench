@@ -1,6 +1,6 @@
 """Local companion for Universal FrameWarp. Standard library only."""
 import argparse, base64, csv, ctypes as ct, getpass, gzip, hashlib, io, json
-import mmap, os, re, statistics, struct, sys, time, urllib.error, urllib.request
+import math, mmap, os, re, statistics, struct, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 REPO = "mspeedo/x36-bridge-mailbox"
@@ -144,7 +144,45 @@ def redact(line):
     line=re.sub(r"(?i)(?:github_pat_|gh[pousr]_)[a-z0-9_]+","<credential>",line)
     return line[:510]
 
+def camera_comparison(native,cameras):
+    # Rank consistent sample offsets, not a different nearest pose for each frame.
+    # UE angles in degrees, XYZ in cm. Streamline VFOV is in radians.
+    def forward(row):
+        p,y=map(math.radians,row[4:6])
+        return (math.cos(p)*math.cos(y),math.cos(p)*math.sin(y),math.sin(p))
+    def angle(a,b):
+        d=sum(x*y for x,y in zip(a,b))/(math.hypot(*a)*math.hypot(*b))
+        return math.degrees(math.acos(max(-1,min(1,d))))
+    cams={}
+    for c in cameras:
+        if c["flags"]&7==7 and math.hypot(*c["forward"])>0.95:
+            cams.setdefault(c["token"],c)
+    sl=sorted(cams.values(),key=lambda c:c["ms"])
+    views=sorted(native)
+    if min(len(views),len(sl))<4: return {"status":"too few samples"}
+    rows=[]
+    for offset in range(-6,7):
+        pairs=[(views[i+offset],c) for i,c in enumerate(sl)
+               if 0<=i+offset<len(views) and 0<=c["ms"]-views[i+offset][0]<=150]
+        if len(pairs)<max(4,math.ceil(.65*min(len(views),len(sl)))): continue
+        errors=[angle(forward(u),c["forward"]) for u,c in pairs]
+        motion=max(angle(pairs[0][1]["forward"],c["forward"]) for u,c in pairs)
+        delta=[c["ms"]-u[0] for u,c in pairs]
+        rows.append(dict(offset=offset,pairs=len(pairs),motion_deg=motion,
+                         median_deg=statistics.median(errors),max_deg=max(errors),
+                         median_cm=statistics.median(math.dist(u[1:4],c["position"]) for u,c in pairs),
+                         median_ms=statistics.median(delta)))
+    if not rows: return {"status":"no consistent timing"}
+    rows.sort(key=lambda r:(r["median_deg"],r["max_deg"],-r["pairs"]))
+    best=rows[0]
+    status="candidate"
+    if best["motion_deg"]<1: status="need moving camera"
+    elif best["median_deg"]>.15 or best["max_deg"]>.5 or best["median_cm"]>5: status="pose mismatch"
+    elif len(rows)>1 and rows[1]["median_deg"]-best["median_deg"]<.05: status="ambiguous"
+    return {"status":status,"offsets":rows[:3]}
+
 def discovery(lines):
+    native,probe=[],None
     cameras, draws, end = [], {}, None
     for line in lines:
         if not line.startswith("S2V "): continue
@@ -156,12 +194,23 @@ def discovery(lines):
                 "marker_to_sl_ms":None if v[4]=="-99999.0000" else float(v[4]),"vfov":float(v[5]),
                 "near":float(v[6]),"forward":list(map(float,v[7:10])),"position":list(map(float,v[10:13])),
                 "projection":list(map(float,v[13:]))})
+        elif kind=="probe" and len(v)==4:
+            probe=dict(zip(("state","calls","count","dropped"),map(int,v)))
+        elif kind=="ue" and len(v)==8:
+            row=list(map(float,v))
+            if not all(map(math.isfinite,row)): raise ValueError("Invalid UE camera")
+            native.append(row)
         elif kind=="draw" and len(v)==14:
             draws[tuple(v[:10])]={"calls":int(v[10]),"mask":int(v[11],16),
                 "first_ms":float(v[12]),"last_ms":float(v[13])}
     if not end or len(cameras)!=end[2] or len(draws)!=end[3]:
         raise ValueError("Incomplete s2view data. Use the matching add-on.")
-    return {"start_present":end[0],"span":end[1],"cameras":cameras,"unique_draws":end[3],
+    extra={}
+    if probe is not None:
+        if probe["count"]!=len(native): raise ValueError("Incomplete UE camera trace")
+        probe["comparison"]=camera_comparison(native,cameras) if not probe["dropped"] and not end[5] else {"status":"overflow"}
+        extra["camera_probe"]=probe
+    return {**extra,"start_present":end[0],"span":end[1],"cameras":cameras,"unique_draws":end[3],
             "dropped_draws":end[4],"dropped_cameras":end[5]},draws
 
 def candidates(baseline,draws):

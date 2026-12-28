@@ -1,0 +1,36 @@
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace r2w::s2cam {
+// UE5 double-precision FMinimalViewInfo prefix, never retained by pointer.
+struct View {
+    double xyz[3], pitch, yaw, roll;
+    float hfov;
+    bool valid() const {
+        for (double v : xyz) if (!std::isfinite(v) || std::abs(v)>1e8) return false;
+        return std::abs(pitch)<=360 && std::abs(yaw)<=3600 && std::abs(roll)<=360 &&
+               hfov>1 && hfov<179;
+    }
+};
+static_assert(offsetof(View,hfov)==48);
+struct Sample { int64_t time; View pose; };
+enum State : unsigned { Idle, Absent, Ambiguous, Unsupported, Failed, Listening };
+inline const char* status[]={"waiting for initialization","camera writer not found",
+    "multiple camera writers","unverified camera function","hook unavailable","ready for s2view"};
+inline std::atomic<unsigned> state{Idle};
+inline std::atomic<bool> armed{false};
+inline std::atomic<unsigned> calls{0}, valid{0};
+
+// UE5.5 camera component FOV and aspect stores. Skip the branch displacement.
+// See Elhait's STALKER 2 Camera Tweaks, CameraWriter. Never patch a store.
+inline bool writer(const unsigned char* p) {
+    constexpr unsigned char pre[]={0xf6,0x86,0x62,2,0,0,0x10,0xf3,15,16,0x86,0x30,2,0,0,15,0x85};
+    constexpr unsigned char stores[]={0x48,0x8d,0x4b,0x30,0xf3,15,17,0x43,0x30,
+        0xf3,15,16,0x86,0x54,2,0,0,0xf3,15,17,0x43,0x5c};
+    return !std::memcmp(p,pre,sizeof(pre)) && !std::memcmp(p+21,stores,sizeof(stores));
+}
+}
