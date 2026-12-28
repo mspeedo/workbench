@@ -66,7 +66,17 @@ for unit in ("main.cpp","hooks.cpp","hud_capture.cpp"):
     edit(unit,'#include "warp.h"','#include "warp.h"\n#include "s2_discovery.h"')
 
 edit("hooks.cpp","    camera::on_constants(c);\n\n    static std::atomic<int> logged{0};",
-"""    if (const unsigned id=s2diag::rec.epoch.load(std::memory_order_relaxed)) {
+"""    if (s2cam::mode.load(std::memory_order_relaxed) && c.has_index && c.orientation_ok &&
+        c.depth_ok && std::isfinite(proj[0]) && std::abs(proj[0])>0.05f) {
+        constexpr double degrees=57.29577951308232;
+        const double yaw=degrees*std::atan2(double(c.fwd[1]),double(c.fwd[0]));
+        const double pitch=degrees*std::atan2(double(c.fwd[2]),std::hypot(double(c.fwd[0]),double(c.fwd[1])));
+        const double hfov=2*degrees*std::atan(1.0/std::abs(double(proj[0])));
+        std::lock_guard<std::mutex> guard(s2cam::test_mutex);
+        if (s2cam::mode.load() && s2cam::trial.observe_sl(c.index,qpc_ms(c.qpc),yaw,pitch,hfov))
+            ++s2cam::confirmed;
+    }
+    if (const unsigned id=s2diag::rec.epoch.load(std::memory_order_relaxed)) {
         int64_t x=0,y=0,t=0;
         const bool ref=c.has_index && frame_ref(c.index,x,y,t);
         s2diag::Sample a{};
@@ -206,19 +216,32 @@ s2hud("    on_draw_any(cmd, (indices == 3 || indices == 6) && instances == 1);",
 # STALKER 2 camera discovery, controlled by the local selector only.
 Path("src/s2_camera.h").write_text(insert("s2_camera.h"),encoding="utf-8")
 edit("hooks.cpp","void poll() {",insert("s2_camera.inc")+"\nvoid poll() {\n    camera_probe::poll_camera();")
-edit("settings.h","    bool s2_weapon = false;","    bool s2_camera_probe = false;\n    bool s2_weapon = false;")
+edit("settings.h","    bool s2_weapon = false;","    bool s2_camera_probe = false;\n    int s2_camera_test = 0;\n    bool s2_weapon = false;")
 anchor='    f("Stalker2Enhancements", s.stalker2_enhancements);'
-edit("settings.cpp",anchor,anchor+'\n    f("Stalker2CameraProbe", s.s2_camera_probe);')
+edit("settings.cpp",anchor,anchor+'''
+    f("Stalker2CameraProbe", s.s2_camera_probe);
+    f("Stalker2CameraYawTest", s.s2_camera_test);
+    if (s.s2_camera_test<0 || s.s2_camera_test>2) s.s2_camera_test=0;''')
 anchor="    f8_down = down;"
 edit("main.cpp",anchor,anchor+"""
     const bool probe=g_settings.s2_camera_probe && g_settings.enabled && stalker2::enabled();
+    s2cam::select_mode(probe && !g_settings.present_mode && game_in_foreground()?g_settings.s2_camera_test:0);
     if (probe!=s2cam::armed.load(std::memory_order_relaxed)) s2cam::armed.store(probe);""")
 anchor='            if (ImGui::TreeNode("Geometry identification")) {'
-edit("main.cpp",anchor,'''            if (ImGui::Checkbox("Camera discovery (read only)", &s.s2_camera_probe)) {
+edit("main.cpp",anchor,'''            if (ImGui::Checkbox("Camera discovery", &s.s2_camera_probe)) {
                 save_settings(); g_settings_dirty=false;
             }
-            ImGui::SetItemTooltip("Observe the UE camera during bridge s2view captures. No camera movement. Saves until manually changed. Restart after disabling to unload the hook.");
+            ImGui::SetItemTooltip("Observe the UE camera during bridge s2view captures. Read only while the yaw test is off. Saves until manually changed. Restart after disabling to unload the hook.");
             if (s.s2_camera_probe) {
+                const char* const shifts[]={"Off","Right (+1 degree)","Left (-1 degree)"};
+                if (ImGui::Combo("Camera yaw test",&s.s2_camera_test,shifts,3)) {
+                    save_settings(); g_settings_dirty=false;
+                }
+                ImGui::SetItemTooltip("Stationary test only. Changes the UE view before rendering. Aim may differ. Saved until manually switched off.");
+                if (s.s2_camera_test) {
+                    ImGui::TextWrapped("Stand still and do not fire. %s | UE writes %u | Streamline matches %u",
+                        s2cam::locked.load()?"Locked":"Waiting for a stable view",s2cam::applied.load(),s2cam::confirmed.load());
+                }
                 ImGui::TextWrapped("Camera probe: %s. Calls %u, valid capture samples %u.",
                     s2cam::status[s2cam::state.load()],s2cam::calls.load(),s2cam::valid.load());
             }

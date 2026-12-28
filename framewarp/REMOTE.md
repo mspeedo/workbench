@@ -56,11 +56,19 @@ Raw S2V draw records contain VS and PS digest prefixes, index count, instances, 
 
 ### STALKER 2 camera discovery
 
-In the STALKER 2 panel enable **Camera discovery (read only)** and wait for "ready for s2view" and increasing Calls. This local setting persists. Disabling it stops observation, and restarting with it disabled removes the hook. The checkbox is off by default. Camera discovery never changes the game view. The optional observer checks a UE5.5 camera component writer based on [Camera Tweaks](https://github.com/Elhait/STALKER-2-Camera-Tweaks-and-Ultrawide-for-UE-5.5.4) and requires a unique match, function boundary and compatible argument moves. Other builds can report unavailable.
+In the STALKER 2 panel enable **Camera discovery** and wait for "ready for s2view" and increasing Calls. This local setting persists. Disabling it stops observation, and restarting with it disabled removes the hook. The checkbox is off by default. With **Camera yaw test** off (default), observation never changes the game view. The optional observer checks a UE5.5 camera component writer based on [Camera Tweaks](https://github.com/Elhait/STALKER-2-Camera-Tweaks-and-Ultrawide-for-UE-5.5.4) and requires a unique match, function boundary and compatible argument moves. Other builds can report unavailable.
 
 Use the matching companion and send `{"op":"s2view","scene":"turn","frames":32}` during a steady horizontal turn, then repeat with vertical motion and ADS. The normal capture also records time, position, pitch, yaw, roll and horizontal FOV from the UE candidate. Compare summary.camera_probe, independently of the geometry usable flag. State 0–5 means waiting, absent, ambiguous, unsupported, hook failure or listening respectively. Calls are cumulative, sample counts are per capture. Raw UE rows use milliseconds relative to capture start, centimeters and degrees.
 
 The companion ranks fixed offsets between time-ordered UE samples and unique Streamline tokens. It compares direction and position, allowing up to 150 ms between samples. A candidate needs at least four pairs, at least 1 degree of motion, median angular error at most 0.15 degrees, peak error at most 0.5 degrees and median position error at most 5 cm. These are exploratory thresholds. Static or ambiguous captures cannot establish timing. Matching is evidence of a shared pose, not proof of final render ownership. No prediction is enabled.
+
+### Stationary yaw test
+
+For offline gameplay, stand still with a weapon visible. Use in-game presentation, FrameWarp and STALKER 2 enhancements. Enable Camera discovery. Switch Camera yaw test from Off to Right (+1 degree), then Left (-1 degree), then Off. Both selectors persist. Do not fire during this experiment. For a clean visual test disable fresh mouse sampling and weapon protection. F8 suspends FrameWarp and the test together.
+
+Three distinct matching Streamline tokens are required before the observer can adjust the returned yaw. Moving beyond the stationary tolerance suspends offsets until a stable view is acquired again. UE writes counts adjusted function returns, including repeats. Streamline matches counts distinct tokens showing the selected offset. This only tests propagation. UE may also use this view for aiming or other gameplay. There is no prediction or compensation.
+
+During this test s2view reports original UE poses. Use the raw rows for analysis. On the observed build the same view repeats seven times and UE positions are world coordinates while Streamline positions are near zero. The bridge's generic pose comparison may report a mismatch. Compare rotation and projection after grouping repeated calls, and check the in-game match counter.
 
 ## Bridge builds
 

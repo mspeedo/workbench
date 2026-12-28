@@ -18,6 +18,29 @@ int main() {
         using namespace r2w::s2cam;
         View p{{1,2,3},-40,155,0,90};
         assert(p.valid());
+        for (int side : {1,2}) {
+            Trial t;
+            double out=0;
+            assert(!t.prepare(1,p,0,0,out));
+            for (unsigned i=0;i<3;++i) {
+                for (int n=0;n<7;++n) assert(!t.prepare(1,p,16*i,side,out));
+                assert(!t.observe_sl(i,16*i+11,p.yaw,p.pitch,p.hfov));
+                assert(!t.observe_sl(i,16*i+12,p.yaw,p.pitch,p.hfov));
+                assert(t.matches==i+1);
+            }
+            assert(!t.prepare(2,p,48,side,out));
+            for (int n=0;n<7;++n) assert(t.prepare(1,p,48,side,out));
+            assert(out==p.yaw+(side==1?1:-1));
+            t.wrote=true;
+            assert(t.observe_sl(3,59,out,p.pitch,p.hfov));
+            auto moved=p; moved.yaw=out;
+            assert(!t.prepare(1,moved,64,side,out));
+            assert(!t.observe_sl(4,75,p.yaw,p.pitch,p.hfov));
+            assert(t.matches==0);
+            assert(!t.prepare(1,p,80,side,out));
+            assert(!t.observe_sl(5,91,p.yaw,p.pitch,30));
+            assert(t.matches==0);
+        }
         p.pitch=NAN; assert(!p.valid());
         p.pitch=0; p.hfov=0; assert(!p.valid());
         p.hfov=90; p.xyz[1]=INFINITY; assert(!p.valid());

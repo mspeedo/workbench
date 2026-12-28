@@ -1,16 +1,37 @@
-// Inside hooks.cpp, after MinHook initialization. Never change DesiredView.
+// Inside hooks.cpp, after MinHook initialization. Only a local opt-in test changes returned yaw.
 namespace camera_probe {
 using GetView = void (*)(void*,float,void*);
 GetView original=nullptr;
+bool return_yaw(void* out,double yaw) {
+    __try {
+        std::memcpy(static_cast<unsigned char*>(out)+offsetof(s2cam::View,yaw),&yaw,sizeof(yaw));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 void observe(void* component,float dt,void* out) {
     original(component,dt,out);
     if (!s2cam::armed.load(std::memory_order_relaxed)) return;
     ++s2cam::calls;
     const auto epoch=s2diag::rec.epoch.load();
-    if (!epoch || !out) return;
+    const auto test=s2cam::mode.load(std::memory_order_relaxed);
+    if ((!epoch && !test) || !out) return;
     s2cam::Sample s{};
     s.time=qpc_now();
     if (!safe_read(out,&s.pose,52) || !s.pose.valid()) return;
+    if (test) {
+        std::lock_guard<std::mutex> guard(s2cam::test_mutex);
+        if (s2cam::armed.load() && s2cam::mode.load()==test) {
+            double yaw=0;
+            auto& t=s2cam::trial;
+            if (t.prepare(reinterpret_cast<uintptr_t>(component),s.pose,qpc_ms(s.time),test,yaw)) {
+                t.wrote=return_yaw(out,yaw);
+                if (t.wrote) ++s2cam::applied;
+            }
+            s2cam::locked.store(t.matches>=3);
+        }
+    }
+    // Preserve original UE samples for comparison against the delivered view.
+    if (!epoch) return;
     ++s2cam::valid;
     auto& r=s2diag::rec;
     std::lock_guard<std::mutex> guard(r.guard);
