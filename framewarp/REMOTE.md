@@ -61,3 +61,9 @@ In the STALKER 2 panel enable **Camera discovery (read only)** and wait for "rea
 Use the matching companion and send `{"op":"s2view","scene":"turn","frames":32}` during a steady horizontal turn, then repeat with vertical motion and ADS. The normal capture also records time, position, pitch, yaw, roll and horizontal FOV from the UE candidate. Compare summary.camera_probe, independently of the geometry usable flag. State 0–5 means waiting, absent, ambiguous, unsupported, hook failure or listening respectively. Calls are cumulative, sample counts are per capture. Raw UE rows use milliseconds relative to capture start, centimeters and degrees.
 
 The companion ranks fixed offsets between time-ordered UE samples and unique Streamline tokens. It compares direction and position, allowing up to 150 ms between samples. A candidate needs at least four pairs, at least 1 degree of motion, median angular error at most 0.15 degrees, peak error at most 0.5 degrees and median position error at most 5 cm. These are exploratory thresholds. Static or ambiguous captures cannot establish timing. Matching is evidence of a shared pose, not proof of final render ownership. No prediction is enabled.
+
+## Bridge builds
+
+The STALKER 2 workflow includes FrameWarpBridge.exe in every package. For add-on-only updates with unchanged bridge source and packaging script, keep the installed bridge and replace reflex2warp.addon64. Install both files when the bridge changes.
+
+Windows builds reuse a verified executable keyed by fw_bridge.py and build_bridge.cmd. A change to either file or an empty cache triggers a fresh build. The Python tests and executable startup check run every time. For a one-off rebuild, set the workflow_dispatch input rebuild_bridge to true. This bypasses the cache for that package. To refresh the shared build after changing dependencies, update build_bridge.cmd.
