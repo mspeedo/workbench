@@ -86,7 +86,8 @@ static void save() {
         unsigned(t.wYear),unsigned(t.wMonth),unsigned(t.wDay),unsigned(t.wHour),
         unsigned(t.wMinute),unsigned(t.wSecond),unsigned(t.wMilliseconds));
     const auto name=module_folder(self_module())+file;
-    FILE* out=_wfopen(name.c_str(),L"wbx");
+    FILE* out=nullptr;
+    _wfopen_s(&out,name.c_str(),L"wbx");
     bool ok=false;
     if (out) {
         std::fputs("event,token,time_ms,source_limit_fps,added_wait_ms,fwd_x,fwd_y,fwd_z,slot,size,reported,framewarp,stats_hr,present_count,present_refresh,sync_refresh,sync_ms,output_cap_fps,reflex_limit_us\n",out);
@@ -120,7 +121,9 @@ void tick(reshade::api::swapchain* sc) {
     }
     auto* chain=reinterpret_cast<IDXGISwapChain*>(sc->get_native());
     if (chain) row.result=chain->GetFrameStatistics(&row.stats);
+#ifdef R2W_HAS_MFG_OBJECT
     SourceCapSnapshot(&row.output,&row.limit);
+#endif
     {
         std::lock_guard<std::mutex> lock(guard);
         if (rows.size()<32768) rows.push_back(row);
