@@ -2,6 +2,14 @@
 
 Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. Place `reflex2warp.addon64` alongside the game executable. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
+## STALKER 2 source pacing test
+
+The Source FPS limit starts off. It is available for the Steam and WinGDK shipping executables even when Frame Warp is off. Its checkbox and rate persist until changed. Set MFG to fixed 4x, use native Reflex sleep, disable the separate output FPS cap and avoid stacking other limiters. Leave Frame Warp off. Compare the same pan uncapped and at 60 source FPS (240 output when sustained). Try 55 if simulation frequently exceeds 16.67 ms.
+
+The limiter waits only for the remaining time after a successful native Reflex sleep. A simulation-start marker is used when native returns are absent. Late frames do not trigger catch-up. Check the active path and added wait in the overlay. Source pacing can add latency and cannot remove engine stalls.
+
+Use **Record 20s MFG pacing in 4s** and close the overlay. The CSV beside the addon records release times, simulation, input, camera and present callbacks on a shared clock. Sort by time_ms and group by token. On sleep_return and sim_fallback rows subtract added_wait_ms from time_ms for the arrival time. On present rows, slot is estimated when reported is zero. DXGI statistics are sampled snapshots, valid only with stats_hr zero. Repeated counts do not prove duplicate images or actual display intervals.
+
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
 ## Streamline HUD compatibility

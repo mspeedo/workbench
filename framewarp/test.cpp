@@ -11,7 +11,29 @@
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
 #include "src/sl_tag_policy.h"
+#include "src/source_pacing.h"
 int main() {
+    {
+        r2w::sourcepace::Clock c;
+        constexpr int64_t hz=6000000;
+        assert(c.due(3,0,1,hz)==0);
+        assert(c.due(3,60,1,hz)==1);
+        c.release=1;
+        assert(!c.due(3,60,50,hz));
+        assert(!c.due(2,60,90,hz));
+        assert(c.due(4,60,92000,hz)==100001);
+        c.release=100001;
+        assert(c.due(5,60,250000,hz)==250000);
+        c.release=250000;
+        assert(c.due(6,60,260000,hz)==350000);
+        assert(c.due(7,55,270000,hz)==270000);
+        c.release=270000;
+        assert(c.due(9,55,290000,hz)==290000);
+        c={};
+        assert(c.due(0xffffffffu,60,100,hz)==100);
+        c.release=100;
+        assert(c.due(0,60,200,hz)==100100);
+    }
     {
         using namespace r2w::sl_tag;
         uint8_t id[16]{};
@@ -926,6 +948,3 @@ int main() {
         assert(enc.begin(4, true) == 255);
     }
 }
-
-
-

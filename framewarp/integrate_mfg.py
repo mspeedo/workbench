@@ -162,3 +162,20 @@ patch(header,
     if (const auto* resource = tags[i].resource; resource && resource->native)
       batch[used++] = {resource->native, static_cast<uint32_t>(resource->state)};
   tagstates::RecordBatch(batch, used);'''))
+
+# Leave the game's options, output limiter, and native Reflex wait intact.
+# Report one successful sleep per real frame, never per generated picture.
+patch(header, ('#include <cstdint>\nextern "C" void ObserveWarpTags',
+    '#include <cstdint>\nextern "C" void SourceAfterReflex(uint32_t);\nextern "C" void ObserveWarpTags'),
+    ('      return real(frame);','''      {
+        const auto result=real(frame);
+        if (result==sl::Result::eOk) SourceAfterReflex(static_cast<uint32_t>(frame));
+        return result;
+      }'''))
+with addon.open('a', encoding='utf-8') as out:
+    out.write('''
+extern "C" void SourceCapSnapshot(unsigned* cap,unsigned* limit) {
+    *cap=mfgunlock::framecount::g_reflex_source_fps_cap.load(std::memory_order_relaxed);
+    *limit=mfgunlock::framecount::g_reflex_effective_limit_us.load(std::memory_order_relaxed);
+}
+''')

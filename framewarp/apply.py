@@ -1261,3 +1261,60 @@ edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
 
 exec(compile(insert("stream_tags.py"), "stream_tags.py", "exec"))
+
+# Standalone source pacing is independent of the FrameWarp enabled state.
+Path("src/source_pacing.h").write_text(insert("source_pacing.h"),encoding="utf-8")
+for unit in ("main.cpp","warp.cpp","hooks.cpp"):
+    cp_after(unit,'#include "warp.h"','#include "source_pacing.h"\n#include <cwchar>')
+cp_after("settings.h","    bool enabled = true;","    bool s2_limit = false;\n    int s2_rate = 60;")
+cp_after("settings.cpp",'    f("Enabled", s.enabled);','''    f("Stalker2SourceLimit", s.s2_limit);
+    f("Stalker2SourceFPS", s.s2_rate);
+    if (s.s2_rate<30 || s.s2_rate>120) s.s2_rate=60;''')
+cp_after("main.cpp","    f8_down = down;","""    if (sourcepace::detected()) {
+        const int rate=g_settings.s2_limit && game_in_foreground() ? g_settings.s2_rate : 0;
+        if (sourcepace::target.load(std::memory_order_relaxed)!=rate) {
+            sourcepace::path.store(0);
+            sourcepace::target.store(rate);
+        }
+    }""")
+cp_after("main.cpp",'    changed(ImGui::Checkbox("Frame Warp on", &s.enabled));',r'''    if (sourcepace::detected()) {
+        ImGui::SeparatorText("STALKER 2 - MFG pacing");
+        if (ImGui::Checkbox("Source FPS limit",&s.s2_limit)) {
+            save_settings(); g_settings_dirty=false;
+        }
+        ImGui::SetItemTooltip("Limits real frames on the Reflex path. Independent of Frame Warp. Disable the output cap for comparison.");
+        if (s.s2_limit) {
+            if (ImGui::SliderInt("Source FPS",&s.s2_rate,30,120,"%d",ImGuiSliderFlags_AlwaysClamp))
+                changed(true);
+            if (ImGui::IsItemDeactivatedAfterEdit()) { save_settings(); g_settings_dirty=false; }
+            ImGui::Text("4x target %d FPS | %.3f ms per source frame",s.s2_rate*4,1000./s.s2_rate);
+            const int path=sourcepace::path.load();
+            if (path && ms_since(sourcepace::last_tick.load())<500.)
+                ImGui::Text("%s | last interval %.2f ms | added wait %.2f ms",
+                    path==1?"Reflex sleep":"Simulation marker",sourcepace::period_us.load()*.001,
+                    sourcepace::wait_us.load()*.001);
+            else ImGui::TextDisabled("Waiting for foreground Reflex frames");
+        }
+        const int state=sourcepace::state.load();
+        if (state>=1 && state<=3)
+            ImGui::TextDisabled("%s",state==3?"Recording MFG pacing...":"Close the overlay. Capture starts in 4 seconds.");
+        else {
+            if (ImGui::Button("Record 20s MFG pacing in 4s")) sourcepace::state.store(1);
+            if (state==4) ImGui::TextDisabled("Saved MFG-Pacing CSV beside the addon.");
+            if (state==5) ImGui::TextDisabled("Could not save MFG-Pacing CSV. Check the ReShade log.");
+        }
+        ImGui::Separator();
+    }''')
+edit("hooks.cpp","    ++g_info.marker_calls;",'''    if (type==kSimulationStart) sourcepace::source(uint32_t(frame),false);
+    if (sourcepace::recording.load(std::memory_order_relaxed) &&
+        (type==kSimulationStart || type==kInputSample || type==kPresentStart))
+        sourcepace::event(type==kSimulationStart?"simulation":type==kInputSample?"input":"present_start",
+                          uint32_t(frame),qpc_now());
+    ++g_info.marker_calls;''')
+anchor="    camera::on_constants(c);\n\n    static std::atomic<int> logged{0};"
+edit("hooks.cpp",anchor,'''    if (sourcepace::recording.load(std::memory_order_relaxed) && c.has_index && c.orientation_ok)
+        sourcepace::event("camera",c.index,c.qpc,0,c.fwd);
+'''+anchor)
+anchor="uint64_t Warp::present_count() const { return g_presents.load(std::memory_order_relaxed); }"
+warp(anchor,insert("source_pacing.inc")+"\n"+anchor)
+cp_after("warp.cpp","    track_fg();","    sourcepace::tick(swapchain);")
