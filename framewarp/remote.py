@@ -81,6 +81,9 @@ edit("hooks.cpp","    camera::on_constants(c);\n\n    static std::atomic<int> lo
                 c.cp_lead_pitch=float(h->lead.pitch);
                 c.cp_has_lead=h->turned();
                 c.s2_prediction=true;
+                c.s2_held=h->held;
+                c.s2_zoom_x=h->zoom_x;
+                c.s2_zoom_y=h->zoom_y;
             }
         }
         if (s2cam::mode.load()) {
@@ -297,7 +300,15 @@ for unit in ("main.cpp","warp.cpp","hooks.cpp"):
     cp_after(unit,'#include "warp.h"','#include "s2_ahead.h"')
 cp_after("hooks.cpp","        r.frame.store(frame, std::memory_order_release);",
          "        s2ahead::marker.store(frame,std::memory_order_release);")
-cp_after("camera.h","    int64_t cp_handed_qpc = 0;", "    bool s2_prediction = false;")
+cp_after("camera.h","    int64_t cp_handed_qpc = 0;", """    bool s2_prediction = false, s2_held = false;
+    double s2_zoom_x = 0, s2_zoom_y = 0;""")
+warp("        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&",
+     "        if (g_settings.fg_fresh_mouse && !p.cam.s2_held && target.follow && !cam.direct && cam.extra_yaw == 0 &&")
+cp_after("warp.cpp","        stalker2::optic.apply(p.cam.vfov,yaw,pitch,g_settings.sens_auto);",
+"""        if (p.cam.s2_prediction) {
+            yaw=s2ahead::corrected(yaw,p.cam.s2_zoom_x);
+            pitch=s2ahead::corrected(pitch,p.cam.s2_zoom_y);
+        }""")
 cp_after("warp.cpp","    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);",
 """    if (s2ahead::percent.load(std::memory_order_relaxed) && warped && p.cam_match==2 &&
         p.cam.s2_prediction && !p.cam.ngx && (!g_fg.on || g_fg.cadence.original()) &&

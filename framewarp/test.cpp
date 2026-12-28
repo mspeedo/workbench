@@ -18,6 +18,28 @@ int main() {
     {
         using namespace r2w::s2ahead;
         Tracker tr;
+        r2w::s2cam::View v{{1,2,3},0,0,0,105};
+        for (unsigned i=1;i<=20;++i) {
+            if (i>=4 && i<20) {
+                v.hfov=90;
+                v.yaw+=.000578*30/rad;
+                v.pitch-=.00042*8/rad;
+            } else v.hfov=105;
+            auto& h=tr.entries[i%16];
+            h={1,i*16000,i,v}; h.mx=i*30; h.my=i*8;
+            h.held=tr.held(h);
+            assert(h.held==(i==2 || i==3));
+            assert(tr.match(i,i*16000+10000,1000000,v.yaw,v.pitch,v.hfov));
+            if (i==19) {
+                assert(std::abs(h.zoom_x-.000578)<1e-8 && std::abs(h.zoom_y-.00042)<1e-8);
+                assert(std::abs(corrected(.042f,h.zoom_x)*rad-.000578)<1e-8);
+            }
+            if (i==20) assert(!h.zoom_x && !h.zoom_y);
+        }
+    }
+    {
+        using namespace r2w::s2ahead;
+        Tracker tr;
         r2w::s2cam::View v{{1,2,3},-10,179.9,0,90};
         for (unsigned i=1;i<=3;i++) {
             tr.entries[i]={1,i*16000,i,v};

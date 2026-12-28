@@ -40,14 +40,15 @@ void predict_view(void* component,void* out,const s2cam::Sample& s) {
     const int64_t time=ref.qpc.load(),mx=ref.x.load(),my=ref.y.load();
     if (!time || time>now || now-time>hz/20 || ref.frame.load()!=frame) return;
     h={id,now,token,s.pose};
+    h.mx=mx; h.my=my; h.held=tracker.held(h);
     if (!tracker.eligible(h,hz) || camera::follows_mouse()!=1) return;
     int64_t x=0,y=0;
     const auto ev=g_input.read(x,y);
-    const int64_t win=std::max<int64_t>(1,hz/200);
-    const auto hold=std::max(win,int64_t(camera::mouse_packet_period_qpc()*1.5));
+    const int64_t win=std::max<int64_t>(1,hz/100);
+    const auto hold=std::max<int64_t>(hz/200,int64_t(camera::mouse_packet_period_qpc()*1.5));
     double vx=0,vy=0,x0=0,y0=0,x1=0,y1=0;
     if (ev>0 && ev<=now && now-ev<=hold &&
-        camera::mouse_at_f(now,x1,y1) && camera::mouse_at_f(now-win,x0,y0)) {
+        camera::mouse_at_f(ev,x1,y1) && camera::mouse_at_f(ev-win,x0,y0)) {
         vx=(x1-x0)*double(hz)/win;
         vy=(y1-y0)*double(hz)/win;
     }
