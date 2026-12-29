@@ -47,7 +47,7 @@ class Git:
         self.http=urllib.request.build_opener(NoRedirect())
         self.sha={}
         repo=self.api("")
-        if repo.get("private") is not True or repo.get("full_name","").lower()!=REPO.lower():
+        if repo.get("id")!=1483461539 or repo.get("private") is not True or repo.get("full_name","").lower()!=REPO.lower():
             raise ValueError("Expected the private X36 mailbox")
         self.branch=repo["default_branch"]
 
@@ -250,9 +250,10 @@ def serve(git,actions,link,session):
                 refresh=time.monotonic()+120
             link.write(4,1)
             item=git.get(path)
-            if item and item["sha"]!=seen:
+            if item and item.get("type")=="file" and item["sha"]!=seen:
                 seen=item["sha"]
                 try:
+                    check(item.get("size",0)<=1024,"oversized request")
                     obj=validate(base64.b64decode(item["content"]),session,last)
                 except (Rejected,ValueError,TypeError,KeyError):
                     git.put(base+"rejected.json",dict(error="invalid or stale request",updated=int(time.time())),True)

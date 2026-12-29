@@ -52,6 +52,36 @@ class Tests(unittest.TestCase):
             with self.assertRaises(b.Rejected): m.verify(12,commit)
         for data in (package(True),package(host="other")):
             with self.assertRaises(b.Rejected): b.unpack(data,"sha256:"+b.sha(data),commit)
+    def test_mailbox(self):
+        class Git:
+            def __init__(self):
+                self.answers={}
+                self.poll=0
+            def get(self,path):
+                self.poll+=1
+                if self.poll>1:raise b.End()
+                return dict(type="file",sha="1",content=base64.b64encode(json.dumps(request).encode()))
+            def put(self,path,data,replace=False):
+                self.answers[path]=data
+        class Game(b.Link):
+            def write(self,offset,value):
+                super().write(offset,value)
+                if offset==8:
+                    self.mem[40:80]=commit.encode()
+                    self.write(32,1)
+                    self.write(16,1)
+                    super().write(8,0)
+        mem=bytearray(b.SIZE)
+        mem[324:324+len(b.HOST)]=b.HOST.encode()
+        git=Git()
+        game=Game(mem,lambda:True)
+        game.write(0,1)
+        game.write(20,1)
+        with self.assertRaises(b.End): b.serve(git,Mock(),game,sid)
+        response=git.answers["live/sessions/"+sid+"/1.json"]
+        self.assertEqual(response["active"],commit)
+        self.assertEqual(response["result"],"activated")
+        self.assertEqual(response["version"],1)
     def test_session(self):
         mem=bytearray(b.SIZE)
         link=b.Link(mem,lambda:True)

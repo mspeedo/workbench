@@ -30,7 +30,7 @@ def install():
         if unit=='main.cpp':
             change('#include "rs.h"', '#include "rs.h"\n#include "live/panel.h"')
             change('    load_settings();','    load_settings();\n    fw_live::request(false);\n    if (g_settings.live_remote) fw_live::remote::configure(true,g_settings.live_updates);')
-            change('    // Main settings','    changed(fw_live::panel(s.live_remote,s.live_updates));\n    // Main settings')
+            change('    // Main settings','    if (fw_live::panel(s.live_remote,s.live_updates)) { save_settings(); g_settings_dirty=false; }\n    // Main settings')
         else:
             change('#include "fresh_mouse.h"', '#include "fresh_mouse.h"\n#include "live/host.h"')
             for name in ('warp_in_band','game_view'):
