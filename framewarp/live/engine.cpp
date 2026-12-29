@@ -2,6 +2,10 @@
 #ifndef FW_COMMIT
 #define FW_COMMIT "local"
 #endif
+// An engine identity must round-trip through the host and mailbox without truncation.
+static_assert(sizeof(FW_COMMIT) <= sizeof(FWApi::commit), "commit ID exceeds the engine ABI");
+static_assert(std::is_standard_layout_v<FWApi> && std::is_trivially_copyable_v<FWWeapon>);
+static_assert(sizeof(FWWeapon)==164 && sizeof(FWBounds)==28, "weapon ABI layout changed");
 #ifdef _WIN32
 #define EXPORT __declspec(dllexport)
 #else
