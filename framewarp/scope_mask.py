@@ -27,7 +27,7 @@ edit("main.cpp",
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Smoothly fades FrameWarp to 0 when zoomed into a narrow scope (below the VFOV limit) to eliminate sniper scope/reticle ghosting without HUD blinks.");
         if (s.scope_zoom_pause) {
-            changed(ImGui::SliderFloat("Scope VFOV limit", &s.scope_zoom_vfov, 10.0f, 45.0f, "%.0f deg", 0));
+            changed(ImGui::SliderFloat("Scope VFOV limit", &s.scope_zoom_vfov, 10.0f, 75.0f, "%.0f deg", 0));
         }""")
 
 # 3. Option 1: Separable shared-memory dilation in kMask (shaders.h + warp.cpp).
@@ -117,7 +117,7 @@ warp("void write_matrix_view(float* dst, const CamParams& c, const View& v) {",
         return 1.0f;
     }
     const float vfov_deg = vfov_rad * 57.2957795f;
-    const float lim = std::clamp(g_settings.scope_zoom_vfov, 10.0f, 45.0f);
+    const float lim = std::clamp(g_settings.scope_zoom_vfov, 10.0f, 75.0f);
     bool scoped = in_scope.load(std::memory_order_relaxed);
     if (!scoped && vfov_deg < lim) scoped = true;
     else if (scoped && vfov_deg >= lim + 2.0f) scoped = false;
@@ -139,5 +139,5 @@ warp("    const float ws = cp_engine::warp_scale();",
 
 # Ensure clean route does not bypass write_matrix_view's smooth scope fade-out.
 warp("    const bool clean = warped && in.route == WarpRoute::clean;",
-     "    const bool scope_active = g_settings.scope_zoom_pause && cam.vfov > 0.05f && cam.vfov * 57.2957795f < std::clamp(g_settings.scope_zoom_vfov, 10.0f, 45.0f) + 2.5f;\n"
+     "    const bool scope_active = g_settings.scope_zoom_pause && cam.vfov > 0.05f && cam.vfov * 57.2957795f < std::clamp(g_settings.scope_zoom_vfov, 10.0f, 75.0f) + 2.5f;\n"
      "    const bool clean = warped && !scope_active && in.route == WarpRoute::clean;")
