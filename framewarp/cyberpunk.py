@@ -209,7 +209,7 @@ warp("""    } else if (t.type == 0) {
         }
     }""")
 warp("if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + 2 >= p.frame)) {",
-     "const uint64_t depth_span = f.cp_active && p.cam_match==2 && g_fg.cadence.size > 1 ? uint64_t(g_fg.cadence.size) + 1 : 2;\n        if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + depth_span >= p.frame)) {")
+     "const uint64_t depth_span = g_fg.on ? (g_fg.cadence.size > 1 ? uint64_t(g_fg.cadence.size) + 2 : 8ull) : 2ull;\n        if (k >= 0 && g_depth[k].tex && g_depth[k].frame != ~0ull && (p.grouped_camera || g_depth[k].frame + depth_span >= p.frame)) {")
 edit("hooks.cpp",
      "    static std::atomic<int> logged{0};\n    if (logged.fetch_add(1) == 0) {",
      "    static std::atomic<int> logged{0};\n    const int log_bit = (c.depth_ok && c.orientation_ok) ? 2 : 1;\n    if ((logged.fetch_or(log_bit) & log_bit) == 0) {")

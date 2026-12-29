@@ -227,7 +227,7 @@ edit("main.cpp",
         changed(ImGui::SliderFloat("Largest HUD share of the screen", &s.hud_max_coverage, 0.05f, 1.0f, "%.2f", 0));
         ImGui::EndDisabled();
         changed(ImGui::Checkbox("Keep the first-person weapon in place (depth from DLSS)", &s.weapon_mask));
-        if (s.cp_hud) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Near exclusion + Cyberpunk weapon plane)"); }
+        if (s.cp_hud) { ImGui::SameLine(); ImGui::TextDisabled("(overrides Near exclusion & Dynamic weapon bounds; leave off for Cyberpunk)"); }
         ImGui::BeginDisabled(!s.weapon_mask);
         changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
         ImGui::EndDisabled();''')
@@ -516,7 +516,7 @@ warp("""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude 
         barrier(L, mask_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
         p.masked = true;
     }""",
-"""    if (!p.masked && !g_settings.weapon_mask && g_settings.near_exclude > 0.0f && p.depth_source != DepthSource::none &&
+"""    if (!p.masked && g_settings.near_exclude > 0.0f && p.depth_source != DepthSource::none &&
         first_person()) {
         float wb_u0 = 0.0f, wb_v0 = 0.0f, wb_u1 = 1.0f, wb_v1 = 1.0f;
         const float max_depth = g_settings.near_exclude;
