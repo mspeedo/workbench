@@ -1371,7 +1371,7 @@ cp_after("warp.cpp","        last_present = qpc_now();",'''        if (smoothing
                     0,shown.cam.base.fwd,fixed_view.yaw,fixed_view.pitch);
         }''')
 # Reuse the fractional filter and retain the overlay's HDR conversion.
-edit("shaders.h","if (convert == 3 && filter_rotation > 0.5)",
+both("if (convert == 3 && filter_rotation > 0.5)",
      "if ((convert == 3 || (mask_flags & 0x40000000u)!=0u) && filter_rotation > 0.5)")
 warp("""        set_blit_params(L, view, uint32_t(overlay.conversion()), w, h, ps.matrix.Get(), gpu_at(base));
         L->DrawInstanced(3, 1, 0, 0);""","""        write_srv(base+4,smoothing?shown.color.Get():nullptr,typed_format(shown.color->GetDesc().Format));
