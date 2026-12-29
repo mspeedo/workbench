@@ -1,0 +1,138 @@
+#pragma once
+#include "engine.h"
+#include <windows.h>
+#include <atomic>
+#include <cstdio>
+#include <cwchar>
+#include <utility>
+
+// One host, even when included from both main.cpp and warp.cpp.
+// Only the worker touches module handles and paths. No loader calls under gate.
+namespace fw_live {
+struct Image {
+    FWApi api{};
+    HMODULE module{};
+    wchar_t file[MAX_PATH]{};
+};
+inline Image active{fw_engine::make_api("built-in")}, previous{};
+inline SRWLOCK gate = SRWLOCK_INIT;
+inline thread_local unsigned depth = 0;
+
+// Nested game_view calls inside one in-band submission use one generation.
+// Separate late-latch callbacks acquire their own lease.
+class Lease {
+public:
+    Lease() { if (!depth++) AcquireSRWLockShared(&gate); }
+    ~Lease() { if (!--depth) ReleaseSRWLockShared(&gate); }
+    Lease(const Lease&) = delete;
+    Lease& operator=(const Lease&) = delete;
+    const FWApi* operator->() const { return &active.api; }
+};
+
+inline bool compatible(const FWApi& a) {
+    return a.abi == FW_ABI && a.bytes == sizeof(a) && a.version && a.commit[0] &&
+        std::memchr(a.commit,0,sizeof(a.commit)) && a.mouse_bytes == sizeof(FWFreshMouse) &&
+        a.pan_bytes == sizeof(FWPanSample) && a.pacer_bytes == sizeof(FWBurstPacer) &&
+        a.lead && a.horizon && a.pace && a.rotate && a.interpolate && a.smooth && a.limit && a.turn_scale;
+}
+
+inline bool probe(const FWApi& a) {
+    FWFreshMouse m{100};
+    float yaw=0, pitch=0;
+    FWBurstPacer b{};
+    FWPanSample p{}, old{};
+    if (a.lead(0,10000,100,0) || a.pace(&b,1,0,4,100,10,10000) ||
+        !a.rotate(&m,100,10000,0,0,1,1,&yaw,&pitch) || yaw || pitch ||
+        !a.interpolate(&m,100,10000,0,0,1,1,&yaw,&pitch) || yaw || pitch ||
+        a.smooth(&p,&old,0,0,100,10,10000,0,0,1,20,&m,1,1) ||
+        a.horizon(0,1,10,100)!=100 || a.turn_scale(0,1,1,0,0)!=1) return false;
+    a.limit(&yaw,&pitch,1,1,.8f);
+    return yaw==0 && pitch==0;
+}
+
+enum class Result { idle, loading, loaded, restored, no_previous, copy_failed, load_failed,
+                    mismatch, failed_probe, worker_failed };
+inline std::atomic<Result> status{Result::idle};
+inline std::atomic<bool> busy{false};
+inline bool rollback=false;
+inline unsigned long long serial=0;
+inline const char* message(Result r) {
+    switch (r) {
+    case Result::idle: return "Built-in production algorithms";
+    case Result::loading: return "Preparing engine...";
+    case Result::loaded: return "Engine validated and active";
+    case Result::restored: return "Previous engine restored";
+    case Result::no_previous: return "No previous engine";
+    case Result::copy_failed: return "Check FrameWarpEngine.dll and folder write access. Current engine retained.";
+    case Result::load_failed: return "DLL load failed. Check x64 build and dependencies. Current engine retained.";
+    case Result::mismatch: return "Incompatible engine. Use matching DLL or restart with matching host.";
+    case Result::failed_probe: return "Engine self-test failed. Current engine retained.";
+    default: return "Could not start reload worker";
+    }
+}
+
+inline void discard(Image& image) {
+    if (image.module) FreeLibrary(image.module);
+    if (*image.file) DeleteFileW(image.file);
+    image = {};
+}
+
+// Serial worker only. Both old slots remain intact until the candidate passes.
+inline Result replace(HMODULE host, bool restore) {
+    Image next{};
+    if (restore) {
+        if (!previous.api.version) return Result::no_previous;
+    } else {
+        wchar_t dir[MAX_PATH]{}, source[MAX_PATH]{};
+        DWORD n = GetModuleFileNameW(host,dir,MAX_PATH);
+        if (!n || n>=MAX_PATH) return Result::copy_failed;
+        auto slash = std::wcsrchr(dir,L'\\');
+        if (!slash || (slash-dir) + 84 >= MAX_PATH) return Result::copy_failed;
+        slash[1]=0;
+        if (swprintf_s(source,L"%lsFrameWarpEngine.dll",dir)<0 ||
+            swprintf_s(next.file,L"%lsFrameWarpEngine.%lu.%llu.%llu.dll",dir,
+                GetCurrentProcessId(),GetTickCount64(),++serial)<0 ||
+            !CopyFileW(source,next.file,TRUE)) return Result::copy_failed;
+        next.module=LoadLibraryExW(next.file,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!next.module) { discard(next); return Result::load_failed; }
+        auto query=reinterpret_cast<FWQuery>(GetProcAddress(next.module,"FrameWarpQuery"));
+        if (!query || !query(FW_ABI,sizeof(FWApi),&next.api) || !compatible(next.api)) {
+            discard(next);
+            return Result::mismatch;
+        }
+        if (!probe(next.api)) { discard(next); return Result::failed_probe; }
+    }
+
+    // Drain all engine call sites. Holding the lock only for POD swaps avoids
+    // loader lock inversion. No DLL address is referenced by a GPU command.
+    AcquireSRWLockExclusive(&gate);
+    if (!restore) std::swap(previous,next);
+    std::swap(active,previous);
+    ReleaseSRWLockExclusive(&gate);
+    discard(next);
+    return restore ? Result::restored : Result::loaded;
+}
+
+inline DWORD WINAPI worker(void* param) {
+    HMODULE host = static_cast<HMODULE>(param);
+    status.store(replace(host,rollback));
+    busy.store(false);
+    FreeLibraryAndExitThread(host,0);
+}
+
+inline bool request(bool restore) {
+    if (busy.exchange(true)) return false;
+    status.store(Result::loading);
+    rollback=restore;
+    HMODULE host=nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&gate),&host)) {
+        HANDLE thread=CreateThread(nullptr,0,worker,host,0,nullptr);
+        if (thread) { CloseHandle(thread); return true; }
+        FreeLibrary(host);
+    }
+    status.store(Result::worker_failed);
+    busy.store(false);
+    return false;
+}
+}
