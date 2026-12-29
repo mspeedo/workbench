@@ -32,6 +32,23 @@ struct Plan {
         return std::max(spacing_ms,threshold()-elapsed_at_pick);
     }
 };
+// Both the producer and the presenter can detect the same overdue original.
+// The monotonic watermark survives a UI reset so that stall cannot count twice.
+struct DeadlineCounter {
+    std::atomic<int64_t> watermark{0};
+    std::atomic<unsigned> missed{0};
+    void check(const Plan& plan,double elapsed_ms) {
+        if (plan.source_ms<=0 || elapsed_ms<=plan.threshold()) return;
+        auto seen=watermark.load();
+        while (seen<plan.original) {
+            if (watermark.compare_exchange_weak(seen,plan.original)) {
+                ++missed;
+                break;
+            }
+        }
+    }
+};
+inline DeadlineCounter deadlines{};
 struct SourceClock {
     Cadence cadence{};
     Plan plan{};

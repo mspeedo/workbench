@@ -27,9 +27,22 @@ int main() {
         }
         assert(clock.plan.original==56 && clock.plan.source_ms==8);
         assert(clock.plan.first(0)==10 && clock.plan.spacing_ms==2);
+        r2w::repeatwarp::DeadlineCounter stats;
+        stats.check(clock.plan,10);
+        assert(stats.missed.load()==0);
+        std::thread producer([&]{stats.check(clock.plan,19);});
+        stats.check(clock.plan,11);
+        stats.check(clock.plan,15);
+        producer.join();
+        assert(stats.missed.load()==1);
+        stats.missed.store(0);
+        stats.check(clock.plan,18);
+        assert(stats.missed.load()==0);
         auto interp=clock.observe(59,1000,8,4,false);
         assert(interp.original==56 && interp.first(3)==7);
         assert(clock.observe(75,1000,8,4,true).source_ms==8);
+        stats.check(clock.plan,12);
+        assert(stats.missed.load()==1);
         assert(clock.observe(80,1000,10,4,true).source_ms==0);
         for(int i=0;i<9;i++) cadence.add(4);
         assert(cadence.add(4)==4);

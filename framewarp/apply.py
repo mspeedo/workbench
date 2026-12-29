@@ -1331,9 +1331,17 @@ cp_after("main.cpp",'        ImGui::SeparatorText("STALKER 2 - MFG pacing");',''
         ImGui::SetItemTooltip("Uses fresh input after 125% of normal source frame time. Overrides presentation, queue and overlay cap while active.");
         if (s.s2_smooth) {
             ImGui::TextWrapped("Requires Frame Warp, Warp with DLSS FG, camera following and first-person pivot. Uses its own fresh samples.");
-            ImGui::Text("%s | warped repeats %u | recovery pictures %u",
-                repeatwarp::enabled.load()?"Own presentation requested":"Waiting for Frame Warp and FG",
-                repeatwarp::filled.load(),repeatwarp::recovered.load());
+            ImGui::TextDisabled("%s",repeatwarp::enabled.load()?"Own presentation requested":"Waiting for Frame Warp and FG");
+            ImGui::Text("Missed source deadlines: %u",repeatwarp::deadlines.missed.load());
+            ImGui::SetItemTooltip("One per overdue source frame, including stalls without mouse movement.");
+            ImGui::Text("Warped frames presented: %u",repeatwarp::filled.load());
+            ImGui::SetItemTooltip("Successful Present calls with a fresh rotation on a repeated picture. Display scanout may differ.");
+            ImGui::Text("Recovery frames: %u",repeatwarp::recovered.load());
+            if (ImGui::Button("Reset stall counters")) {
+                repeatwarp::deadlines.missed.store(0);
+                repeatwarp::filled.store(0);
+                repeatwarp::recovered.store(0);
+            }
             const unsigned us=repeatwarp::threshold_us.load();
             if (us) ImGui::Text("Source stall threshold %.2f ms (125%% of %.2f ms)",us*.001,us*.0008);
         }''')
@@ -1364,7 +1372,7 @@ warp(anchor,'''        if (smoothing) {
         } else history={};
 '''+anchor)
 cp_after("warp.cpp","        last_present = qpc_now();",'''        if (smoothing) {
-            if (fixed_view.yaw!=0 || fixed_view.pitch!=0) {
+            if (hr==S_OK && (fixed_view.yaw!=0 || fixed_view.pitch!=0)) {
                 if (stay_now) ++repeatwarp::filled;
                 else ++repeatwarp::recovered;
             }
@@ -1390,7 +1398,10 @@ cp_after("warp.cpp","        W.seq = ++g_pub.seq;",'''        if (repeatwarp::en
             static repeatwarp::SourceClock clock{};
             static uint64_t generation=0, seq=0;
             if (generation!=g_pub.generation || seq+1!=W.seq) clock={};
-            W.plan=clock.observe(qpc_now(),qpc_freq(),p.present_index,
+            const auto stamp=qpc_now();
+            if (p.by_index && g_fg.cadence.original() && p.present_index==clock.last+1u)
+                repeatwarp::deadlines.check(clock.plan,qpc_ms(stamp-clock.plan.original));
+            W.plan=clock.observe(stamp,qpc_freq(),p.present_index,
                 p.by_index ? g_fg.cadence.size : 0u,g_fg.cadence.original());
             generation=g_pub.generation;
             seq=W.seq;
@@ -1413,6 +1424,8 @@ warp(anchor,'''        if (smooth_mode && (!shown.color || !shown.depth || stay_
             // Keep the swapchain credit until we actually submit. Re-check
             // finished pictures before any correction, even on a timer wake.
             const double age=first_shown?qpc_ms(qpc_now()-first_shown):0.;
+            if (stay_now && shown.plan.source_ms>0)
+                repeatwarp::deadlines.check(shown.plan,qpc_ms(qpc_now()-shown.plan.original));
             const bool armed=shown.color && shown.depth && shown.cam.grouped && history.stamp &&
                 !g_settings.debug_view && !g_settings.test_yaw && shown.plan.spacing_ms>0;
             bool submit=false;
