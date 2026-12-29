@@ -7,6 +7,27 @@
 namespace r2w::repeatwarp {
 inline std::atomic<bool> enabled{false};
 inline std::atomic<unsigned> filled{0},recovered{0};
+// Producer only. Collect every MFG picture including generated ones.
+// A long isolated interval must not move the next deadline.
+struct Cadence {
+    double intervals[9]{};
+    unsigned count=0,cursor=0;
+    double add(double ms) {
+        if (!(ms>0 && ms<100)) { *this={}; return 0; }
+        intervals[cursor]=ms;
+        cursor=(cursor+1)%9;
+        if (count<9) ++count;
+        if (count<5) return 0;
+        double sorted[9];
+        std::copy_n(intervals,count,sorted);
+        std::sort(sorted,sorted+count);
+        return std::clamp(sorted[count/2],2.,32.);
+    }
+};
+inline double deadline(double cadence_ms,unsigned attempts) {
+    return cadence_ms*(1.25+attempts);
+}
+inline std::atomic<unsigned> threshold_us{0};
 struct Turn {
     float yaw=0, pitch=0;
     float length() const { return std::hypot(yaw,pitch); }

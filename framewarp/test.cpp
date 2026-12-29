@@ -15,6 +15,15 @@
 #include "src/repeat_warp.h"
 int main() {
     {
+        r2w::repeatwarp::Cadence cadence;
+        for(int i=0;i<4;i++) assert(cadence.add(8)==0);
+        assert(cadence.add(8)==8);
+        assert(cadence.add(27)==8);
+        assert(r2w::repeatwarp::deadline(8,0)==10);
+        assert(r2w::repeatwarp::deadline(8,1)==18);
+        for(int i=0;i<9;i++) cadence.add(4);
+        assert(cadence.add(4)==4);
+        assert(cadence.add(250)==0);
         r2w::repeatwarp::Correction c;
         assert(c.update(false,0,3,{.02f,0},{},.04f).length()==0);
         assert(c.update(true,3,3,{.01f,0},{},.04f).yaw==.01f);
