@@ -30,7 +30,6 @@ def install():
                 sig=s[start:s.index('{',start)+1]
                 change(sig,sig+'\n    fw_live::Lease engine;')
             block('    if (t.horizon <= 0','\n}', '    return fw_live::Lease{}->horizon(t.horizon,t.reach,start,now);')
-            block('// How much of the screen\'s width','View limit_frame_turn','')
             block('    const float budget = kFrameEdge','    if (k == 1.0f)', '    const float k = fw_live::Lease{}->turn_scale(reach,c.vfov,c.aspect,v.yaw,v.pitch);\n')
             change('fg_lead_ticks(target.lead','engine->lead(target.lead')
             change('burst_pace_deadline(burst_pacer,','engine->pace(&burst_pacer,')
