@@ -37,6 +37,7 @@ int main() {
     assert(Lease{}->pace(&state,5,1,4,100050,1000,1000000)==
            r2w::burst_pace_deadline(reference,5,1,4,100050,1000,1000000));
     load(L"bad.dll",Result::mismatch);
+    load(L"probe.dll",Result::failed_probe);
     load(L"missing.dll",Result::mismatch);
     assert(active.api.version==2 && previous.api.version==1);
     assert(request(true));

@@ -9,6 +9,7 @@
 #include "cp_engine_math.h"
 #include "camera.h"
 #include "common.h"
+#include "live/host.h"
 #include "hooks.h"
 #include "input_client.h"
 #include "settings.h"

@@ -34,6 +34,11 @@ def install():
             block('    const float budget = kFrameEdge','    if (k == 1.0f)', '    const float k = fw_live::Lease{}->turn_scale(reach,c.vfov,c.aspect,v.yaw,v.pitch);\n')
             change('fg_lead_ticks(target.lead','engine->lead(target.lead')
             change('burst_pace_deadline(burst_pacer,','engine->pace(&burst_pacer,')
+            change('            if (deadline > 0) {\n                if(trace)',
+                   '''            // A faulty pacing experiment must never spin the host indefinitely.
+            const auto checked_at = deadline > 0 ? qpc_now() : 0;
+            if (deadline > 0 && deadline - checked_at <= qpc_freq()*18/1000) {
+                if(trace)''')
             change('fresh_rotation(target.fresh,','engine->rotate(&target.fresh,')
             change('fresh_rotation_f(target.fresh,','engine->interpolate(&target.fresh,')
             change('c.pitch_per_count, yaw, pitch))','c.pitch_per_count, &yaw, &pitch))')
@@ -43,6 +48,18 @@ def install():
                                        target.smoothing_ms,&target.fresh,c.yaw_per_count,c.pitch_per_count)) {
 """)
             change('soft_limit_2d(v.yaw, v.pitch,','engine->limit(&v.yaw, &v.pitch,')
+            change('s.stats_scope || g_last_coverage <= g_settings.hud_max_coverage',
+                   'fw_live::Lease{}->hud(s.stats_scope,g_last_coverage,g_settings.hud_max_coverage)!=0')
+            change('g_last_scope_coverage || g_last_coverage <= g_settings.hud_max_coverage',
+                   'fw_live::Lease{}->hud(g_last_scope_coverage,g_last_coverage,g_settings.hud_max_coverage)!=0')
+            block('    } c{view, convert, float(w), float(h), std::clamp(g_settings.edge_blur',
+                  '    L->SetGraphicsRoot32BitConstants(0, 8, &c, 0);',"""    } c{view, convert, float(w), float(h), 0.f, 0, mask_slot,
+        uint32_t(previous) | (protect_repeats ? 2u : 0u) | extra_flags};
+    fw_live::Lease{}->blit(w,h,g_settings.edge_blur,g_settings.hud_max_coverage,hud_limit,
+                           &c.strength,&c.max_hud_pixels);
+""")
+            change('r.deadline?qpc_ms(r.flushStart-r.deadline):-99999.',
+                   'fw_live::Lease{}->overrun_ms(r.flushStart,r.deadline,qpc_freq())')
         p.write_text(s,encoding='utf-8')
 
 if __name__=='__main__':

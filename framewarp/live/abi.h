@@ -3,7 +3,7 @@
 
 // Windows x64, default calling convention. All records borrowed for one call.
 // Increment FW_ABI on any change to layout, semantics or function signatures.
-#define FW_ABI 1u
+#define FW_ABI 2u
 #ifdef __cplusplus
 #define FW_INIT(x) = x
 extern "C" {
@@ -44,6 +44,18 @@ typedef struct FWBurstPacer {
     uint8_t active FW_INIT(0);
 } FWBurstPacer;
 #undef FW_INIT
+typedef struct FWVec3 { float x,y,z; } FWVec3;
+typedef struct FWQuat { float x,y,z,w; } FWQuat;
+typedef struct FWWeapon {
+    FWVec3 cam, pts[7], bmin, bmax;
+    FWQuat r_weap_rot;
+    uint8_t has_pt[7], has_rig;
+    float length, vfov, aspect, pitch, max_limit;
+} FWWeapon;
+typedef struct FWBounds {
+    float u0,v0,u1,v1,zmax,length;
+    uint32_t empty;
+} FWBounds;
 typedef struct FWApi {
     uint32_t abi, bytes, mouse_bytes, pan_bytes, pacer_bytes, version;
     char commit[41];
@@ -56,6 +68,10 @@ typedef struct FWApi {
                       int64_t, uint32_t, uint32_t, double, int32_t, const FWFreshMouse*, float, float);
     void (*limit)(float*, float*, float, float, float);
     float (*turn_scale)(float, float, float, float, float);
+    void (*weapon)(const FWWeapon*, FWBounds*);
+    uint32_t (*hud)(uint32_t, float, float);
+    void (*blit)(uint32_t, uint32_t, float, float, uint32_t, float*, uint32_t*);
+    double (*overrun_ms)(int64_t, int64_t, int64_t);
 } FWApi;
 typedef int32_t (*FWQuery)(uint32_t, uint32_t, FWApi*);
 #pragma pack(pop)

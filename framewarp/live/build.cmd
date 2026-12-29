@@ -6,6 +6,9 @@ mkdir live-tests || exit /b 1
 pushd live-tests
 set "src=..\framewarp\live"
 cl %flags% /LD /DFW_COMMIT=\"%GITHUB_SHA%\" %src%\engine.cpp /Fe:a.dll || exit /b 1
+cl /nologo /std:c11 /O2 /MT %src%\contract.c a.lib /Fe:contract.exe || exit /b 1
+contract.exe || exit /b 1
+cl %flags% /LD /DFW_TEST_FAILED_PROBE %src%\engine.cpp /Fe:probe.dll || exit /b 1
 cl %flags% /LD /DFW_TEST_B %src%\engine.cpp /Fe:b.dll || exit /b 1
 cl %flags% /LD /DFW_TEST_BAD_ABI %src%\engine.cpp /Fe:bad.dll || exit /b 1
 cl %flags% /LD /DFW_TEST_BAD_INIT %src%\engine.cpp /Fe:missing.dll || exit /b 1

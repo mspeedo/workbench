@@ -1,6 +1,7 @@
 #pragma once
 #include "../fresh_mouse.h"
 #include "../fg_lead.h"
+#include "weapon.h"
 #include <type_traits>
 #include <cstring>
 
@@ -43,6 +44,17 @@ inline int32_t smooth(PanSample* out, const PanSample* old, uint32_t cont, uint3
 inline FWApi make_api(const char* commit) {
     FWApi a{FW_ABI,sizeof(FWApi),sizeof(FreshMouse),sizeof(PanSample),sizeof(BurstPacer),1};
     std::memcpy(a.commit,commit,std::min(std::strlen(commit),sizeof(a.commit)-1));
+    a.weapon = cp::bounds;
+    a.hud = [](uint32_t scope,float coverage,float maximum)->uint32_t {
+        return scope || coverage <= maximum;
+    };
+    a.blit = [](uint32_t w,uint32_t h,float edge,float coverage,uint32_t limited,float* strength,uint32_t* pixels) {
+        *strength=std::clamp(edge,0.f,2.f);
+        *pixels=limited ? uint32_t(w*h*std::clamp(coverage,0.f,1.f)) : 0xFFFFFFFFu;
+    };
+    a.overrun_ms = [](int64_t flush,int64_t deadline,int64_t hz) {
+        return deadline && hz>0 ? double(flush-deadline)*1000.0/double(hz) : -99999.;
+    };
     a.lead = fg_lead_ticks;
     a.horizon = horizon;
     a.turn_scale = turn_scale;

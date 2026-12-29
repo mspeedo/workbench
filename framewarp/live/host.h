@@ -33,7 +33,8 @@ inline bool compatible(const FWApi& a) {
     return a.abi == FW_ABI && a.bytes == sizeof(a) && a.version && a.commit[0] &&
         std::memchr(a.commit,0,sizeof(a.commit)) && a.mouse_bytes == sizeof(FWFreshMouse) &&
         a.pan_bytes == sizeof(FWPanSample) && a.pacer_bytes == sizeof(FWBurstPacer) &&
-        a.lead && a.horizon && a.pace && a.rotate && a.interpolate && a.smooth && a.limit && a.turn_scale;
+        a.lead && a.horizon && a.pace && a.rotate && a.interpolate && a.smooth && a.limit && a.turn_scale &&
+        a.weapon && a.hud && a.blit && a.overrun_ms;
 }
 
 inline bool probe(const FWApi& a) {
@@ -105,7 +106,9 @@ inline Result replace(HMODULE host, bool restore) {
 
     // Drain all engine call sites. Holding the lock only for POD swaps avoids
     // loader lock inversion. No DLL address is referenced by a GPU command.
-    AcquireSRWLockExclusive(&gate);
+    // Never queue a writer behind a submission that may be waiting on a
+    // different thread entering a late-latch read. Retry only on the worker.
+    while (!TryAcquireSRWLockExclusive(&gate)) Sleep(1);
     if (!restore) std::swap(previous,next);
     std::swap(active,previous);
     ReleaseSRWLockExclusive(&gate);

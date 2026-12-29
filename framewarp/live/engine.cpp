@@ -14,6 +14,8 @@ extern "C" EXPORT int32_t FrameWarpQuery(uint32_t abi, uint32_t bytes, FWApi* ou
     out->abi++;
 #elif defined(FW_TEST_BAD_INIT)
     out->lead = nullptr;
+#elif defined(FW_TEST_FAILED_PROBE)
+    out->lead = [](int64_t,int64_t,int32_t,int32_t)->int64_t { return 1; };
 #elif defined(FW_TEST_B)
     out->version = 2;
     out->horizon = [](int64_t,float,int64_t,int64_t now) { return now; };
