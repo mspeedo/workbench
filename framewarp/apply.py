@@ -1328,14 +1328,14 @@ cp_after("settings.cpp",'    f("Stalker2SourceLimit", s.s2_limit);','    f("Stal
 cp_after("main.cpp",'        ImGui::SeparatorText("STALKER 2 - MFG pacing");','''        if (ImGui::Checkbox("Fresh mouse stall correction",&s.s2_smooth)) {
             save_settings(); g_settings_dirty=false;
         }
-        ImGui::SetItemTooltip("Uses fresh input after 125% of normal picture time. Overrides presentation, queue and overlay cap while active.");
+        ImGui::SetItemTooltip("Uses fresh input after 125% of normal source frame time. Overrides presentation, queue and overlay cap while active.");
         if (s.s2_smooth) {
             ImGui::TextWrapped("Requires Frame Warp, Warp with DLSS FG, camera following and first-person pivot. Uses its own fresh samples.");
             ImGui::Text("%s | warped repeats %u | recovery pictures %u",
                 repeatwarp::enabled.load()?"Own presentation requested":"Waiting for Frame Warp and FG",
                 repeatwarp::filled.load(),repeatwarp::recovered.load());
             const unsigned us=repeatwarp::threshold_us.load();
-            if (us) ImGui::Text("Stall threshold %.2f ms (125%% of %.2f ms)",us*.001,us*.0008);
+            if (us) ImGui::Text("Source stall threshold %.2f ms (125%% of %.2f ms)",us*.001,us*.0008);
         }''')
 anchor='''    {
         const char* modes[] = {"In the game's frames (game frame rate)"'''
@@ -1384,52 +1384,48 @@ warp("""        set_blit_params(L, view, uint32_t(overlay.conversion()), w, h, p
         if (smoothing) barrier(L,shown.color.Get(),kAllSrv,kNpsr);""")
 
 # Event-driven stall mode. Publish cadence under the same lock as the picture.
-cp_after("warp.cpp","struct Set {","    double cadence_ms=0;")
-cp_after("warp.cpp","struct Shown {","    double cadence_ms=0;")
+cp_after("warp.cpp","struct Set {","    repeatwarp::Plan plan{};")
+cp_after("warp.cpp","struct Shown {","    repeatwarp::Plan plan{};")
 cp_after("warp.cpp","        W.seq = ++g_pub.seq;",'''        if (repeatwarp::enabled.load(std::memory_order_relaxed)) {
-            static repeatwarp::Cadence cadence{};
-            static int64_t previous=0;
+            static repeatwarp::SourceClock clock{};
             static uint64_t generation=0, seq=0;
-            const auto stamp=qpc_now();
-            W.cadence_ms=cadence.add(generation==g_pub.generation && seq+1==W.seq && previous
-                ? qpc_ms(stamp-previous) : 0.);
-            previous=stamp;
+            if (generation!=g_pub.generation || seq+1!=W.seq) clock={};
+            W.plan=clock.observe(qpc_now(),qpc_freq(),p.present_index,
+                p.by_index ? g_fg.cadence.size : 0u,g_fg.cadence.original());
             generation=g_pub.generation;
             seq=W.seq;
-            repeatwarp::threshold_us.store(unsigned(repeatwarp::deadline(W.cadence_ms,0)*1000+.5));
-        } else W.cadence_ms=0;''')
-cp_after("warp.cpp","                shown.cam = s.cam;","                shown.cadence_ms=s.cadence_ms;")
+            repeatwarp::threshold_us.store(unsigned(W.plan.threshold()*1000+.5));
+        } else W.plan={};''')
+cp_after("warp.cpp","                shown.cam = s.cam;","                shown.plan=s.plan;")
 # A publication can precede GPU completion. Wake at completion, not before.
 warp("    if (g_pres_wake) SetEvent(g_pres_wake);\n\n    st.record_ms",'''    if (g_pres_wake && (!repeatwarp::enabled.load() ||
         FAILED(g_dev.fence->SetEventOnCompletion(value,g_pres_wake)))) SetEvent(g_pres_wake);
 
     st.record_ms''')
 cp_after("warp.cpp","    RepeatHistory history{};",'''    bool have_credit=false;
-    unsigned attempts=0;''')
+    double next_attempt_ms=0;''')
 warp("        if (!overlay.matches(cfg)) wait_pres_idle();","        if (!overlay.matches(cfg)) { have_credit=false; wait_pres_idle(); }")
 warp("        wait_pumping(overlay, overlay.waitable(), 100);",'''        if (!have_credit) wait_pumping(overlay, overlay.waitable(), 100);
         have_credit=false;''')
-cp_after("warp.cpp","                first_shown = due;","                attempts=0;")
+cp_after("warp.cpp","                first_shown = due;","                next_attempt_ms=s.plan.first(qpc_ms(due-s.plan.original));")
 anchor="        if (!shown.color || !shown.depth) continue;"
 warp(anchor,'''        if (smooth_mode && (!shown.color || !shown.depth || stay_now)) {
             // Keep the swapchain credit until we actually submit. Re-check
             // finished pictures before any correction, even on a timer wake.
             const double age=first_shown?qpc_ms(qpc_now()-first_shown):0.;
-            const double due_ms=repeatwarp::deadline(shown.cadence_ms,attempts);
             const bool armed=shown.color && shown.depth && shown.cam.grouped && history.stamp &&
-                !g_settings.debug_view && !g_settings.test_yaw && shown.cadence_ms>0 &&
-                due_ms<=32 && age<=32;
+                !g_settings.debug_view && !g_settings.test_yaw && shown.plan.spacing_ms>0;
             bool submit=false;
-            if (armed && age>=due_ms) {
-                do { ++attempts; } while (repeatwarp::deadline(shown.cadence_ms,attempts)<=age);
+            if (armed && age>=next_attempt_ms) {
+                // A late wake consumes just one slot. Never burst to catch up.
+                next_attempt_ms=age+shown.plan.spacing_ms;
                 int64_t x=0,y=0;
                 g_input.read(x,y);
                 submit=(x!=history.x || y!=history.y);
             }
             if (!submit) {
                 have_credit=true;
-                const double next=repeatwarp::deadline(shown.cadence_ms,attempts);
-                const double delay=armed && next<=32 ? std::max(.001,next-age) : 16.;
+                const double delay=armed ? std::clamp(next_attempt_ms-age,.001,16.) : 16.;
                 LARGE_INTEGER relative{};
                 relative.QuadPart=-int64_t(delay*10000.);
                 if (timer && g_pres_wake && SetWaitableTimer(timer,&relative,0,nullptr,nullptr,FALSE)) {

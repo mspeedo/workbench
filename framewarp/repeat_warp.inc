@@ -24,7 +24,7 @@ struct RepeatHistory {
             const repeatwarp::Turn movement{float(double(mx)-double(x))*cam.yaw_per_count,
                                              float(double(my)-double(y))*cam.pitch_per_count};
             const auto turn=correction.update(repeat,qpc_ms(now-cam.first_shown),qpc_ms(now-stamp),
-                movement,step,std::min(cam.max_angle,.04f));
+                movement,step,cam.max_angle);
             v.yaw=turn.yaw;
             v.pitch=turn.pitch;
         }

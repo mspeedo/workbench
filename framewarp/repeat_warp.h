@@ -7,7 +7,7 @@
 namespace r2w::repeatwarp {
 inline std::atomic<bool> enabled{false};
 inline std::atomic<unsigned> filled{0},recovered{0};
-// Producer only. Collect every MFG picture including generated ones.
+// Producer only. Measure only the original slot of each consecutive MFG group.
 // A long isolated interval must not move the next deadline.
 struct Cadence {
     double intervals[9]{};
@@ -21,12 +21,34 @@ struct Cadence {
         double sorted[9];
         std::copy_n(intervals,count,sorted);
         std::sort(sorted,sorted+count);
-        return std::clamp(sorted[count/2],2.,32.);
+        return std::clamp(sorted[count/2],2.,80.);
     }
 };
-inline double deadline(double cadence_ms,unsigned attempts) {
-    return cadence_ms*(1.25+attempts);
-}
+struct Plan {
+    int64_t original=0;
+    double source_ms=0, spacing_ms=0;
+    double threshold() const { return 1.25*source_ms; }
+    double first(double elapsed_at_pick) const {
+        return std::max(spacing_ms,threshold()-elapsed_at_pick);
+    }
+};
+struct SourceClock {
+    Cadence cadence{};
+    Plan plan{};
+    uint32_t last=0;
+    Plan observe(int64_t now,int64_t frequency,uint32_t token,unsigned size,bool original) {
+        if (size<2 || !frequency) { *this={}; return {}; }
+        if (original && (!plan.original || token!=last)) {
+            const double dt=plan.original && token==last+1u ?
+                1000.*double(now-plan.original)/double(frequency) : 0.;
+            plan.source_ms=cadence.add(dt);
+            plan.original=now;
+            last=token;
+        }
+        plan.spacing_ms=plan.source_ms/size;
+        return plan;
+    }
+};
 inline std::atomic<unsigned> threshold_us{0};
 struct Turn {
     float yaw=0, pitch=0;
@@ -37,12 +59,11 @@ struct Correction {
     // 'mouse' is movement since the last overlay submission, never the entire
     // input tail from the simulation marker. 'picture' is the actual camera step.
     Turn update(bool repeat,double age_ms,double dt_ms,Turn mouse,Turn picture,float limit) {
-        if (!(limit>0 && dt_ms>0 && dt_ms<50 && age_ms>=0) ||
+        if (!(limit>0 && dt_ms>0 && (repeat || dt_ms<50) && age_ms>=0) ||
             !std::isfinite(mouse.length()) || !std::isfinite(picture.length()) ||
             mouse.length()>.35f || picture.length()>.35f) return offset={};
         if (repeat) {
-            // Freeze the bounded offset on long stalls. Never integrate velocity.
-            if (age_ms>32) return offset;
+            // A long wait without mouse motion is valid. Integrate counts only.
             offset.yaw+=mouse.yaw;
             offset.pitch+=mouse.pitch;
         } else {

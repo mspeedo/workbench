@@ -19,8 +19,18 @@ int main() {
         for(int i=0;i<4;i++) assert(cadence.add(8)==0);
         assert(cadence.add(8)==8);
         assert(cadence.add(27)==8);
-        assert(r2w::repeatwarp::deadline(8,0)==10);
-        assert(r2w::repeatwarp::deadline(8,1)==18);
+        r2w::repeatwarp::SourceClock clock;
+        for (unsigned token=1;token<=7;token++) {
+            for (int j=0;j<3;j++)
+                clock.observe(token*8-6+j*2,1000,token,4,false);
+            clock.observe(token*8,1000,token,4,true);
+        }
+        assert(clock.plan.original==56 && clock.plan.source_ms==8);
+        assert(clock.plan.first(0)==10 && clock.plan.spacing_ms==2);
+        auto interp=clock.observe(59,1000,8,4,false);
+        assert(interp.original==56 && interp.first(3)==7);
+        assert(clock.observe(75,1000,8,4,true).source_ms==8);
+        assert(clock.observe(80,1000,10,4,true).source_ms==0);
         for(int i=0;i<9;i++) cadence.add(4);
         assert(cadence.add(4)==4);
         assert(cadence.add(250)==0);
@@ -30,11 +40,12 @@ int main() {
         assert(c.update(true,6,3,{},{},.04f).yaw==.01f);
         assert(c.update(false,0,3,{.01f,0},{.02f,0},.04f).length()==0);
         assert(c.update(true,3,3,{.1f,0},{},.04f).yaw<=.04001f);
-        assert(c.update(true,36,3,{-.1f,0},{},.04f).yaw>.039f);
+        assert(c.update(true,36,3,{-.01f,0},{},.04f).yaw>.029f);
         const auto residual=c.update(false,0,3,{},{.02f,0},.04f);
         assert(residual.yaw>0 && residual.yaw<.02f);
         assert(c.update(true,3,3,{-.03f,0},{},.04f).yaw<0);
-        assert(c.update(true,80,60,{},{},.04f).length()==0);
+        assert(c.update(true,80,60,{-.01f,0},{},.04f).yaw<-.01f);
+        assert(c.update(false,0,60,{},{},.04f).length()==0);
     }
     {
         r2w::sourcepace::Clock c;
