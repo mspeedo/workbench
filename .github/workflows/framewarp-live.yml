@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: windows-2022
@@ -14,7 +15,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: framewarp
+          sparse-checkout: |
+            framewarp
+            .github/workflows
           fetch-depth: 2
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -22,12 +25,28 @@ jobs:
       - name: Build engine and exercise the Windows loader
         shell: cmd
         run: call framewarp/live/build.cmd
+      - name: Seal compatibility manifest and test verified deployment
+        shell: cmd
+        run: |
+          python framewarp/live/package.py || exit /b 1
+          python framewarp/live/test_bridge.py || exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MT /DNOMINMAX /permissive- framewarp/live/test_remote.cpp /Fe:remote-test.exe || exit /b 1
+          python framewarp/live/test_remote.py || exit /b 1
       - uses: actions/upload-artifact@v4
+        id: engine
         with:
           name: FrameWarp-Engine-x64
-          path: FrameWarpEngine.dll
+          path: |
+            FrameWarpEngine.dll
+            engine.json
           retention-days: 3
           if-no-files-found: error
+      - name: Verify published package through Actions API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.engine.outputs.artifact-id }}
+          DIGEST: ${{ steps.engine.outputs.artifact-digest }}
+        run: python framewarp/live/check_download.py
       - name: Check whether host inputs changed
         id: scope
         env:
@@ -42,6 +61,12 @@ jobs:
             }
           }
           "full=$full" >> $env:GITHUB_OUTPUT
+      - name: Bundle deployment bridge for full installs
+        if: steps.scope.outputs.full == 'true'
+        shell: cmd
+        run: |
+          python -m pip install --disable-pip-version-check pyinstaller==6.19.0 || exit /b 1
+          python -m PyInstaller --clean --noconfirm --onefile --name FrameWarpBridge framewarp/live/fw_bridge.py || exit /b 1
       - uses: actions/checkout@v4
         if: steps.scope.outputs.full == 'true'
         with:
@@ -103,7 +128,7 @@ jobs:
         working-directory: base
         run: |
           Rename-Item bin/reflex2warp.addon64 FrameWarpHost.addon64
-          Copy-Item ../FrameWarpEngine.dll bin
+          Copy-Item ../FrameWarpEngine.dll,../dist/FrameWarpBridge.exe bin
           Copy-Item ../framewarp/live/LIVE.md bin
           Copy-Item LICENSE,THIRD_PARTY_NOTICES.md,README.md bin
           Copy-Item ../framewarp/README.md bin/START-HERE.md

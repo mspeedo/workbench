@@ -9,6 +9,14 @@ def install():
     for header in root.glob('*.h'):
         shutil.copyfile(header, dest/header.name)
 
+    for unit,anchor,fields in (
+        ("settings.h","    bool fg_fresh_mouse = true;","    bool live_remote = false, live_updates = false;"),
+        ("settings.cpp",'    f("FGFreshMouse", s.fg_fresh_mouse);','    f("LiveRemote", s.live_remote);\n    f("LiveUpdates", s.live_updates);')):
+        p=Path("src")/unit
+        s=p.read_text(encoding="utf-8")
+        assert s.count(anchor)==1
+        p.write_text(s.replace(anchor,fields+"\n"+anchor),encoding="utf-8")
+
     for unit in ('main.cpp','warp.cpp'):
         p = Path('src')/unit
         s = p.read_text(encoding='utf-8')
@@ -21,8 +29,8 @@ def install():
             change(s[a:s.index(end,a)],new)
         if unit=='main.cpp':
             change('#include "rs.h"', '#include "rs.h"\n#include "live/panel.h"')
-            change('    load_settings();','    load_settings();\n    fw_live::request(false);')
-            change('    // Main settings','    fw_live::panel();\n    // Main settings')
+            change('    load_settings();','    load_settings();\n    fw_live::request(false);\n    if (g_settings.live_remote) fw_live::remote::configure(true,g_settings.live_updates);')
+            change('    // Main settings','    changed(fw_live::panel(s.live_remote,s.live_updates));\n    // Main settings')
         else:
             change('#include "fresh_mouse.h"', '#include "fresh_mouse.h"\n#include "live/host.h"')
             for name in ('warp_in_band','game_view'):

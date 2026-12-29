@@ -1,5 +1,6 @@
 #pragma once
 #include "engine.h"
+#include "verify.h"
 #include <windows.h>
 #include <atomic>
 #include <cstdio>
@@ -52,13 +53,15 @@ inline bool probe(const FWApi& a) {
 }
 
 enum class Result { idle, loading, loaded, restored, no_previous, copy_failed, load_failed,
-                    mismatch, failed_probe, worker_failed };
+                    mismatch, failed_probe, cancelled, verification, worker_failed };
 inline std::atomic<Result> status{Result::idle};
 inline std::atomic<bool> busy{false};
 inline bool rollback=false;
 inline unsigned long long serial=0;
 inline const char* message(Result r) {
     switch (r) {
+    case Result::verification: return "DLL digest or commit mismatch. Current engine retained.";
+    case Result::cancelled: return "Remote permission withdrawn. Current engine retained.";
     case Result::idle: return "Built-in production algorithms";
     case Result::loading: return "Preparing engine...";
     case Result::loaded: return "Engine validated and active";
@@ -79,7 +82,8 @@ inline void discard(Image& image) {
 }
 
 // Serial worker only. Both old slots remain intact until the candidate passes.
-inline Result replace(HMODULE host, bool restore) {
+inline Result replace(HMODULE host, bool restore, const Update* update=nullptr) {
+    if (!authorized(update)) return Result::cancelled;
     Image next{};
     if (restore) {
         if (!previous.api.version) return Result::no_previous;
@@ -92,14 +96,27 @@ inline Result replace(HMODULE host, bool restore) {
         slash[1]=0;
         if (swprintf_s(source,L"%lsFrameWarpEngine.dll",dir)<0 ||
             swprintf_s(next.file,L"%lsFrameWarpEngine.%lu.%llu.%llu.dll",dir,
-                GetCurrentProcessId(),GetTickCount64(),++serial)<0 ||
-            !CopyFileW(source,next.file,TRUE)) return Result::copy_failed;
+                GetCurrentProcessId(),GetTickCount64(),++serial)<0) return Result::copy_failed;
+        LockedImage lock;
+        if (update) {
+            if (!lock.stage(next.file,*update)) return Result::verification;
+            if (!authorized(update)) {
+                lock.close();
+                discard(next);
+                return Result::cancelled;
+            }
+        } else if (!CopyFileW(source,next.file,TRUE)) return Result::copy_failed;
         next.module=LoadLibraryExW(next.file,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        lock.close();
         if (!next.module) { discard(next); return Result::load_failed; }
         auto query=reinterpret_cast<FWQuery>(GetProcAddress(next.module,"FrameWarpQuery"));
         if (!query || !query(FW_ABI,sizeof(FWApi),&next.api) || !compatible(next.api)) {
             discard(next);
             return Result::mismatch;
+        }
+        if (update && std::strcmp(next.api.commit,update->commit)) {
+            discard(next);
+            return Result::verification;
         }
         if (!probe(next.api)) { discard(next); return Result::failed_probe; }
     }
@@ -108,7 +125,15 @@ inline Result replace(HMODULE host, bool restore) {
     // loader lock inversion. No DLL address is referenced by a GPU command.
     // Never queue a writer behind a submission that may be waiting on a
     // different thread entering a late-latch read. Retry only on the worker.
-    while (!TryAcquireSRWLockExclusive(&gate)) Sleep(1);
+    while (!TryAcquireSRWLockExclusive(&gate)) {
+        if (!authorized(update)) { discard(next); return Result::cancelled; }
+        Sleep(1);
+    }
+    if (!authorized(update)) {
+        ReleaseSRWLockExclusive(&gate);
+        discard(next);
+        return Result::cancelled;
+    }
     if (!restore) std::swap(previous,next);
     std::swap(active,previous);
     ReleaseSRWLockExclusive(&gate);
