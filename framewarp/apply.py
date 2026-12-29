@@ -1323,3 +1323,4 @@ edit("warp.h","// F9 calibration:", "// Overlay calibration:")
 exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
 
 exec(compile(insert("stream_tags.py"), "stream_tags.py", "exec"))
+exec(compile(insert("weapon_fill.py"), "weapon_fill.py", "exec"))
