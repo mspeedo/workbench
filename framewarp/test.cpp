@@ -12,7 +12,21 @@
 #include "src/cp_profile.h"
 #include "src/sl_tag_policy.h"
 #include "src/source_pacing.h"
+#include "src/repeat_warp.h"
 int main() {
+    {
+        r2w::repeatwarp::Correction c;
+        assert(c.update(false,0,3,{.02f,0},{},.04f).length()==0);
+        assert(c.update(true,3,3,{.01f,0},{},.04f).yaw==.01f);
+        assert(c.update(true,6,3,{},{},.04f).yaw==.01f);
+        assert(c.update(false,0,3,{.01f,0},{.02f,0},.04f).length()==0);
+        assert(c.update(true,3,3,{.1f,0},{},.04f).yaw<=.04001f);
+        assert(c.update(true,36,3,{-.1f,0},{},.04f).yaw>.039f);
+        const auto residual=c.update(false,0,3,{},{.02f,0},.04f);
+        assert(residual.yaw>0 && residual.yaw<.02f);
+        assert(c.update(true,3,3,{-.03f,0},{},.04f).yaw<0);
+        assert(c.update(true,80,60,{},{},.04f).length()==0);
+    }
     {
         r2w::sourcepace::Clock c;
         constexpr int64_t hz=6000000;

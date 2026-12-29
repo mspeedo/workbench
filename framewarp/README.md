@@ -2,6 +2,14 @@
 
 Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. Place `reflex2warp.addon64` alongside the game executable. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
+## STALKER 2 repeat smoothing test
+
+Use fixed MFG 4x, borderless, Frame Warp on, Warp with DLSS FG on, camera following on, first-person pivot and calibrated sensitivity. Disable both FPS caps for the first comparison. Enable **Fresh mouse smoothing on repeats**. This persistent switch selects independent presentation with one queued frame and no overlay cap. It samples raw mouse counts just before submission independently of the in-game Fresh Mouse Sampling option.
+
+When a picture repeats, including normal refresh-rate mismatches, the presenter rotates it for new input only. It stops integrating after 32 ms or at the smaller of the configured angle and 0.04 radians. On new pictures it subtracts camera rotation and reduces residual correction. Ordinary new pictures with no residual receive no added rotation. No extra frame is held for interpolation. GPU and compositor costs still apply. A blocked presenter cannot cover a stall. Object animation, translation and newly exposed pixels cannot be reconstructed.
+
+Pan slowly, stop, reverse and repeat in ADS. Check the warped repeats counter. In the pacing CSV, overlay_new and overlay_repeat use the picture sequence as token. Their time is the overlay Present return, not scanout. The last two columns give applied yaw and pitch offsets in radians.
+
 ## STALKER 2 source pacing test
 
 The Source FPS limit starts off. It is available for the Steam and WinGDK shipping executables even when Frame Warp is off. Its checkbox and rate persist until changed. Set MFG to fixed 4x, use native Reflex sleep, disable the separate output FPS cap and avoid stacking other limiters. Leave Frame Warp off. Compare the same pan uncapped and at 60 source FPS (240 output when sustained). Try 55 if simulation frequently exceeds 16.67 ms.

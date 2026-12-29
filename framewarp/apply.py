@@ -1318,3 +1318,65 @@ edit("hooks.cpp",anchor,'''    if (sourcepace::recording.load(std::memory_order_
 anchor="uint64_t Warp::present_count() const { return g_presents.load(std::memory_order_relaxed); }"
 warp(anchor,insert("source_pacing.inc")+"\n"+anchor)
 cp_after("warp.cpp","    track_fg();","    sourcepace::tick(swapchain);")
+
+# STALKER 2 only. Override the presentation route without modifying saved preferences.
+Path("src/repeat_warp.h").write_text(insert("repeat_warp.h"),encoding="utf-8")
+for unit in ("main.cpp","warp.cpp"):
+    cp_after(unit,'#include "warp.h"','#include "repeat_warp.h"')
+cp_after("settings.h","    bool s2_limit = false;","    bool s2_smooth = false;")
+cp_after("settings.cpp",'    f("Stalker2SourceLimit", s.s2_limit);','    f("Stalker2SmoothRepeats", s.s2_smooth);')
+cp_after("main.cpp",'        ImGui::SeparatorText("STALKER 2 - MFG pacing");','''        if (ImGui::Checkbox("Fresh mouse smoothing on repeats",&s.s2_smooth)) {
+            save_settings(); g_settings_dirty=false;
+        }
+        ImGui::SetItemTooltip("Uses raw mouse input on repeated pictures. Overrides presentation, queue and overlay cap while active.");
+        if (s.s2_smooth) {
+            ImGui::TextWrapped("Requires Frame Warp, Warp with DLSS FG, camera following and first-person pivot. Uses its own fresh samples.");
+            ImGui::Text("%s | warped repeats %u | recovery pictures %u",
+                repeatwarp::enabled.load()?"Own presentation requested":"Waiting for Frame Warp and FG",
+                repeatwarp::filled.load(),repeatwarp::recovered.load());
+        }''')
+anchor='''    {
+        const char* modes[] = {"In the game's frames (game frame rate)"'''
+edit("main.cpp",anchor,anchor.replace("    {","    if (!repeatwarp::enabled.load()) {"))
+warp("    const bool overlay_mode = g_settings.present_mode != 0;",'''    const bool smooth_repeats = g_settings.s2_smooth && sourcepace::detected() &&
+        g_settings.enabled && g_settings.fg_support && g_fg.on;
+    if (repeatwarp::enabled.load(std::memory_order_relaxed)!=smooth_repeats)
+        repeatwarp::enabled.store(smooth_repeats);
+    const bool overlay_mode = smooth_repeats || g_settings.present_mode != 0;''')
+warp("struct Shown {",insert("repeat_warp.inc")+"\nstruct Shown {")
+cp_after("warp.cpp","    GroupRefresh group_refresh;","    RepeatHistory history{};")
+cp_after("warp.cpp","        first_shown = 0;", "        history={};")
+cp_after("warp.cpp","                current_gen = g_pub.generation;","                history={};")
+warp("        cfg.latency = UINT(std::clamp(g_settings.present_queued_frames, 1, 3));",'''        const bool smooth_mode=repeatwarp::enabled.load();
+        cfg.latency = smooth_mode ? 1u : UINT(std::clamp(g_settings.present_queued_frames, 1, 3));''')
+warp("        const int cap = g_settings.present_fps_cap;", "        const int cap = smooth_mode ? 0 : g_settings.present_fps_cap;")
+warp("        if (fixed_refresh) fixed_view = presenter_view(due, shown.cam, &group_refresh);",'''        const bool smoothing=smooth_mode && shown.cam.grouped && !g_settings.debug_view && !g_settings.test_yaw;
+        if (fixed_refresh && !smoothing) fixed_view = presenter_view(due, shown.cam, &group_refresh);''')
+warp("        in.route = select_route(shown.cam, h, sequence, aim_now,",
+     "        in.route = smoothing ? WarpRoute::live : select_route(shown.cam, h, sequence, aim_now,")
+anchor="""        if (in.route == WarpRoute::clean)
+            store_matrix(ps.matrix_ptr, g_lw.fixed.matrix);"""
+warp(anchor,'''        if (smoothing) {
+            fixed_view=history.sample(shown.cam,stay_now!=0);
+            ps.matrix_ptr[32]=(fixed_view.yaw!=0 || fixed_view.pitch!=0)?1.f:0.f;
+        } else history={};
+'''+anchor)
+cp_after("warp.cpp","        last_present = qpc_now();",'''        if (smoothing) {
+            if (fixed_view.yaw!=0 || fixed_view.pitch!=0) {
+                if (stay_now) ++repeatwarp::filled;
+                else ++repeatwarp::recovered;
+            }
+            if (sourcepace::recording.load(std::memory_order_relaxed))
+                sourcepace::event(stay_now?"overlay_repeat":"overlay_new",uint32_t(shown_seq),last_present,
+                    0,shown.cam.base.fwd,fixed_view.yaw,fixed_view.pitch);
+        }''')
+# Reuse the fractional filter and retain the overlay's HDR conversion.
+edit("shaders.h","if (convert == 3 && filter_rotation > 0.5)",
+     "if ((convert == 3 || (mask_flags & 0x40000000u)!=0u) && filter_rotation > 0.5)")
+warp("""        set_blit_params(L, view, uint32_t(overlay.conversion()), w, h, ps.matrix.Get(), gpu_at(base));
+        L->DrawInstanced(3, 1, 0, 0);""","""        write_srv(base+4,smoothing?shown.color.Get():nullptr,typed_format(shown.color->GetDesc().Format));
+        if (smoothing) barrier(L,shown.color.Get(),kNpsr,kAllSrv);
+        set_blit_params(L,view,uint32_t(overlay.conversion()),w,h,ps.matrix.Get(),gpu_at(base),
+                        true,0,false,false,smoothing?0x40000000u:0u);
+        L->DrawInstanced(3, 1, 0, 0);
+        if (smoothing) barrier(L,shown.color.Get(),kAllSrv,kNpsr);""")

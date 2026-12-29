@@ -19,7 +19,7 @@ struct Row {
     int64_t stamp;
     double waited;
     int fps;
-    float x=0,y=0,z=0;
+    float x=0,y=0,z=0,yaw=0,pitch=0;
     int slot=-1,size=0,reported=0,warp=0;
     unsigned output=0,limit=0;
     HRESULT result=E_PENDING;
@@ -28,9 +28,10 @@ struct Row {
 static std::mutex guard;
 static std::vector<Row> rows;
 static int64_t start=0;
-void event(const char* type,uint32_t token,int64_t when,double wait,const float* forward) {
+void event(const char* type,uint32_t token,int64_t when,double wait,const float* forward,float yaw,float pitch) {
     if (!recording.load(std::memory_order_relaxed)) return;
     Row row{type,token,when,wait,target.load()};
+    row.yaw=yaw; row.pitch=pitch;
     if (forward) { row.x=forward[0]; row.y=forward[1]; row.z=forward[2]; }
     std::lock_guard<std::mutex> lock(guard);
     if (recording.load() && when>=start && rows.size()<32768) rows.push_back(row);
@@ -90,12 +91,12 @@ static void save() {
     _wfopen_s(&out,name.c_str(),L"wbx");
     bool ok=false;
     if (out) {
-        std::fputs("event,token,time_ms,source_limit_fps,added_wait_ms,fwd_x,fwd_y,fwd_z,slot,size,reported,framewarp,stats_hr,present_count,present_refresh,sync_refresh,sync_ms,output_cap_fps,reflex_limit_us\n",out);
+        std::fputs("event,token,time_ms,source_limit_fps,added_wait_ms,fwd_x,fwd_y,fwd_z,slot,size,reported,framewarp,stats_hr,present_count,present_refresh,sync_refresh,sync_ms,output_cap_fps,reflex_limit_us,correction_yaw_rad,correction_pitch_rad\n",out);
         for (const auto& r:rows) {
-            std::fprintf(out,"%s,%u,%.6f,%d,%.6f,%.9g,%.9g,%.9g,%d,%d,%d,%d,%ld,%u,%u,%u,%.6f,%u,%u\n",
+            std::fprintf(out,"%s,%u,%.6f,%d,%.6f,%.9g,%.9g,%.9g,%d,%d,%d,%d,%ld,%u,%u,%u,%.6f,%u,%u,%.9g,%.9g\n",
                 r.type,r.id,qpc_ms(r.stamp-start),r.fps,r.waited,r.x,r.y,r.z,r.slot,r.size,r.reported,r.warp,
                 long(r.result),r.stats.PresentCount,r.stats.PresentRefreshCount,r.stats.SyncRefreshCount,
-                SUCCEEDED(r.result)?qpc_ms(r.stats.SyncQPCTime.QuadPart-start):-1.,r.output,r.limit);
+                SUCCEEDED(r.result)?qpc_ms(r.stats.SyncQPCTime.QuadPart-start):-1.,r.output,r.limit,r.yaw,r.pitch);
         }
         const bool clean=!std::ferror(out);
         ok=std::fclose(out)==0 && clean;

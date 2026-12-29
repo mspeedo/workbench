@@ -25,5 +25,5 @@ inline std::atomic<int64_t> last_tick{0},period_us{0},wait_us{0};
 inline std::atomic<bool> recording{false};
 bool detected();
 void source(uint32_t token,bool native);
-void event(const char* type,uint32_t token,int64_t when,double wait=0,const float* forward=nullptr);
+void event(const char* type,uint32_t token,int64_t when,double wait=0,const float* forward=nullptr,float yaw=0,float pitch=0);
 }
