@@ -274,6 +274,68 @@ void reset_mouse_history();
 void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y);
 bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled = nullptr);
 double mouse_packet_period_qpc();""")
+edit("camera.h", "void sensitivity(float& yaw, float& pitch, const char** source = nullptr);",
+     "void sensitivity(float& yaw, float& pitch, const char** source = nullptr, float vfov = 0.0f);")
+
+edit("camera.cpp", "std::atomic<float> g_sens_yaw{0.0f}, g_sens_pitch{0.0f};",
+     """std::atomic<float> g_sens_yaw{0.0f}, g_sens_pitch{0.0f};
+std::atomic<float> g_sens_vfov{0.0f};
+float sens_fov_scale(float vfov) { return (vfov > 0.05f && vfov < 2.8f) ? std::tan(0.5f * vfov) : 1.0f; }""")
+edit("camera.cpp",
+     """    if (g_follow.load() != 1) {
+        s = Stretch{};
+        return;
+    }""",
+     """    if (g_follow.load() != 1 || (a.vfov > 0.05f && b.vfov > 0.05f && std::fabs(b.vfov - a.vfov) > 0.01f)) {
+        s = Stretch{};
+        return;
+    }""")
+edit("camera.cpp",
+     """        const double r = s.yaw / s.dx;
+        if (std::fabs(r) >= 0.0005 && std::fabs(r) <= 3.0) push_ratio(g_yaw_ratios, float(r), g_sens_yaw, g_sens_yaw_n);""",
+     """        const double r = s.yaw / s.dx;
+        const double fov_t = double(sens_fov_scale(b.vfov));
+        if (std::fabs(r) >= 0.0005 && std::fabs(r) <= 3.0) push_ratio(g_yaw_ratios, float(r / fov_t), g_sens_yaw, g_sens_yaw_n);""")
+edit("camera.cpp",
+     """        const double r = s.pitch / s.dy;
+        if (std::fabs(r) >= 0.0005 && std::fabs(r) <= 3.0) push_ratio(g_pitch_ratios, float(r), g_sens_pitch, g_sens_pitch_n);""",
+     """        const double r = s.pitch / s.dy;
+        const double fov_t = double(sens_fov_scale(b.vfov));
+        if (std::fabs(r) >= 0.0005 && std::fabs(r) <= 3.0) push_ratio(g_pitch_ratios, float(r / fov_t), g_sens_pitch, g_sens_pitch_n);""")
+edit("camera.cpp", "    g_last_qpc = c.qpc;",
+     "    g_last_qpc = c.qpc;\n    if (c.vfov > 0.05f && c.vfov < 2.8f) g_sens_vfov.store(c.vfov, std::memory_order_relaxed);")
+edit("camera.cpp",
+     """    s.yaw = g_sens_yaw.load();
+    s.pitch = g_sens_pitch.load();""",
+     """    const float scale = sens_fov_scale(g_sens_vfov.load(std::memory_order_relaxed));
+    s.yaw = g_sens_yaw.load() * scale;
+    s.pitch = g_sens_pitch.load() * scale;""")
+edit("camera.cpp",
+     """void sensitivity(float& yaw, float& pitch, const char** source) {
+    const Settings& st = g_settings;
+    const float manual_pitch = st.sens_pitch * (st.invert_y ? 1.0f : -1.0f);
+    if (!st.sens_auto) {
+        yaw = st.sens_yaw;
+        pitch = manual_pitch;
+        if (source) *source = "set by hand";
+        return;
+    }
+    const Sensitivity m = measured();""",
+     """void sensitivity(float& yaw, float& pitch, const char** source, float vfov) {
+    const Settings& st = g_settings;
+    const float manual_pitch = st.sens_pitch * (st.invert_y ? 1.0f : -1.0f);
+    if (!st.sens_auto) {
+        yaw = st.sens_yaw;
+        pitch = manual_pitch;
+        if (source) *source = "set by hand";
+        return;
+    }
+    Sensitivity m = measured();
+    if (vfov > 0.05f && vfov < 2.8f) {
+        const float scale = sens_fov_scale(vfov);
+        m.yaw = g_sens_yaw.load() * scale;
+        m.pitch = g_sens_pitch.load() * scale;
+    }""")
 
 edit("camera.cpp", "MouseSample g_mouse[kMouse];\nint g_mouse_next = 0, g_mouse_n = 0;",
      """MouseSample g_mouse[kMouse];

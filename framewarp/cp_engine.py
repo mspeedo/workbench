@@ -698,7 +698,7 @@ warp("""    float yaw = 0.0f, pitch = 0.0f;
     if (cp_engine::live_sensitivity(yaw, pitch)) {
         source = "Cyberpunk live look";
     } else {
-        camera::sensitivity(yaw, pitch, &source);
+        camera::sensitivity(yaw, pitch, &source, p.cam_match ? p.cam.vfov : 0.0f);
     }""")
 
 # FreshMouse: allow live look sensitivity immediately and cancel Draw Ahead lead identically!
