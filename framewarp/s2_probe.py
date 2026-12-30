@@ -310,9 +310,9 @@ edit("main.cpp",
                     ImGui::TextColored(kGood, "Recommended S.T.A.L.K.E.R. 2 settings applied and saved.");
                 }
                 changed(ImGui::Checkbox("Draw Ahead##Stalker2", &s.s2_draw_ahead));
-                ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders, shrinking warp angles and edge/weapon disocclusion. Requires Reflex markers and Follow game camera.");
+                ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders, shrinking warp angles and edge disocclusion. Requires Reflex markers and Follow game camera.");
                 if (s.s2_draw_ahead) {
-                    changed(ImGui::SliderInt("Camera prediction##S2", &s.s2_ahead_percent, 1, 150, "%d%%", ImGuiSliderFlags_AlwaysClamp));
+                    s.s2_ahead_percent = 100;
                     double reach = 0.0;
                     unsigned turns = 0, misses = 0;
                     {
