@@ -33,6 +33,24 @@ edit("main.cpp",
             case 3: ImGui::TextDisabled("Probe complete. See STALKER2 PROBE in ReShade.log."); break;
             default: ImGui::TextDisabled("Idle (zero overhead until clicked)."); break;
             }
+            ImGui::Spacing();
+            ImGui::TextDisabled("Diagnostic hide tests (toggle while ADS to identify reticle & laser):");
+            uint32_t hm = s2_probe::hide_mask();
+            const uint32_t hm0 = hm;
+            auto hcb = [&](const char* label, uint32_t bit) {
+                bool on = (hm & (1u << bit)) != 0;
+                if (ImGui::Checkbox(label, &on)) {
+                    if (on) hm |= (1u << bit);
+                    else hm &= ~(1u << bit);
+                }
+            };
+            hcb("Hide A: post-upscale alpha v=84 (0x58cf...)", 0);
+            hcb("Hide B: post-upscale additive quad v=6 #1 (0xd142...)", 1);
+            hcb("Hide C: post-upscale additive v=84 (0xa763...)", 2);
+            hcb("Hide D: post-upscale additive quad v=6 #2 (0x19d0...)", 3);
+            hcb("Hide E: pre-upscale additive v=432 (0xd03f...)", 4);
+            hcb("Hide ALL post-upscale translucent draws (any sight/laser)", 5);
+            if (hm != hm0) s2_probe::set_hide_mask(hm);
         } else {
             ImGui::TextDisabled("Inactive: current process is not Stalker2.");
         }

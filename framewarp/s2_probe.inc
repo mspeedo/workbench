@@ -28,9 +28,14 @@ static bool is_stalker2() {
 static bool installed = false;
 static std::atomic<int> g_state{0};         // 0=idle, 1=countdown, 2=capturing, 3=done
 static std::atomic<bool> g_capturing{false};
+static std::atomic<uint32_t> g_hide_mask{0};  // diagnostic draw-skip bitmask
 static std::atomic<int64_t> g_due_qpc{0};
 static std::atomic<int64_t> g_end_qpc{0};
 static std::atomic<uint32_t> g_seq{0};
+
+static inline bool active() {
+    return g_capturing.load(std::memory_order_relaxed) || g_hide_mask.load(std::memory_order_relaxed) != 0;
+}
 
 struct PsoMeta {
     U ps_hash = 0;
@@ -151,14 +156,14 @@ static void on_destroy_pipeline(device*, pipeline pipe) {
 }
 
 static void on_bind_pipeline(command_list* cmd, pipeline_stage stage, pipeline pipe) {
-    if (!g_capturing.load(std::memory_order_relaxed) || !cmd) return;
+    if (!active() || !cmd) return;
     if (!(unsigned(stage) & 0x100088u)) return;
     std::lock_guard<std::mutex> lk(g_cmd_lock);
     g_cmds[U(cmd->get_native())].pipe = pipe.handle;
 }
 
 static void on_bind_rts(command_list* cmd, uint32_t n, const resource_view* rts, resource_view ds) {
-    if (!g_capturing.load(std::memory_order_relaxed) || !cmd) return;
+    if (!active() || !cmd) return;
     std::lock_guard<std::mutex> lk(g_cmd_lock);
     auto& st = g_cmds[U(cmd->get_native())];
     st.rt_count = n;
@@ -168,7 +173,7 @@ static void on_bind_rts(command_list* cmd, uint32_t n, const resource_view* rts,
 
 static bool on_begin_pass(command_list* cmd, uint32_t n, const render_pass_render_target_desc* rts,
                           const render_pass_depth_stencil_desc* ds, render_pass_flags) {
-    if (!g_capturing.load(std::memory_order_relaxed) || !cmd) return false;
+    if (!active() || !cmd) return false;
     std::lock_guard<std::mutex> lk(g_cmd_lock);
     auto& st = g_cmds[U(cmd->get_native())];
     st.rt_count = n;
@@ -178,7 +183,7 @@ static bool on_begin_pass(command_list* cmd, uint32_t n, const render_pass_rende
 }
 
 static bool on_end_pass(command_list* cmd) {
-    if (!g_capturing.load(std::memory_order_relaxed) || !cmd) return false;
+    if (!active() || !cmd) return false;
     std::lock_guard<std::mutex> lk(g_cmd_lock);
     auto& st = g_cmds[U(cmd->get_native())];
     st.rt_count = 0;
@@ -188,7 +193,7 @@ static bool on_end_pass(command_list* cmd) {
 }
 
 static void on_reset_cmd(command_list* cmd) {
-    if (!g_capturing.load(std::memory_order_relaxed) || !cmd) return;
+    if (!active() || !cmd) return;
     std::lock_guard<std::mutex> lk(g_cmd_lock);
     g_cmds.erase(U(cmd->get_native()));
 }
@@ -199,67 +204,82 @@ static void on_destroy_cmd(command_list* cmd) {
     g_cmds.erase(U(cmd->get_native()));
 }
 
-static void record_draw(command_list* cmd, uint32_t verts, uint32_t instances, bool indexed) {
-    if (!g_capturing.load(std::memory_order_relaxed) || !cmd) return;
+static bool match_hide(uint32_t mask, const PsoMeta& pm, uint32_t w, uint32_t h, uint32_t fmt) {
+    if ((mask & (1u << 0)) && pm.ps_hash == 0x58cf82f60658157bull) return true;
+    if ((mask & (1u << 1)) && pm.ps_hash == 0xd14248abdc06b0d2ull) return true;
+    if ((mask & (1u << 2)) && pm.ps_hash == 0xa763c71b93b84892ull) return true;
+    if ((mask & (1u << 3)) && pm.ps_hash == 0x19d039132ba14998ull) return true;
+    if ((mask & (1u << 4)) && pm.ps_hash == 0xd03fbe5749533b76ull) return true;
+    if ((mask & (1u << 5)) && fmt == 10u && w >= 3000u && h >= 1200u && pm.blend_enable && !pm.depth_write)
+        return true;
+    return false;
+}
+
+static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances, bool indexed) {
+    const bool cap = g_capturing.load(std::memory_order_relaxed);
+    const uint32_t hmask = g_hide_mask.load(std::memory_order_relaxed);
+    if ((!cap && !hmask) || !cmd) return false;
+
     CmdState cs{};
     {
         std::lock_guard<std::mutex> lk(g_cmd_lock);
         auto it = g_cmds.find(U(cmd->get_native()));
-        if (it == g_cmds.end() || !it->second.pipe || !it->second.rt0.handle) return;
+        if (it == g_cmds.end() || !it->second.pipe || !it->second.rt0.handle) return false;
         cs = it->second;
     }
     PsoMeta pm{};
     {
         std::lock_guard<std::mutex> lk(g_pso_lock);
         auto it = g_psos.find(cs.pipe);
-        if (it == g_psos.end()) return;
+        if (it == g_psos.end()) return false;
         pm = it->second;
     }
     auto* dev = cmd->get_device();
-    if (!dev) return;
+    if (!dev) return false;
     const resource res = dev->get_resource_from_view(cs.rt0);
-    if (!res.handle) return;
+    if (!res.handle) return false;
     const resource_desc rd = dev->get_resource_desc(res);
     const uint32_t w = rd.texture.width, h = rd.texture.height, fmt = uint32_t(rd.texture.format);
-    if (w < 640 || h < 360) return;
+    if (w < 640 || h < 360) return false;
 
-    const uint32_t seq = ++g_seq;
-    // Record all scene-sized RTs, and detailed PSO buckets for translucent or no-depth-write draws.
-    std::lock_guard<std::mutex> lk(g_cap_lock);
-    g_rts[{w, h, fmt}]++;
-    if (!pm.blend_enable && pm.depth_write) return;
-
-    BucketKey bk{};
-    bk.ps_hash = pm.ps_hash;
-    bk.vs_hash = pm.vs_hash;
-    bk.w = w;
-    bk.h = h;
-    bk.fmt = fmt;
-    bk.flags = uint8_t((pm.blend_enable ? 1u : 0u) | (pm.depth_test ? 2u : 0u) |
-                       (pm.depth_write ? 4u : 0u) | (cs.has_ds ? 8u : 0u) | (indexed ? 16u : 0u));
-    bk.src_bf = pm.src_bf;
-    bk.dst_bf = pm.dst_bf;
-    auto& st = g_buckets[bk];
-    if (st.draws == 0) {
-        st.first_seq = seq;
-        st.ps_size = pm.ps_size;
-        st.vs_size = pm.vs_size;
+    if (cap) {
+        const uint32_t seq = ++g_seq;
+        // Record all scene-sized RTs, and detailed PSO buckets for translucent or no-depth-write draws.
+        std::lock_guard<std::mutex> lk(g_cap_lock);
+        g_rts[{w, h, fmt}]++;
+        if (pm.blend_enable || !pm.depth_write) {
+            BucketKey bk{};
+            bk.ps_hash = pm.ps_hash;
+            bk.vs_hash = pm.vs_hash;
+            bk.w = w;
+            bk.h = h;
+            bk.fmt = fmt;
+            bk.flags = uint8_t((pm.blend_enable ? 1u : 0u) | (pm.depth_test ? 2u : 0u) |
+                               (pm.depth_write ? 4u : 0u) | (cs.has_ds ? 8u : 0u) | (indexed ? 16u : 0u));
+            bk.src_bf = pm.src_bf;
+            bk.dst_bf = pm.dst_bf;
+            auto& st = g_buckets[bk];
+            if (st.draws == 0) {
+                st.first_seq = seq;
+                st.ps_size = pm.ps_size;
+                st.vs_size = pm.vs_size;
+            }
+            st.draws++;
+            st.last_seq = seq;
+            st.min_verts = std::min(st.min_verts, verts);
+            st.max_verts = std::max(st.max_verts, verts);
+            st.total_verts += uint64_t(verts) * std::max(1u, instances);
+        }
     }
-    st.draws++;
-    st.last_seq = seq;
-    st.min_verts = std::min(st.min_verts, verts);
-    st.max_verts = std::max(st.max_verts, verts);
-    st.total_verts += uint64_t(verts) * std::max(1u, instances);
+    return hmask && match_hide(hmask, pm, w, h, fmt);
 }
 
 static bool on_draw(command_list* cmd, uint32_t v, uint32_t inst, uint32_t, uint32_t) {
-    record_draw(cmd, v, inst, false);
-    return false;
+    return handle_draw(cmd, v, inst, false);
 }
 
 static bool on_draw_indexed(command_list* cmd, uint32_t idx, uint32_t inst, uint32_t, int32_t, uint32_t) {
-    record_draw(cmd, idx, inst, true);
-    return false;
+    return handle_draw(cmd, idx, inst, true);
 }
 
 static void dump_results() {
@@ -312,6 +332,16 @@ static void request_probe() {
 
 static int probe_state() { return g_state.load(std::memory_order_acquire); }
 
+static uint32_t hide_mask() { return g_hide_mask.load(std::memory_order_relaxed); }
+
+static void set_hide_mask(uint32_t m) {
+    const uint32_t prev = g_hide_mask.exchange(m, std::memory_order_release);
+    if (prev != 0 && m == 0 && !g_capturing.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lk(g_cmd_lock);
+        g_cmds.clear();
+    }
+}
+
 static void tick() {
     if (!installed) return;
     const int st = g_state.load(std::memory_order_acquire);
@@ -347,6 +377,7 @@ static void events(bool add) {
     if (!installed) return;
     if (!add) {
         g_capturing.store(false, std::memory_order_release);
+        g_hide_mask.store(0, std::memory_order_release);
         g_state.store(0, std::memory_order_release);
     }
 #define S2_EVENT(ev, fn) if (add) reshade::register_event<reshade::addon_event::ev>(fn); else reshade::unregister_event<reshade::addon_event::ev>(fn)
