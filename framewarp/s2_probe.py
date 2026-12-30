@@ -219,7 +219,7 @@ warp("        const bool first = !cadence.have_index || g_fg.index != cadence.in
         const uint32_t batch = first && g_settings.fg_support ? camera::batch_size(g_fg.index, qpc_now()) : 0;
         if (first && cadence.have_index && g_fg.current_ok && g_settings.fg_support &&
             s2ahead::percent.load(std::memory_order_relaxed) &&
-            s2ahead::finish_four(cadence.index, g_fg.index, cadence.size, cadence.place, cadence.reported, batch)) {
+            s2ahead::finish_group(cadence.index, g_fg.index, cadence.size, cadence.place, cadence.reported, batch)) {
             g_fg.index = cadence.index;
             first = false;
         }''')
