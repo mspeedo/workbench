@@ -1,10 +1,21 @@
 # Experimental S.T.A.L.K.E.R. 2 section under Game-specific:
+#   - Persistent settings (Stalker2Reticle, Stalker2ReticleNits)
+#   - Apply recommended S.T.A.L.K.E.R. 2 settings preset button
 #   - Protect ADS reticles & lasers (redirects UE5 post-upscale separate translucency into cp_holo unwarped overlay)
+#   - Transmittance-alpha support for UE5 SeparateTranslucency (black sniper scope stadia / distance lines)
 #   - One-shot D3D12 ADS reticle/laser probe + diagnostic hide tests
 
 Path("src/s2_probe.inc").write_text(insert("s2_probe.inc"), encoding="utf-8")
 
-# Extend cp_holo.h with genericMode, genericNits, and pickLatest() (zero effect when genericMode is false).
+# 1. Persistent settings in settings.h / settings.cpp.
+edit("settings.h", "    int cp_reticle_nits = 300;",
+     "    int cp_reticle_nits = 300;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;")
+edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
+     '    f("CyberpunkReticleNits", s.cp_reticle_nits);\n    f("Stalker2Reticle", s.s2_reticle);\n    f("Stalker2ReticleNits", s.s2_reticle_nits);')
+
+# 2. Extend cp_holo.h with genericMode, genericNits, transmittance, and pickLatest().
+edit("cp_holo.h", "    bool submitted=false, additive=false;",
+     "    bool submitted=false, additive=false, transmittance=false;")
 cp_after("cp_holo.h",
          "inline std::atomic<bool> enabled{false};",
          "inline std::atomic<bool> genericMode{false};\ninline std::atomic<int> genericNits{400};")
@@ -33,8 +44,44 @@ cp_after("cp_holo.h",
         }
     }
 }''')
+edit("cp_holo.h",
+'''inline Ref appendLayer(unsigned plane,uint32_t index,uint64_t list,unsigned w,unsigned h,bool additive=false){
+    std::lock_guard<std::mutex> l(lock);
+    for(auto& r:pool[plane])
+        if(r && !r->submitted && r->index==index && r->list==list && r->w==w && r->h==h &&
+           ms_since(r->stamp)<120.){
+            // Preserve coverage if any draw in this layer attenuates the scene.
+            r->additive=r->additive && additive;
+            return r;
+        }
+    return {};
+}
+inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,unsigned h,uint64_t list,bool additive=false){''',
+'''inline Ref appendLayer(unsigned plane,uint32_t index,uint64_t list,unsigned w,unsigned h,bool additive=false,bool transmittance=false){
+    std::lock_guard<std::mutex> l(lock);
+    for(auto& r:pool[plane])
+        if(r && !r->submitted && r->index==index && r->list==list && r->w==w && r->h==h &&
+           r->transmittance==transmittance && ms_since(r->stamp)<120.){
+            // Preserve coverage if any draw in this layer attenuates the scene.
+            r->additive=r->additive && additive;
+            return r;
+        }
+    return {};
+}
+inline Ref reserve(ID3D12Device* dev,unsigned plane,uint32_t index,unsigned w,unsigned h,uint64_t list,bool additive=false,bool transmittance=false){''')
+edit("cp_holo.h",
+     "    r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;r.additive=additive;",
+     "    r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;r.additive=additive;r.transmittance=transmittance;")
 
-# Allow warp.cpp to composite cp_holo layers in genericMode (e.g. S.T.A.L.K.E.R. 2).
+# 3. Transmittance-alpha support in kSightPack and kSightBlit (bit 2 = 4u, unused in both shaders).
+edit("shaders.h",
+     "        [branch] if(flags & 32u)b=scaledAt(glassTex,id.xy,glassSize);",
+     "        [branch] if(flags & 32u){b=scaledAt(glassTex,id.xy,glassSize);if((flags & 4u)!=0u)b.a=1.0-saturate(b.a);}")
+edit("shaders.h",
+     "            const float bCov=glassAdd?0.0:saturate(glass.a);",
+     "            const bool glassTrans=(mask_flags & 4u)!=0u;\n            const float bCov=glassAdd?0.0:(glassTrans?(1.0-saturate(glass.a)):saturate(glass.a));")
+
+# 4. Allow warp.cpp to composite cp_holo layers in genericMode (e.g. S.T.A.L.K.E.R. 2).
 edit("warp.cpp",
 '''    unsigned sightFlags=0;
     const bool sightOn=cp_holo::enabled.load();
@@ -72,9 +119,10 @@ edit("warp.cpp",
             write_srv(p.base+kBlitSrv+5+i,layer->texture.Get(),kWarpFormat);
             sightFlags|=16u<<i;
             if(layer->additive)sightFlags|=1u<<(i?31:19);
+            if(i==1 && layer->transmittance)sightFlags|=4u;
         }
         if(sightFlags){
-            // Bits 8..18 & 20..30 carry 11-bit nit scales (0..2000); bits 19 & 31 mark additive PSO blend mode.
+            // Bits 8..18 & 20..30 carry 11-bit nit scales (0..2000); bits 19 & 31 mark additive PSO blend mode; bit 2 marks glass transmittance.
             const int rawNits=sightGeneric?cp_holo::genericNits.load(std::memory_order_relaxed):g_settings.cp_reticle_nits;
             const unsigned nits=unsigned(std::clamp(rawNits,0,2000));
             sightFlags|=(nits<<8)|(nits<<20);
@@ -93,6 +141,7 @@ edit("warp.cpp",
         cp_holo::heartbeat=qpc_now();
     }''')
 
+# 5. Wire events, tick, and UI in main.cpp.
 cp_after("main.cpp", '#include "cp_holo.inc"', '#include "s2_probe.inc"')
 cp_after("main.cpp", "            cp_sight::events(true);", "            s2_probe::events(true);")
 cp_after("main.cpp", "            cp_sight::events(false);", "            s2_probe::events(false);")
@@ -114,16 +163,65 @@ edit("main.cpp",
         ImGui::TextUnformatted("S.T.A.L.K.E.R. 2 (experimental)");
         ImGui::Indent();
         if (s2_probe::is_stalker2()) {
-            bool prot = s2_probe::protect_enabled();
-            if (ImGui::Checkbox("Protect ADS reticles & lasers (unwarped overlay)", &prot))
-                s2_probe::set_protect(prot);
+            static int64_t s2_preset_qpc = 0;
+            if (ImGui::Button("Apply recommended S.T.A.L.K.E.R. 2 settings")) {
+                s.enabled = true;
+                s.present_mode = 0;
+                s.fg_support = true;
+                s.fg_advance_percent = 100;
+                s.fg_max_ms = 0;
+                s.fg_fresh_mouse = true;
+                s.fg_aim_clock = true;
+                s.fg_smoothing_ms = 5;
+                s.fg_burst_pace = true;
+                s.fg_subpixel = true;
+                s.clean_warp = 1;
+                s.cp_hud = false;
+                s.s2_reticle = true;
+                s.s2_reticle_nits = 400;
+                s.edge_blur = 1.0f;
+                s.side_bars = 0;
+                s.near_exclude = 0.0f;
+                s.sens_auto = true;
+                s.follow_game_camera = true;
+                s.warp_movement = true;
+                s.warp_movement_third_person = false;
+                s.protect_character = false;
+                s.auto_fov = true;
+                s.max_angle = 20.0f;
+                s.use_depth = true;
+                s.pivot_mode = 1;
+                s.use_markers = true;
+                s.hud_enable = true;
+                s.hud_streamline = true;
+                s.hud_patterns = true;
+                s.hud_threshold = 0.03f;
+                s.hud_dilate = 1;
+                s.hud_max_coverage = 0.40f;
+                s.weapon_mask = true;
+                s.weapon_depth = 0.10f;
+                s.weapon_mask_dilate = 2;
+                s.scope_zoom_pause = false;
+                s.skip_when_cursor = true;
+                s.skip_when_camera_still = false;
+                s.skip_when_no_dlss = false;
+                s.debug_view = 0;
+                s.test_yaw = 0.0f;
+                save_settings();
+                g_settings_dirty = false;
+                s2_preset_qpc = qpc_now();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", "Applies S.T.A.L.K.E.R. 2 HDR10 + MFG settings with Streamline HUD separation, DLSS weapon mask (2 px border), unwarped ADS reticle & laser overlay, fresh mouse sampling, and 5 ms smoothing. Saves Reflex2Warp.ini immediately.");
+            if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0) {
+                ImGui::TextColored(kGood, "Recommended S.T.A.L.K.E.R. 2 settings applied and saved.");
+            }
+            changed(ImGui::Checkbox("Protect ADS reticles & lasers (unwarped overlay)", &s.s2_reticle));
             ImGui::SetItemTooltip("Redirects S.T.A.L.K.E.R. 2's post-upscale translucent reticle & laser draws into a separate unwarped overlay so DLSS-FG and FrameWarp cannot ghost or smear them.");
-            ImGui::BeginDisabled(!prot);
-            int nits = s2_probe::reticle_nits();
-            if (ImGui::SliderInt("Reticle & laser brightness (nits)", &nits, 50, 1500, "%d nit"))
-                s2_probe::set_reticle_nits(nits);
+            ImGui::BeginDisabled(!s.s2_reticle);
+            changed(ImGui::SliderInt("Reticle & laser brightness (nits)", &s.s2_reticle_nits, 50, 1500, "%d nit"));
             ImGui::EndDisabled();
-            if (prot) {
+            if (s.s2_reticle) {
                 ImGui::TextDisabled("Redirected draws: %llu", static_cast<unsigned long long>(s2_probe::redirected_draws()));
             }
             ImGui::Spacing();

@@ -54,6 +54,8 @@ struct PsoMeta {
     uint8_t src_bf = 0;
     uint8_t dst_bf = 0;
     uint8_t blend_op = 0;
+    uint8_t src_abf = 0;
+    uint8_t dst_abf = 0;
     bool depth_test = true;
     bool depth_write = true;
 };
@@ -150,6 +152,8 @@ static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
             m.src_bf = uint8_t(b->source_color_blend_factor[0]);
             m.dst_bf = uint8_t(b->dest_color_blend_factor[0]);
             m.blend_op = uint8_t(b->color_blend_op[0]);
+            m.src_abf = uint8_t(b->source_alpha_blend_factor[0]);
+            m.dst_abf = uint8_t(b->dest_alpha_blend_factor[0]);
         } else if (s.type == pipeline_subobject_type::depth_stencil_state) {
             const auto* ds = static_cast<const depth_stencil_desc*>(s.data);
             m.depth_test = ds->depth_enable;
@@ -266,10 +270,11 @@ static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& 
     if (!dev || !list || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
 
     const bool additive = pm.blend_op == uint8_t(blend_op::add) && pm.dst_bf == uint8_t(blend_factor::one);
+    const bool transmittance = !additive && pm.src_abf == uint8_t(blend_factor::zero);
     const unsigned plane = additive ? 0u : 1u;
-    auto layer = cp_holo::appendLayer(plane, token, cmd->get_native(), w, h, additive);
+    auto layer = cp_holo::appendLayer(plane, token, cmd->get_native(), w, h, additive, transmittance);
     const bool append = bool(layer);
-    if (!layer) layer = cp_holo::reserve(dev, plane, token, w, h, cmd->get_native(), additive);
+    if (!layer) layer = cp_holo::reserve(dev, plane, token, w, h, cmd->get_native(), additive, transmittance);
     if (!layer) return false;
 
     D3D12_CPU_DESCRIPTOR_HANDLE out_colors[8]{};
@@ -282,7 +287,7 @@ static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& 
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    const float clear[4] = {};
+    const float clear[4] = {0.0f, 0.0f, 0.0f, transmittance ? 1.0f : 0.0f};
 
     list->ResourceBarrier(1, &b);
     if (!append) list->ClearRenderTargetView(out_colors[0], clear, 0, nullptr);
@@ -452,13 +457,20 @@ static void set_hide_mask(uint32_t m) {
 
 static void tick() {
     if (!installed) return;
-    const bool on = g_protect.load(std::memory_order_relaxed) && g_settings.enabled && !g_settings.present_mode;
+    const bool want = g_settings.s2_reticle;
+    const bool prev = g_protect.exchange(want, std::memory_order_release);
+    if (prev && !want && !g_capturing.load(std::memory_order_relaxed) && !g_hide_mask.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lk(g_cmd_lock);
+        g_cmds.clear();
+    }
+    const int nits = std::clamp(g_settings.s2_reticle_nits, 0, 2000);
+    cp_holo::genericNits.store(nits, std::memory_order_relaxed);
+    const bool on = want && g_settings.enabled && !g_settings.present_mode;
     if (cp_holo::genericMode.load(std::memory_order_relaxed) != on ||
         cp_holo::enabled.load(std::memory_order_relaxed) != on) {
         cp_holo::heartbeat = 0;
         cp_holo::genericMode.store(on, std::memory_order_release);
         cp_holo::enabled.store(on, std::memory_order_release);
-        cp_holo::genericNits.store(g_nits.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
 
     const int st = g_state.load(std::memory_order_acquire);
