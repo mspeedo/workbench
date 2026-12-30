@@ -9,6 +9,13 @@ namespace r2w {
 constexpr float wide_turn_budget = .045f;
 constexpr float normal_turn_budget = .025f;
 
+// 0 standard, 1 wide yaw, 2 wide yaw and pitch. Snapshot at picture submission.
+struct TurnLimits { float yaw, pitch; };
+constexpr TurnLimits fresh_turn_limits(int mode, bool rotation_only) {
+    return {rotation_only && (mode==1 || mode==2) ? wide_turn_budget : normal_turn_budget,
+            rotation_only && mode==2 ? wide_turn_budget : normal_turn_budget};
+}
+
 inline uint32_t side_bar_width(int mode,int pixels,uint32_t w,uint32_t h,
                               float vfov,float max_turn,bool wide) {
     if (!w || !h || (mode!=1 && mode!=2)) return 0;
@@ -33,14 +40,5 @@ inline uint32_t side_bar_width(int mode,int pixels,uint32_t w,uint32_t h,
     const double px=double(w)*d/(2*x);
     // Two pixels for the filter footprint, rounded up to eight-pixel steps.
     return uint32_t(std::min(double(cap),8*std::ceil((px+2)/8)));
-}
-
-// Compare with the automatic envelope once per picture, outside the
-// late mouse sample. A manual strip cannot protect the top or bottom.
-inline bool bars_cover_wide_yaw(int mode,int pixels,uint32_t w,uint32_t h,
-                                float vfov,float angle) {
-    if (mode!=2 && (mode!=1 || pixels<=0)) return false;
-    const auto needed=side_bar_width(2,0,w,h,vfov,angle,true);
-    return needed>0 && (mode==2 || side_bar_width(mode,pixels,w,h,vfov,angle,true)>=needed);
 }
 }
