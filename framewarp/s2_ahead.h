@@ -91,6 +91,12 @@ struct Tracker {
             sx=x; sy=y; active=now;
         }
     }
+    bool can_predict(int64_t now,int64_t hz,double pitch) const {
+        const auto& p=entries[last%16];
+        return hz && active && last_pose && now>=active && now-active<=hz/10 &&
+            now>=last_pose && now-last_pose<=hz/10 && streak>=3 && !p.held &&
+            std::abs(pitch)<=79 && std::abs(previous.roll)<=5;
+    }
     bool eligible(const Handoff& h,int64_t hz) const {
         const auto& v=h.raw;
         if (h.held || !hz || !active || !last_pose || h.stamp<active || h.stamp-active>hz/10 ||
@@ -136,11 +142,19 @@ struct Tracker {
         return &h;
     }
 };
+struct PvrPending {
+    uintptr_t pcm=0;
+    uint32_t token=0;
+    int64_t stamp=0, mx=0, my=0;
+    Lead lead{};
+    Lead applied{};
+};
 inline std::atomic<int> percent{0};
 inline std::atomic<uint64_t> marker{0};
 inline std::atomic<int64_t> drain{0};
 inline std::mutex guard;
 inline Tracker tracker;
+inline PvrPending pvr;
 inline void configure(int value,int64_t now,int64_t hz) {
     if (value==percent.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> l(guard);

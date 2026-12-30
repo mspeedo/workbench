@@ -85,6 +85,8 @@ inline void select_mode(int value) {
     mode.store(value); trial={}; locked=false; applied=0; confirmed=0;
 }
 
+inline std::atomic<bool> pvr_active{false};
+
 // UE5.5 camera component FOV and aspect stores. Skip the branch displacement.
 // See Elhait's STALKER 2 Camera Tweaks, CameraWriter. Never patch a store.
 inline bool writer(const unsigned char* p) {
@@ -92,5 +94,16 @@ inline bool writer(const unsigned char* p) {
     constexpr unsigned char stores[]={0x48,0x8d,0x4b,0x30,0xf3,15,17,0x43,0x30,
         0xf3,15,16,0x86,0x54,2,0,0,0xf3,15,17,0x43,0x5c};
     return !std::memcmp(p,pre,sizeof(pre)) && !std::memcmp(p+21,stores,sizeof(stores));
+}
+
+// UE5.5 APlayerCameraManager::ProcessViewRotation: OutViewRotation += OutDeltaRot
+// (3 double additions [rsi+0/8/16] += [rbx+0/8/16]). Verified with prologue arg moves.
+inline bool pvr_add(const unsigned char* p) {
+    constexpr unsigned char seq[]={
+        0xf2,0x0f,0x10,0x03,       0xf2,0x0f,0x58,0x06,       0xf2,0x0f,0x11,0x06,
+        0xf2,0x0f,0x10,0x43,0x08,  0xf2,0x0f,0x58,0x46,0x08,  0xf2,0x0f,0x11,0x46,0x08,
+        0xf2,0x0f,0x10,0x43,0x10,  0xf2,0x0f,0x58,0x46,0x10,  0xf2,0x0f,0x11,0x46,0x10
+    };
+    return !std::memcmp(p,seq,sizeof(seq));
 }
 }

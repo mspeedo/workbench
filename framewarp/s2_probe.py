@@ -321,8 +321,10 @@ edit("main.cpp",
                         turns = s2ahead::tracker.turns;
                         misses = s2ahead::tracker.misses;
                     }
-                    ImGui::TextDisabled("Camera: %s | delay %.1f ms | predicted matches %u | mismatches %u",
-                                        s2cam::status[s2cam::state.load()], reach * 1000.0, turns, misses);
+                    ImGui::TextDisabled("Camera: %s%s | delay %.1f ms | predicted matches %u | mismatches %u",
+                                        s2cam::status[s2cam::state.load()],
+                                        s2cam::pvr_active.load() ? " (PVR)" : "",
+                                        reach * 1000.0, turns, misses);
                     if (!s.use_markers || !s.follow_game_camera)
                         ImGui::TextDisabled("Enable Reflex markers and Follow game camera for Draw Ahead.");
                 }
