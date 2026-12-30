@@ -29,7 +29,6 @@ static bool is_stalker2() {
 static bool installed = false;
 static std::atomic<bool> g_protect{false};
 static std::atomic<uint32_t> g_next_token{1};
-static std::atomic<bool> g_warned_pass{false};
 
 static inline bool active() {
     return !t_own_commands && g_protect.load(std::memory_order_relaxed);
@@ -46,19 +45,42 @@ struct PsoMeta {
 static std::mutex g_pso_lock;
 static std::unordered_map<U, PsoMeta> g_psos;
 
+// D3D12 serializes recording per command list, not across lists. Keep hot
+// state on a thread-local cache pointing into g_cmds (std::unordered_map
+// guarantees pointer stability across rehash; destroy invalidates TLS caches).
 struct CmdState {
     U pipe = 0;
-    resource_view rt0{};
     D3D12_CPU_DESCRIPTOR_HANDLE colors[8]{};
     D3D12_CPU_DESCRIPTOR_HANDLE depth{};
     uint32_t rt_count = 0;
+    uint32_t w = 0, h = 0;
     uint32_t token = 0;
-    bool has_ds = false;
-    bool in_pass = false;
+    unsigned mode = 0;
+    bool target_match = false;
 };
 
 static std::mutex g_cmd_lock;
 static std::unordered_map<U, CmdState> g_cmds;
+static std::atomic<unsigned> g_cmd_lifetime{1}, g_cmd_epoch{1};
+
+static CmdState& cmd_state(command_list* cmd) {
+    struct Cache { U key = 0; unsigned epoch = 0; CmdState* state = nullptr; };
+    static thread_local Cache local[8];
+    const U key = reinterpret_cast<U>(cmd);
+    auto& hit = local[(key >> 5) & 7];
+    const unsigned life = g_cmd_lifetime.load(std::memory_order_acquire);
+    if (hit.key != key || hit.epoch != life) {
+        std::lock_guard<std::mutex> lk(g_cmd_lock);
+        hit = {key, life, &g_cmds[key]};
+    }
+    auto& st = *hit.state;
+    const unsigned mode = g_cmd_epoch.load(std::memory_order_relaxed);
+    if (st.mode != mode) {
+        st = {};
+        st.mode = mode;
+    }
+    return st;
+}
 
 static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
                              const pipeline_subobject* sub, pipeline pipe) {
@@ -95,58 +117,56 @@ static void on_destroy_pipeline(device*, pipeline pipe) {
 static void on_bind_pipeline(command_list* cmd, pipeline_stage stage, pipeline pipe) {
     if (!active() || !cmd) return;
     if (!(unsigned(stage) & 0x100088u)) return;
-    std::lock_guard<std::mutex> lk(g_cmd_lock);
-    g_cmds[U(cmd->get_native())].pipe = pipe.handle;
+    cmd_state(cmd).pipe = pipe.handle;
 }
 
 static void on_bind_rts(command_list* cmd, uint32_t n, const resource_view* rts, resource_view ds) {
     if (!active() || !cmd) return;
-    std::lock_guard<std::mutex> lk(g_cmd_lock);
-    auto& st = g_cmds[U(cmd->get_native())];
-    st.in_pass = false;
-    st.rt_count = (rts && n > 0 && n <= 8) ? n : 0;
-    st.rt0 = (st.rt_count > 0) ? rts[0] : resource_view{0};
-    for (uint32_t i = 0; i < st.rt_count; ++i) st.colors[i].ptr = rts[i].handle;
+    auto& st = cmd_state(cmd);
+    st.target_match = false;
+    if (!rts || !n || n > 8 || !rts[0].handle || !ds.handle) return;
+    const uint64_t out = cp_holo::outputSize.load(std::memory_order_relaxed);
+    if (!out) return;
+    auto* dev = cmd->get_device();
+    if (!dev) return;
+    const resource res = dev->get_resource_from_view(rts[0]);
+    if (!res.handle) return;
+    const resource_desc rd = dev->get_resource_desc(res);
+    if (uint32_t(rd.texture.format) != 10u || rd.texture.samples > 1) return;
+    const uint32_t ow = uint32_t(out >> 32), oh = uint32_t(out & 0xFFFFFFFFu);
+    if (rd.texture.width < ow || rd.texture.height < oh) return;
+
+    st.rt_count = n;
+    for (uint32_t i = 0; i < n; ++i) st.colors[i].ptr = rts[i].handle;
     st.depth.ptr = ds.handle;
-    st.has_ds = ds.handle != 0;
+    st.w = rd.texture.width;
+    st.h = rd.texture.height;
+    st.target_match = true;
 }
 
-static bool on_begin_pass(command_list* cmd, uint32_t n, const render_pass_render_target_desc* rts,
-                          const render_pass_depth_stencil_desc* ds, render_pass_flags) {
-    if (!active() || !cmd) return false;
-    std::lock_guard<std::mutex> lk(g_cmd_lock);
-    auto& st = g_cmds[U(cmd->get_native())];
-    st.in_pass = true;
-    st.rt_count = (rts && n > 0 && n <= 8) ? n : 0;
-    st.rt0 = (st.rt_count > 0) ? rts[0].view : resource_view{0};
-    for (uint32_t i = 0; i < st.rt_count; ++i) st.colors[i].ptr = rts[i].view.handle;
-    st.depth.ptr = ds ? ds->view.handle : 0;
-    st.has_ds = ds && ds->view.handle != 0;
+static bool on_begin_pass(command_list* cmd, uint32_t, const render_pass_render_target_desc*,
+                          const render_pass_depth_stencil_desc*, render_pass_flags) {
+    if (active() && cmd) cmd_state(cmd).target_match = false;
     return false;
 }
 
 static bool on_end_pass(command_list* cmd) {
-    if (!active() || !cmd) return false;
-    std::lock_guard<std::mutex> lk(g_cmd_lock);
-    auto& st = g_cmds[U(cmd->get_native())];
-    st.in_pass = false;
-    st.rt_count = 0;
-    st.rt0 = {0};
-    st.depth.ptr = 0;
-    st.has_ds = false;
+    if (active() && cmd) cmd_state(cmd).target_match = false;
     return false;
 }
 
 static void on_reset_cmd(command_list* cmd) {
     if (!active() || !cmd) return;
-    std::lock_guard<std::mutex> lk(g_cmd_lock);
-    g_cmds.erase(U(cmd->get_native()));
+    auto& st = cmd_state(cmd);
+    const unsigned mode = st.mode;
+    st = {};
+    st.mode = mode;
 }
 
 static void on_destroy_cmd(command_list* cmd) {
     if (!installed || !cmd) return;
     std::lock_guard<std::mutex> lk(g_cmd_lock);
-    g_cmds.erase(U(cmd->get_native()));
+    if (g_cmds.erase(reinterpret_cast<U>(cmd))) g_cmd_lifetime.fetch_add(1, std::memory_order_release);
 }
 
 static void on_execute_cmd(command_queue*, command_list* cmd) {
@@ -154,26 +174,10 @@ static void on_execute_cmd(command_queue*, command_list* cmd) {
         cp_holo::submitted(cmd->get_native());
 }
 
-static bool is_post_upscale_translucent(const PsoMeta& pm, uint32_t w, uint32_t h, uint32_t fmt, bool has_ds) {
-    if (fmt != 10u || !pm.blend_enable || pm.depth_write || !has_ds) return false;
-    const uint64_t out = cp_holo::outputSize.load(std::memory_order_relaxed);
-    if (!out) return false;
-    const uint32_t ow = uint32_t(out >> 32);
-    const uint32_t oh = uint32_t(out & 0xFFFFFFFFu);
-    return w >= ow && h >= oh;
-}
-
 static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& pm,
-                          uint32_t w, uint32_t h, uint32_t token,
-                          uint32_t verts, uint32_t instances, uint32_t first, int32_t base,
-                          uint32_t first_instance, bool indexed) {
+                          uint32_t token, uint32_t verts, uint32_t instances,
+                          uint32_t first, int32_t base, uint32_t first_instance, bool indexed) {
     if (!cp_holo::live() || !g_settings.enabled || g_settings.present_mode) return false;
-    if (cs.in_pass) {
-        if (!g_warned_pass.exchange(true, std::memory_order_relaxed))
-            logf(Log::info, "STALKER2 RETICLE: draw inside native render pass; skipping redirect");
-        return false;
-    }
-    if (!cs.rt_count || cs.rt_count > 8) return false;
     for (uint32_t i = 0; i < cs.rt_count; ++i)
         if (!cs.colors[i].ptr) return false;
 
@@ -184,9 +188,9 @@ static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& 
     const bool additive = pm.blend_op == uint8_t(blend_op::add) && pm.dst_bf == uint8_t(blend_factor::one);
     const bool transmittance = !additive && pm.src_abf == uint8_t(blend_factor::zero);
     const unsigned plane = additive ? 0u : 1u;
-    auto layer = cp_holo::appendLayer(plane, token, cmd->get_native(), w, h, additive, transmittance);
+    auto layer = cp_holo::appendLayer(plane, token, cmd->get_native(), cs.w, cs.h, additive, transmittance);
     const bool append = bool(layer);
-    if (!layer) layer = cp_holo::reserve(dev, plane, token, w, h, cmd->get_native(), additive, transmittance);
+    if (!layer) layer = cp_holo::reserve(dev, plane, token, cs.w, cs.h, cmd->get_native(), additive, transmittance);
     if (!layer) return false;
 
     D3D12_CPU_DESCRIPTOR_HANDLE out_colors[8]{};
@@ -215,14 +219,9 @@ static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& 
 static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
                         uint32_t first, int32_t base, uint32_t first_instance, bool indexed) {
     if (!active() || !cmd) return false;
+    auto& cs = cmd_state(cmd);
+    if (!cs.target_match || !cs.pipe) return false;
 
-    CmdState cs{};
-    {
-        std::lock_guard<std::mutex> lk(g_cmd_lock);
-        auto it = g_cmds.find(U(cmd->get_native()));
-        if (it == g_cmds.end() || !it->second.pipe || !it->second.rt0.handle) return false;
-        cs = it->second;
-    }
     PsoMeta pm{};
     {
         std::lock_guard<std::mutex> lk(g_pso_lock);
@@ -230,23 +229,8 @@ static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
         if (it == g_psos.end()) return false;
         pm = it->second;
     }
-    auto* dev = cmd->get_device();
-    if (!dev) return false;
-    const resource res = dev->get_resource_from_view(cs.rt0);
-    if (!res.handle) return false;
-    const resource_desc rd = dev->get_resource_desc(res);
-    if (rd.texture.samples > 1) return false;
-    const uint32_t w = rd.texture.width, h = rd.texture.height, fmt = uint32_t(rd.texture.format);
-    if (!is_post_upscale_translucent(pm, w, h, fmt, cs.has_ds)) return false;
-
-    uint32_t tok = cs.token;
-    if (!tok) {
-        tok = g_next_token.fetch_add(1, std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lk(g_cmd_lock);
-        auto it = g_cmds.find(U(cmd->get_native()));
-        if (it != g_cmds.end()) it->second.token = tok;
-    }
-    return redirect_draw(cmd, cs, pm, w, h, tok, verts, instances, first, base, first_instance, indexed);
+    if (!cs.token) cs.token = g_next_token.fetch_add(1, std::memory_order_relaxed);
+    return redirect_draw(cmd, cs, pm, cs.token, verts, instances, first, base, first_instance, indexed);
 }
 
 static bool on_draw(command_list* cmd, uint32_t v, uint32_t inst, uint32_t first, uint32_t first_inst) {
@@ -261,10 +245,7 @@ static void tick() {
     if (!installed) return;
     const bool want = g_settings.s2_enhancements && g_settings.s2_reticle;
     const bool prev = g_protect.exchange(want, std::memory_order_release);
-    if (prev && !want) {
-        std::lock_guard<std::mutex> lk(g_cmd_lock);
-        g_cmds.clear();
-    }
+    if (prev != want) g_cmd_epoch.fetch_add(1, std::memory_order_relaxed);
     const int nits = std::clamp(g_settings.s2_reticle_nits, 0, 2000);
     cp_holo::genericNits.store(nits, std::memory_order_relaxed);
     const bool on = want && g_settings.enabled && !g_settings.present_mode;
