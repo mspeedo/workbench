@@ -62,7 +62,7 @@ int main() {
         h.lead=tr.predict(1,v.pitch,1,2,200,100);
         assert(std::abs(h.lead.yaw-.004)<1e-8 && std::abs(h.lead.pitch+.0035)<1e-8);
         const auto cap=tr.predict(1,v.pitch,0,0,100000,100000);
-        assert(std::abs(std::hypot(cap.yaw,cap.pitch)-5*rad)<1e-8);
+        assert(std::abs(std::hypot(cap.yaw,cap.pitch)-15*rad)<1e-8);
         tr.entries[4]=h;
         for (int i=0;i<2;++i)
             assert(tr.match(4,75000,1000000,v.yaw-360+h.lead.yaw/rad,v.pitch+h.lead.pitch/rad,90));

@@ -115,10 +115,11 @@ struct Tracker {
             !std::isfinite(vx) || !std::isfinite(vy) || std::abs(pitch)>79) return p;
         cp_math::compute_draw_ahead_lead(share,reach,dx*std::min(1.0,share),dy*std::min(1.0,share),
             vx,vy,sx,sy,0,0,pitch*rad,p.yaw,p.pitch);
-        // Keep the first UE test within a small angular envelope at high mouse speeds.
         const double magnitude=std::hypot(p.yaw,p.pitch);
         if (!std::isfinite(magnitude)) return {};
-        if (magnitude>5*rad) { p.yaw*=5*rad/magnitude; p.pitch*=5*rad/magnitude; }
+        if (magnitude>15*rad) { p.yaw*=15*rad/magnitude; p.pitch*=15*rad/magnitude; }
+        const double max_up=(84.0-pitch)*rad, max_dn=(-84.0-pitch)*rad;
+        p.pitch=std::clamp(p.pitch,max_dn,max_up);
         return p;
     }
     Handoff* match(uint32_t token,int64_t now,int64_t hz,double yaw,double pitch,double hfov) {

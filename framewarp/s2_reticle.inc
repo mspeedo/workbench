@@ -10,7 +10,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace r2w::s2_probe {
+namespace r2w::s2_reticle {
 using namespace reshade::api;
 using U = uint64_t;
 
@@ -280,4 +280,4 @@ static void events(bool add) {
 #undef S2_EVENT
 }
 
-}  // namespace r2w::s2_probe
+}  // namespace r2w::s2_reticle

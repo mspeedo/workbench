@@ -5,7 +5,7 @@
 #   - Protect ADS reticles & lasers (redirects UE5 post-upscale separate translucency into cp_holo unwarped overlay)
 #   - Transmittance-alpha support for UE5 SeparateTranslucency (black sniper scope stadia / distance lines)
 
-Path("src/s2_probe.inc").write_text(insert("s2_probe.inc"), encoding="utf-8")
+Path("src/s2_reticle.inc").write_text(insert("s2_reticle.inc"), encoding="utf-8")
 Path("src/s2_camera.h").write_text(insert("s2_camera.h"), encoding="utf-8")
 Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"), encoding="utf-8")
 
@@ -225,12 +225,12 @@ warp("        const bool first = !cadence.have_index || g_fg.index != cadence.in
         }''')
 
 # 6. Wire events, tick, and UI in main.cpp.
-cp_after("main.cpp", '#include "cp_holo.inc"', '#include "s2_probe.inc"')
-cp_after("main.cpp", "            cp_sight::events(true);", "            s2_probe::events(true);")
-cp_after("main.cpp", "            cp_sight::events(false);", "            s2_probe::events(false);")
-cp_after("main.cpp", "    cp_sight::tick();", "    s2_probe::tick();")
+cp_after("main.cpp", '#include "cp_holo.inc"', '#include "s2_reticle.inc"')
+cp_after("main.cpp", "            cp_sight::events(true);", "            s2_reticle::events(true);")
+cp_after("main.cpp", "            cp_sight::events(false);", "            s2_reticle::events(false);")
+cp_after("main.cpp", "    cp_sight::tick();", "    s2_reticle::tick();")
 cp_after("main.cpp", "    f8_down = down;",
-'''    const bool s2_ahead = g_settings.enabled && s2_probe::is_stalker2() && g_settings.s2_enhancements &&
+'''    const bool s2_ahead = g_settings.enabled && s2_reticle::is_stalker2() && g_settings.s2_enhancements &&
         g_settings.s2_draw_ahead && !g_settings.present_mode && game_in_foreground() && g_settings.use_markers &&
         g_settings.follow_game_camera && !g_settings.test_yaw && !g_settings.debug_view;
     s2ahead::configure(s2_ahead ? g_settings.s2_ahead_percent : 0, qpc_now(), qpc_freq());
@@ -252,7 +252,7 @@ edit("main.cpp",
         ImGui::SetItemTooltip("S.T.A.L.K.E.R. 2: unwarped ADS reticle & laser overlay (with sniper stadia transmittance) and optional predictive UE5 Camera Draw Ahead. Inactive outside Stalker2.");
         if (s.s2_enhancements) {
             ImGui::Indent();
-            if (s2_probe::is_stalker2()) {
+            if (s2_reticle::is_stalker2()) {
                 static int64_t s2_preset_qpc = 0;
                 if (ImGui::Button("Apply recommended S.T.A.L.K.E.R. 2 settings")) {
                     s.enabled = true;
