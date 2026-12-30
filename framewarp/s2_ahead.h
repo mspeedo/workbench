@@ -152,6 +152,8 @@ struct PvrPending {
 inline std::atomic<int> percent{0};
 inline std::atomic<uint64_t> marker{0};
 inline std::atomic<int64_t> drain{0};
+inline std::atomic<bool> pvr_has_applied{false};
+inline std::atomic<uint32_t> observed_token{0};
 inline std::mutex guard;
 inline Tracker tracker;
 inline PvrPending pvr;
@@ -159,6 +161,7 @@ inline void configure(int value,int64_t now,int64_t hz) {
     if (value==percent.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> l(guard);
     tracker.active=0; tracker.streak=0; tracker.reach=0;
+    observed_token.store(0,std::memory_order_relaxed);
     if (!value) drain.store(now+hz/8); // still compensate frames already handed to UE
     percent.store(value);
 }

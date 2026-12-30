@@ -268,7 +268,7 @@ edit("main.cpp",
                     s.clean_warp = 1;
                     s.cp_hud = false;
                     s.s2_enhancements = true;
-                    s.s2_draw_ahead = false;
+                    s.s2_draw_ahead = true;
                     s.s2_ahead_percent = 100;
                     s.s2_reticle = true;
                     s.s2_reticle_nits = 400;
@@ -305,26 +305,14 @@ edit("main.cpp",
                     s2_preset_qpc = qpc_now();
                 }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", "Applies S.T.A.L.K.E.R. 2 HDR10 + MFG settings with Streamline HUD separation, DLSS weapon mask (0.02 depth, 0 px border), unwarped ADS reticle & laser overlay, fresh mouse sampling, and 20 ms smoothing. Saves Reflex2Warp.ini immediately.");
+                    ImGui::SetTooltip("%s", "Applies S.T.A.L.K.E.R. 2 HDR10 + MFG settings with Camera Draw Ahead, Streamline HUD separation, DLSS weapon mask (0.02 depth, 0 px border), unwarped ADS reticle & laser overlay, fresh mouse sampling, and 20 ms smoothing. Saves Reflex2Warp.ini immediately.");
                 if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0) {
                     ImGui::TextColored(kGood, "Recommended S.T.A.L.K.E.R. 2 settings applied and saved.");
                 }
                 changed(ImGui::Checkbox("Draw Ahead##Stalker2", &s.s2_draw_ahead));
-                ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders, shrinking warp angles and edge disocclusion. Requires Reflex markers and Follow game camera.");
+                ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders so camera and weapon rotate together, shrinking warp angles and edge disocclusion. Requires Reflex markers and Follow game camera.");
                 if (s.s2_draw_ahead) {
                     s.s2_ahead_percent = 100;
-                    double reach = 0.0;
-                    unsigned turns = 0, misses = 0;
-                    {
-                        std::lock_guard<std::mutex> guard(s2ahead::guard);
-                        reach = s2ahead::tracker.reach;
-                        turns = s2ahead::tracker.turns;
-                        misses = s2ahead::tracker.misses;
-                    }
-                    ImGui::TextDisabled("Camera: %s%s | delay %.1f ms | predicted matches %u | mismatches %u",
-                                        s2cam::status[s2cam::state.load()],
-                                        s2cam::pvr_active.load() ? " (PVR)" : "",
-                                        reach * 1000.0, turns, misses);
                     if (!s.use_markers || !s.follow_game_camera)
                         ImGui::TextDisabled("Enable Reflex markers and Follow game camera for Draw Ahead.");
                 }

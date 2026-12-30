@@ -41,7 +41,7 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     namespace a = s2ahead;
     const auto id = reinterpret_cast<uintptr_t>(pcm);
     // 1. Always undo any previously applied lead before UE processes new mouse input.
-    if (out_rot) {
+    if (a::pvr_has_applied.load(std::memory_order_relaxed) && out_rot) {
         std::lock_guard<std::mutex> l(a::guard);
         if (a::pvr.applied.yaw != 0 || a::pvr.applied.pitch != 0) {
             double rot[3]{};
@@ -53,6 +53,7 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
             }
             a::pvr.applied = {};
         }
+        a::pvr_has_applied.store(false, std::memory_order_relaxed);
     }
 
     original_pvr(pcm, dt, out_rot, out_delta);
@@ -75,7 +76,10 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
         if (a::pvr.lead.yaw != 0 || a::pvr.lead.pitch != 0) {
             const double shifted[2] = {rot[0] + a::pvr.lead.pitch / a::rad,
                                        rot[1] + a::pvr.lead.yaw / a::rad};
-            if (write_rot2(out_rot, shifted)) a::pvr.applied = a::pvr.lead;
+            if (write_rot2(out_rot, shifted)) {
+                a::pvr.applied = a::pvr.lead;
+                a::pvr_has_applied.store(true, std::memory_order_relaxed);
+            }
         }
         return;
     }
@@ -94,8 +98,12 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     a::pvr = {id, token, now, mx, my, lead, {}};
     if (lead.yaw != 0 || lead.pitch != 0) {
         const double shifted[2] = {rot[0] + lead.pitch / a::rad, rot[1] + lead.yaw / a::rad};
-        if (write_rot2(out_rot, shifted)) a::pvr.applied = lead;
-        else a::pvr.lead = {};
+        if (write_rot2(out_rot, shifted)) {
+            a::pvr.applied = lead;
+            a::pvr_has_applied.store(true, std::memory_order_relaxed);
+        } else {
+            a::pvr.lead = {};
+        }
     }
 }
 
@@ -104,13 +112,17 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
     const auto frame = a::marker.load(std::memory_order_acquire);
     if (!frame || !component) return;
     const auto token = uint32_t(frame);
+    if (a::observed_token.load(std::memory_order_relaxed) == token) return;
     const auto id = reinterpret_cast<uintptr_t>(component);
     const int64_t hz = qpc_freq(), now = s.time;
     std::lock_guard<std::mutex> l(a::guard);
     if (!a::percent.load() || a::marker.load() != frame) return;
     auto& tracker = a::tracker;
     auto& h = tracker.entries[token % 16];
-    if (h.source && h.token == token && now >= h.stamp && now - h.stamp < hz / 10) return;
+    if (h.source && h.token == token && now >= h.stamp && now - h.stamp < hz / 10) {
+        a::observed_token.store(token, std::memory_order_relaxed);
+        return;
+    }
 
     a::Lead lead{};
     int64_t mx = 0, my = 0, stamp = now;
@@ -136,6 +148,7 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
     h.mx = mx;
     h.my = my;
     h.held = tracker.held(h);
+    a::observed_token.store(token, std::memory_order_relaxed);
 }
 
 void predict_view(void* component, void* out, const s2cam::Sample& s) {
@@ -175,13 +188,17 @@ void predict_view(void* component, void* out, const s2cam::Sample& s) {
 void observe(void* component, float dt, void* out) {
     original(component, dt, out);
     if (!s2cam::armed.load(std::memory_order_relaxed)) return;
-    ++s2cam::calls;
     const auto ahead = s2ahead::percent.load(std::memory_order_relaxed);
     if (!ahead || !out) return;
+    const bool pvr_on = s2cam::pvr_active.load(std::memory_order_relaxed);
+    if (pvr_on) {
+        const auto frame = s2ahead::marker.load(std::memory_order_acquire);
+        if (!frame || s2ahead::observed_token.load(std::memory_order_relaxed) == uint32_t(frame)) return;
+    }
     s2cam::Sample s{};
     s.time = qpc_now();
     if (!safe_read(out, &s.pose, 52) || !s.pose.valid()) return;
-    if (s2cam::pvr_active.load(std::memory_order_relaxed)) observe_pvr_view(component, s);
+    if (pvr_on) observe_pvr_view(component, s);
     else predict_view(component, out, s);
 }
 
@@ -310,10 +327,13 @@ void poll_camera() {
     if (!s2cam::armed.load() || s2cam::state.load() != s2cam::Idle) return;
     static std::once_flag once;
     std::call_once(once, [] {
+        static constexpr const char* kNames[] = {
+            "idle", "absent", "ambiguous", "unsupported", "failed", "ready"
+        };
         const auto result = locate();
         s2cam::state.store(result);
-        logf(Log::info, "STALKER2 camera discovery: %s (PVR=%d)",
-             s2cam::status[result], int(s2cam::pvr_active.load()));
+        logf(Log::info, "STALKER2 camera: %s (PVR=%d)",
+             result < 6 ? kNames[result] : "unknown", int(s2cam::pvr_active.load()));
     });
 }
 }
