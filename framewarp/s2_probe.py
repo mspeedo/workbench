@@ -172,7 +172,7 @@ edit("main.cpp",
                 s.fg_max_ms = 0;
                 s.fg_fresh_mouse = true;
                 s.fg_aim_clock = true;
-                s.fg_smoothing_ms = 5;
+                s.fg_smoothing_ms = 20;
                 s.fg_burst_pace = true;
                 s.fg_subpixel = true;
                 s.clean_warp = 1;
@@ -199,8 +199,8 @@ edit("main.cpp",
                 s.hud_dilate = 1;
                 s.hud_max_coverage = 0.40f;
                 s.weapon_mask = true;
-                s.weapon_depth = 0.10f;
-                s.weapon_mask_dilate = 2;
+                s.weapon_depth = 0.20f;
+                s.weapon_mask_dilate = 0;
                 s.scope_zoom_pause = false;
                 s.skip_when_cursor = true;
                 s.skip_when_camera_still = false;
@@ -212,7 +212,7 @@ edit("main.cpp",
                 s2_preset_qpc = qpc_now();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", "Applies S.T.A.L.K.E.R. 2 HDR10 + MFG settings with Streamline HUD separation, DLSS weapon mask (2 px border), unwarped ADS reticle & laser overlay, fresh mouse sampling, and 5 ms smoothing. Saves Reflex2Warp.ini immediately.");
+                ImGui::SetTooltip("%s", "Applies S.T.A.L.K.E.R. 2 HDR10 + MFG settings with Streamline HUD separation, DLSS weapon mask (0.20 depth, 0 px border), unwarped ADS reticle & laser overlay, fresh mouse sampling, and 20 ms smoothing. Saves Reflex2Warp.ini immediately.");
             if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0) {
                 ImGui::TextColored(kGood, "Recommended S.T.A.L.K.E.R. 2 settings applied and saved.");
             }
