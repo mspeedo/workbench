@@ -32,8 +32,9 @@ void read_mouse_vel(int64_t now, int64_t hz, int64_t& x, int64_t& y, double& vx,
     double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (ev > 0 && ev <= now && now - ev <= hold &&
         camera::mouse_at_f(ev, x1, y1) && camera::mouse_at_f(ev - win, x0, y0)) {
-        vx = (x1 - x0) * double(hz) / win;
-        vy = (y1 - y0) * double(hz) / win;
+        const double dx = x1 - x0, dy = y1 - y0;
+        if (std::abs(dx) >= 2.0) vx = dx * double(hz) / win;
+        if (std::abs(dy) >= 2.0) vy = dy * double(hz) / win;
     }
 }
 
