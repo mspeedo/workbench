@@ -12,6 +12,13 @@ using ProcessViewRot = void (*)(void*, float, double*, double*);
 GetView original = nullptr;
 ProcessViewRot original_pvr = nullptr;
 
+bool write_rot1(void* dst, double val) {
+    __try {
+        std::memcpy(dst, &val, sizeof(val));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 bool write_rot2(void* dst, const double rot[2]) {
     __try {
         std::memcpy(dst, rot, 16);
@@ -41,17 +48,15 @@ void read_mouse_vel(int64_t now, int64_t hz, int64_t& x, int64_t& y, double& vx,
 void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     namespace a = s2ahead;
     const auto id = reinterpret_cast<uintptr_t>(pcm);
-    // 1. Always undo any previously applied lead before UE processes new mouse input.
+    // 1. Always undo any previously applied yaw lead before UE processes new mouse input.
+    //    Pitch is intentionally untouched here: S.T.A.L.K.E.R. 2 applies ControlRotation.Pitch
+    //    to the camera rig one frame late (via AnimInstance), so FrameWarp handles pitch directly.
     if (a::pvr_has_applied.load(std::memory_order_relaxed) && out_rot) {
         std::lock_guard<std::mutex> l(a::guard);
-        if (a::pvr.applied.yaw != 0 || a::pvr.applied.pitch != 0) {
-            double rot[3]{};
-            if (a::pvr.pcm == id && safe_read(out_rot, rot, sizeof(rot)) &&
-                std::isfinite(rot[0]) && std::isfinite(rot[1])) {
-                const double restored[2] = {rot[0] - a::pvr.applied.pitch / a::rad,
-                                            rot[1] - a::pvr.applied.yaw / a::rad};
-                write_rot2(out_rot, restored);
-            }
+        if (a::pvr.applied.yaw != 0) {
+            double yaw = 0;
+            if (a::pvr.pcm == id && safe_read(out_rot + 1, &yaw, sizeof(yaw)) && std::isfinite(yaw))
+                write_rot1(out_rot + 1, yaw - a::pvr.applied.yaw / a::rad);
             a::pvr.applied = {};
         }
         a::pvr_has_applied.store(false, std::memory_order_relaxed);
@@ -59,7 +64,7 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
 
     original_pvr(pcm, dt, out_rot, out_delta);
 
-    // 2. Apply predicted lead to OutViewRotation before SetControlRotation / FaceRotation.
+    // 2. Apply predicted yaw lead to OutViewRotation.Yaw before SetControlRotation / FaceRotation.
     if (!s2cam::armed.load(std::memory_order_relaxed) || !out_rot || !pcm) return;
     const auto amount = a::percent.load(std::memory_order_relaxed);
     if (!amount) return;
@@ -72,10 +77,8 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     if (!a::percent.load()) return;
     // Deduplicate repeat calls within the same UE tick (<2 ms) without depending on Reflex marker timing.
     if (a::pvr.pcm == id && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 500) {
-        if (a::pvr.lead.yaw != 0 || a::pvr.lead.pitch != 0) {
-            const double shifted[2] = {rot[0] + a::pvr.lead.pitch / a::rad,
-                                       rot[1] + a::pvr.lead.yaw / a::rad};
-            if (write_rot2(out_rot, shifted)) {
+        if (a::pvr.lead.yaw != 0) {
+            if (write_rot1(out_rot + 1, rot[1] + a::pvr.lead.yaw / a::rad)) {
                 a::pvr.applied = a::pvr.lead;
                 a::pvr_has_applied.store(true, std::memory_order_relaxed);
             }
@@ -89,12 +92,13 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
         double vx = 0, vy = 0;
         read_mouse_vel(now, hz, x, y, vx, vy);
         // original_pvr already applied this tick's OutDeltaRot; do not double-count unread counts.
-        lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, vy);
+        // Yaw-only in ProcessViewRotation (pitch is 1-frame lagged in S.T.A.L.K.E.R. 2's AnimBP).
+        lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, 0.0);
+        lead.pitch = 0.0;
     }
     a::pvr = {id, 0, now, 0, 0, lead, {}};
-    if (lead.yaw != 0 || lead.pitch != 0) {
-        const double shifted[2] = {rot[0] + lead.pitch / a::rad, rot[1] + lead.yaw / a::rad};
-        if (write_rot2(out_rot, shifted)) {
+    if (lead.yaw != 0) {
+        if (write_rot1(out_rot + 1, rot[1] + lead.yaw / a::rad)) {
             a::pvr.applied = lead;
             a::pvr_has_applied.store(true, std::memory_order_relaxed);
         } else {
