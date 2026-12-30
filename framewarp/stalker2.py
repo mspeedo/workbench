@@ -273,7 +273,7 @@ edit("main.cpp",
                     s.s2_reticle = true;
                     s.s2_reticle_nits = 400;
                     s.edge_blur = 1.0f;
-                    s.fg_rotation_limit = 2;
+                    s.fg_rotation_limit = 1;
                     s.side_bars = 0;
                     s.near_exclude = 0.0f;
                     s.sens_auto = true;
