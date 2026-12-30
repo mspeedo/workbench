@@ -193,6 +193,8 @@ cp_after("camera.cpp", "    r.pitch = s.pitch - base.pitch;",
 
 cp_after("warp.cpp", "    options.smooth_picture = phase && c.character_mask;",
          "    options.unlead_s2 = true;")
+warp("                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,\n                                              target.fresh_size);",
+     "                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,\n                                              target.fresh_size, s2cam::pvr_active.load(std::memory_order_relaxed) ? 0.035f : 0.015f);")
 warp("        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&",
      "        if (g_settings.fg_fresh_mouse && !p.cam.s2_held && target.follow && !cam.direct && cam.extra_yaw == 0 &&")
 edit("warp.cpp",

@@ -160,7 +160,7 @@ inline bool aim_clock_step(PanSample& cur, const PanSample& prev, bool continuou
 inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool continuous,
                                   bool first, int64_t marker_x, int64_t marker_y,
                                   float group_yaw, float group_pitch, bool has_group_delta,
-                                  float sx, float sy, unsigned size) {
+                                  float sx, float sy, unsigned size, float max_bias_y = 0.015f) {
     cur.marker_x = marker_x;
     cur.marker_y = marker_y;
     if (!continuous || !prev.clock_valid || size < 2 || size > 6 ||
@@ -171,17 +171,17 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
     }
     float bx = prev.bias_x, by = prev.bias_y;
     if (first && has_group_delta && prev.marker > 0 && prev.marker < cur.marker) {
-        const auto update_axis = [](float bias, float cam_d, int64_t dcounts, float scale) {
+        const auto update_axis = [](float bias, float cam_d, int64_t dcounts, float scale, float max_bias) {
             if (!std::isfinite(cam_d)) return bias * 0.5f;
             const float expected = float(double(dcounts) * double(scale));
             const float eps = cam_d - expected;
             if (!std::isfinite(eps)) return bias * 0.5f;
             // Discontinuity / camera cut: bleed down smoothly instead of absorbing a cut.
             if (std::fabs(eps) > 0.08f) return bias * 0.5f;
-            return soft_clamp(bias - eps, 0.015f, 0.70f);
+            return soft_clamp(bias - eps, max_bias, 0.70f);
         };
-        bx = update_axis(bx, group_yaw, marker_x - prev.marker_x, sx);
-        by = update_axis(by, group_pitch, marker_y - prev.marker_y, sy);
+        bx = update_axis(bx, group_yaw, marker_x - prev.marker_x, sx, 0.015f);
+        by = update_axis(by, group_pitch, marker_y - prev.marker_y, sy, max_bias_y);
     }
     // Gentle exponential bleed toward zero (~16-picture time constant, independent of MFG N).
     const float decay = std::pow(0.94f, 4.f / float(size));
