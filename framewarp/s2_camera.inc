@@ -27,8 +27,8 @@ bool return_rotation(void* out, const s2cam::View& v, s2ahead::Lead lead) {
 void read_mouse_vel(int64_t now, int64_t hz, int64_t& x, int64_t& y, double& vx, double& vy) {
     x = 0; y = 0; vx = 0; vy = 0;
     const auto ev = g_input.read(x, y);
-    const int64_t win = std::max<int64_t>(1, hz / 100);
-    const auto hold = std::max<int64_t>(hz / 200, int64_t(camera::mouse_packet_period_qpc() * 1.5));
+    const int64_t win = std::max<int64_t>(1, hz * 5 / 1000);
+    const auto hold = std::max<int64_t>(win, int64_t(camera::mouse_packet_period_qpc() * 1.5));
     double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (ev > 0 && ev <= now && now - ev <= hold &&
         camera::mouse_at_f(ev, x1, y1) && camera::mouse_at_f(ev - win, x0, y0)) {
@@ -93,7 +93,8 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
         int64_t x = 0, y = 0;
         double vx = 0, vy = 0;
         read_mouse_vel(now, hz, x, y, vx, vy);
-        lead = a::tracker.predict(amount * .01, raw_pitch, double(x) - double(mx), double(y) - double(my), vx, vy);
+        // original_pvr already applied this tick's OutDeltaRot; do not double-count x - mx.
+        lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, vy);
     }
     a::pvr = {id, token, now, mx, my, lead, {}};
     if (lead.yaw != 0 || lead.pitch != 0) {
@@ -125,12 +126,11 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
     }
 
     a::Lead lead{};
-    int64_t mx = 0, my = 0, stamp = now;
+    int64_t mx = 0, my = 0;
     if (a::pvr.token == token && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10) {
         lead = a::pvr.lead;
         mx = a::pvr.mx;
         my = a::pvr.my;
-        stamp = a::pvr.stamp;
     } else {
         const auto& ref = g_refs[frame % 64];
         if (ref.frame.load(std::memory_order_acquire) != frame) return;
@@ -144,7 +144,8 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
         raw.pitch -= lead.pitch / a::rad;
         raw.yaw = std::remainder(raw.yaw - lead.yaw / a::rad, 360.0);
     }
-    h = {id, stamp, token, raw, lead};
+    // Stamp at GetCameraView (end of tick, right before render) so reach matches render-to-present latency.
+    h = {id, now, token, raw, lead};
     h.mx = mx;
     h.my = my;
     h.held = tracker.held(h);
