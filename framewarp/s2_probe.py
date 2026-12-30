@@ -1,10 +1,9 @@
-# Experimental S.T.A.L.K.E.R. 2 section under Game-specific:
-#   - Persistent settings (Stalker2Reticle, Stalker2ReticleNits, Stalker2DrawAhead, Stalker2DrawAheadPercent)
+# S.T.A.L.K.E.R. 2 enhancements under Game-specific:
+#   - Persistent settings (Stalker2Enhancements, Stalker2Reticle, Stalker2ReticleNits, Stalker2DrawAhead, Stalker2DrawAheadPercent)
 #   - Apply recommended S.T.A.L.K.E.R. 2 settings preset button
-#   - Predictive UE5 Camera Draw Ahead (s2_camera.h, s2_ahead.h, s2_camera.inc) with MFG 4x sync
+#   - Predictive UE5 Camera Draw Ahead (s2_camera.h, s2_ahead.h, s2_camera.inc) with MFG group sync
 #   - Protect ADS reticles & lasers (redirects UE5 post-upscale separate translucency into cp_holo unwarped overlay)
 #   - Transmittance-alpha support for UE5 SeparateTranslucency (black sniper scope stadia / distance lines)
-#   - One-shot D3D12 ADS reticle/laser probe + diagnostic hide tests
 
 Path("src/s2_probe.inc").write_text(insert("s2_probe.inc"), encoding="utf-8")
 Path("src/s2_camera.h").write_text(insert("s2_camera.h"), encoding="utf-8")
@@ -12,9 +11,10 @@ Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"), encoding="utf-8")
 
 # 1. Persistent settings in settings.h / settings.cpp.
 edit("settings.h", "    int cp_reticle_nits = 300;",
-     "    int cp_reticle_nits = 300;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_draw_ahead = false;\n    int s2_ahead_percent = 100;")
+     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_draw_ahead = false;\n    int s2_ahead_percent = 100;")
 edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
      '''    f("CyberpunkReticleNits", s.cp_reticle_nits);
+    f("Stalker2Enhancements", s.s2_enhancements);
     f("Stalker2Reticle", s.s2_reticle);
     f("Stalker2ReticleNits", s.s2_reticle_nits);
     f("Stalker2DrawAhead", s.s2_draw_ahead);
@@ -230,8 +230,8 @@ cp_after("main.cpp", "            cp_sight::events(true);", "            s2_prob
 cp_after("main.cpp", "            cp_sight::events(false);", "            s2_probe::events(false);")
 cp_after("main.cpp", "    cp_sight::tick();", "    s2_probe::tick();")
 cp_after("main.cpp", "    f8_down = down;",
-'''    const bool s2_ahead = g_settings.enabled && s2_probe::is_stalker2() && g_settings.s2_draw_ahead &&
-        !g_settings.present_mode && game_in_foreground() && g_settings.use_markers &&
+'''    const bool s2_ahead = g_settings.enabled && s2_probe::is_stalker2() && g_settings.s2_enhancements &&
+        g_settings.s2_draw_ahead && !g_settings.present_mode && game_in_foreground() && g_settings.use_markers &&
         g_settings.follow_game_camera && !g_settings.test_yaw && !g_settings.debug_view;
     s2ahead::configure(s2_ahead ? g_settings.s2_ahead_percent : 0, qpc_now(), qpc_freq());
     if (s2_ahead != s2cam::armed.load(std::memory_order_relaxed)) s2cam::armed.store(s2_ahead);''')
@@ -248,123 +248,92 @@ edit("main.cpp",
             }
             ImGui::Unindent();
         }
-        ImGui::Separator();
-        ImGui::TextUnformatted("S.T.A.L.K.E.R. 2 (experimental)");
-        ImGui::Indent();
-        if (s2_probe::is_stalker2()) {
-            static int64_t s2_preset_qpc = 0;
-            if (ImGui::Button("Apply recommended S.T.A.L.K.E.R. 2 settings")) {
-                s.enabled = true;
-                s.present_mode = 0;
-                s.fg_support = true;
-                s.fg_advance_percent = 100;
-                s.fg_max_ms = 0;
-                s.fg_fresh_mouse = true;
-                s.fg_aim_clock = true;
-                s.fg_smoothing_ms = 20;
-                s.fg_burst_pace = true;
-                s.fg_subpixel = true;
-                s.clean_warp = 1;
-                s.cp_hud = false;
-                s.s2_draw_ahead = true;
-                s.s2_ahead_percent = 100;
-                s.s2_reticle = true;
-                s.s2_reticle_nits = 400;
-                s.edge_blur = 1.0f;
-                s.side_bars = 0;
-                s.near_exclude = 0.0f;
-                s.sens_auto = true;
-                s.follow_game_camera = true;
-                s.warp_movement = true;
-                s.warp_movement_third_person = false;
-                s.protect_character = false;
-                s.auto_fov = true;
-                s.max_angle = 20.0f;
-                s.use_depth = true;
-                s.pivot_mode = 1;
-                s.use_markers = true;
-                s.hud_enable = true;
-                s.hud_streamline = true;
-                s.hud_patterns = true;
-                s.hud_threshold = 0.03f;
-                s.hud_dilate = 1;
-                s.hud_max_coverage = 0.40f;
-                s.weapon_mask = true;
-                s.weapon_depth = 0.20f;
-                s.weapon_mask_dilate = 0;
-                s.scope_zoom_pause = false;
-                s.skip_when_cursor = true;
-                s.skip_when_camera_still = false;
-                s.skip_when_no_dlss = false;
-                s.debug_view = 0;
-                s.test_yaw = 0.0f;
-                save_settings();
-                g_settings_dirty = false;
-                s2_preset_qpc = qpc_now();
-            }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", "Applies S.T.A.L.K.E.R. 2 HDR10 + MFG settings with Camera Draw Ahead (100%), Streamline HUD separation, DLSS weapon mask (0.20 depth, 0 px border), unwarped ADS reticle & laser overlay, fresh mouse sampling, and 20 ms smoothing. Saves Reflex2Warp.ini immediately.");
-            if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0) {
-                ImGui::TextColored(kGood, "Recommended S.T.A.L.K.E.R. 2 settings applied and saved.");
-            }
-            changed(ImGui::Checkbox("Draw Ahead##Stalker2", &s.s2_draw_ahead));
-            ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders, shrinking warp angles and edge/weapon disocclusion. Requires Reflex markers and Follow game camera.");
-            if (s.s2_draw_ahead) {
-                changed(ImGui::SliderInt("Camera prediction##S2", &s.s2_ahead_percent, 1, 150, "%d%%", ImGuiSliderFlags_AlwaysClamp));
-                double reach = 0.0;
-                unsigned turns = 0, misses = 0;
-                {
-                    std::lock_guard<std::mutex> guard(s2ahead::guard);
-                    reach = s2ahead::tracker.reach;
-                    turns = s2ahead::tracker.turns;
-                    misses = s2ahead::tracker.misses;
+        changed(ImGui::Checkbox("S.T.A.L.K.E.R. 2 enhancements", &s.s2_enhancements));
+        ImGui::SetItemTooltip("S.T.A.L.K.E.R. 2: unwarped ADS reticle & laser overlay (with sniper stadia transmittance) and optional predictive UE5 Camera Draw Ahead. Inactive outside Stalker2.");
+        if (s.s2_enhancements) {
+            ImGui::Indent();
+            if (s2_probe::is_stalker2()) {
+                static int64_t s2_preset_qpc = 0;
+                if (ImGui::Button("Apply recommended S.T.A.L.K.E.R. 2 settings")) {
+                    s.enabled = true;
+                    s.present_mode = 0;
+                    s.fg_support = true;
+                    s.fg_advance_percent = 100;
+                    s.fg_max_ms = 0;
+                    s.fg_fresh_mouse = true;
+                    s.fg_aim_clock = true;
+                    s.fg_smoothing_ms = 20;
+                    s.fg_burst_pace = true;
+                    s.fg_subpixel = true;
+                    s.clean_warp = 1;
+                    s.cp_hud = false;
+                    s.s2_enhancements = true;
+                    s.s2_draw_ahead = false;
+                    s.s2_ahead_percent = 100;
+                    s.s2_reticle = true;
+                    s.s2_reticle_nits = 400;
+                    s.edge_blur = 1.0f;
+                    s.side_bars = 0;
+                    s.near_exclude = 0.0f;
+                    s.sens_auto = true;
+                    s.follow_game_camera = true;
+                    s.warp_movement = true;
+                    s.warp_movement_third_person = false;
+                    s.protect_character = false;
+                    s.auto_fov = true;
+                    s.max_angle = 20.0f;
+                    s.use_depth = false;
+                    s.pivot_mode = 1;
+                    s.use_markers = true;
+                    s.hud_enable = true;
+                    s.hud_streamline = true;
+                    s.hud_patterns = false;
+                    s.hud_threshold = 0.03f;
+                    s.hud_dilate = 1;
+                    s.hud_max_coverage = 0.40f;
+                    s.weapon_mask = true;
+                    s.weapon_depth = 0.02f;
+                    s.weapon_mask_dilate = 0;
+                    s.scope_zoom_pause = false;
+                    s.skip_when_cursor = true;
+                    s.skip_when_camera_still = false;
+                    s.skip_when_no_dlss = false;
+                    s.debug_view = 0;
+                    s.test_yaw = 0.0f;
+                    save_settings();
+                    g_settings_dirty = false;
+                    s2_preset_qpc = qpc_now();
                 }
-                ImGui::TextDisabled("Camera: %s | delay %.1f ms | predicted matches %u | mismatches %u",
-                                    s2cam::status[s2cam::state.load()], reach * 1000.0, turns, misses);
-                if (!s.use_markers || !s.follow_game_camera)
-                    ImGui::TextDisabled("Enable Reflex markers and Follow game camera for Draw Ahead.");
-            }
-            changed(ImGui::Checkbox("Protect ADS reticles & lasers (unwarped overlay)", &s.s2_reticle));
-            ImGui::SetItemTooltip("Redirects S.T.A.L.K.E.R. 2's post-upscale translucent reticle & laser draws into a separate unwarped overlay so DLSS-FG and FrameWarp cannot ghost or smear them.");
-            ImGui::BeginDisabled(!s.s2_reticle);
-            changed(ImGui::SliderInt("Reticle & laser brightness (nits)", &s.s2_reticle_nits, 50, 1500, "%d nit"));
-            ImGui::EndDisabled();
-            if (s.s2_reticle) {
-                ImGui::TextDisabled("Redirected draws: %llu", static_cast<unsigned long long>(s2_probe::redirected_draws()));
-            }
-            ImGui::Spacing();
-            const int pst = s2_probe::probe_state();
-            ImGui::BeginDisabled(pst == 1 || pst == 2);
-            if (ImGui::Button("Probe ADS reticle & laser draws in 4s")) s2_probe::request_probe();
-            ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Close the overlay and aim down sights with a holo sight + laser pointer ON. Logs translucent/no-depth-write D3D12 draws for ~150 ms to ReShade.log.");
-            switch (pst) {
-            case 1: ImGui::TextDisabled("Close overlay & ADS with laser ON. Probe starts in 4s..."); break;
-            case 2: ImGui::TextDisabled("Probing translucent draws..."); break;
-            case 3: ImGui::TextDisabled("Probe complete. See STALKER2 PROBE in ReShade.log."); break;
-            default: break;
-            }
-            if (ImGui::TreeNode("Diagnostic hide tests")) {
-                uint32_t hm = s2_probe::hide_mask();
-                const uint32_t hm0 = hm;
-                auto hcb = [&](const char* label, uint32_t bit) {
-                    bool on = (hm & (1u << bit)) != 0;
-                    if (ImGui::Checkbox(label, &on)) {
-                        if (on) hm |= (1u << bit);
-                        else hm &= ~(1u << bit);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", "Applies S.T.A.L.K.E.R. 2 HDR10 + MFG settings with Streamline HUD separation, DLSS weapon mask (0.02 depth, 0 px border), unwarped ADS reticle & laser overlay, fresh mouse sampling, and 20 ms smoothing. Saves Reflex2Warp.ini immediately.");
+                if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0) {
+                    ImGui::TextColored(kGood, "Recommended S.T.A.L.K.E.R. 2 settings applied and saved.");
+                }
+                changed(ImGui::Checkbox("Draw Ahead##Stalker2", &s.s2_draw_ahead));
+                ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders, shrinking warp angles and edge/weapon disocclusion. Requires Reflex markers and Follow game camera.");
+                if (s.s2_draw_ahead) {
+                    changed(ImGui::SliderInt("Camera prediction##S2", &s.s2_ahead_percent, 1, 150, "%d%%", ImGuiSliderFlags_AlwaysClamp));
+                    double reach = 0.0;
+                    unsigned turns = 0, misses = 0;
+                    {
+                        std::lock_guard<std::mutex> guard(s2ahead::guard);
+                        reach = s2ahead::tracker.reach;
+                        turns = s2ahead::tracker.turns;
+                        misses = s2ahead::tracker.misses;
                     }
-                };
-                hcb("Hide A: post-upscale alpha v=84 (0x58cf...)", 0);
-                hcb("Hide B: post-upscale additive quad v=6 #1 (0xd142...)", 1);
-                hcb("Hide C: post-upscale additive v=84 (0xa763...)", 2);
-                hcb("Hide D: post-upscale additive quad v=6 #2 (0x19d0...)", 3);
-                hcb("Hide E: pre-upscale additive v=432 (0xd03f...)", 4);
-                hcb("Hide ALL post-upscale translucent draws (any sight/laser)", 5);
-                if (hm != hm0) s2_probe::set_hide_mask(hm);
-                ImGui::TreePop();
+                    ImGui::TextDisabled("Camera: %s | delay %.1f ms | predicted matches %u | mismatches %u",
+                                        s2cam::status[s2cam::state.load()], reach * 1000.0, turns, misses);
+                    if (!s.use_markers || !s.follow_game_camera)
+                        ImGui::TextDisabled("Enable Reflex markers and Follow game camera for Draw Ahead.");
+                }
+                changed(ImGui::Checkbox("Protect ADS reticles & lasers (unwarped overlay)", &s.s2_reticle));
+                ImGui::SetItemTooltip("Redirects S.T.A.L.K.E.R. 2's post-upscale translucent reticle & laser draws into a separate unwarped overlay so DLSS-FG and FrameWarp cannot ghost or smear them.");
+                ImGui::BeginDisabled(!s.s2_reticle);
+                changed(ImGui::SliderInt("Reticle & laser brightness (nits)", &s.s2_reticle_nits, 50, 1500, "%d nit"));
+                ImGui::EndDisabled();
+            } else {
+                ImGui::TextDisabled("Inactive: current process is not Stalker2.");
             }
-        } else {
-            ImGui::TextDisabled("Inactive: current process is not Stalker2.");
+            ImGui::Unindent();
         }
-        ImGui::Unindent();
     }''')
