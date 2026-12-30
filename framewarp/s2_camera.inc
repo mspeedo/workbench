@@ -27,8 +27,8 @@ bool return_rotation(void* out, const s2cam::View& v, s2ahead::Lead lead) {
 void read_mouse_vel(int64_t now, int64_t hz, int64_t& x, int64_t& y, double& vx, double& vy) {
     x = 0; y = 0; vx = 0; vy = 0;
     const auto ev = g_input.read(x, y);
-    const int64_t win = std::max<int64_t>(1, hz * 5 / 1000);
-    const auto hold = std::max<int64_t>(win, int64_t(camera::mouse_packet_period_qpc() * 1.5));
+    const int64_t win = std::max<int64_t>(1, hz * 8 / 1000);
+    const auto hold = std::max<int64_t>(hz * 12 / 1000, int64_t(camera::mouse_packet_period_qpc() * 2.0));
     double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (ev > 0 && ev <= now && now - ev <= hold &&
         camera::mouse_at_f(ev, x1, y1) && camera::mouse_at_f(ev - win, x0, y0)) {
@@ -65,14 +65,12 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     double rot[3]{};
     if (!safe_read(out_rot, rot, sizeof(rot)) || !std::isfinite(rot[0]) || !std::isfinite(rot[1])) return;
     const double raw_pitch = std::remainder(rot[0], 360.0);
-    const auto frame = a::marker.load(std::memory_order_acquire);
-    if (!frame) return;
-    const auto token = uint32_t(frame);
     const int64_t hz = qpc_freq(), now = qpc_now();
 
     std::lock_guard<std::mutex> l(a::guard);
-    if (!a::percent.load() || a::marker.load() != frame) return;
-    if (a::pvr.pcm == id && a::pvr.token == token && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10) {
+    if (!a::percent.load()) return;
+    // Deduplicate repeat calls within the same UE tick (<2 ms) without depending on Reflex marker timing.
+    if (a::pvr.pcm == id && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 500) {
         if (a::pvr.lead.yaw != 0 || a::pvr.lead.pitch != 0) {
             const double shifted[2] = {rot[0] + a::pvr.lead.pitch / a::rad,
                                        rot[1] + a::pvr.lead.yaw / a::rad};
@@ -83,20 +81,16 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
         }
         return;
     }
-    const auto& ref = g_refs[frame % 64];
-    if (ref.frame.load(std::memory_order_acquire) != frame) return;
-    const int64_t time = ref.qpc.load(), mx = ref.x.load(), my = ref.y.load();
-    if (!time || time > now || now - time > hz / 20 || ref.frame.load() != frame) return;
 
     a::Lead lead{};
     if (a::tracker.can_predict(now, hz, raw_pitch) && camera::follows_mouse() == 1) {
         int64_t x = 0, y = 0;
         double vx = 0, vy = 0;
         read_mouse_vel(now, hz, x, y, vx, vy);
-        // original_pvr already applied this tick's OutDeltaRot; do not double-count x - mx.
+        // original_pvr already applied this tick's OutDeltaRot; do not double-count unread counts.
         lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, vy);
     }
-    a::pvr = {id, token, now, mx, my, lead, {}};
+    a::pvr = {id, 0, now, 0, 0, lead, {}};
     if (lead.yaw != 0 || lead.pitch != 0) {
         const double shifted[2] = {rot[0] + lead.pitch / a::rad, rot[1] + lead.yaw / a::rad};
         if (write_rot2(out_rot, shifted)) {
@@ -125,20 +119,15 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
         return;
     }
 
-    a::Lead lead{};
-    int64_t mx = 0, my = 0;
-    if (a::pvr.token == token && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10) {
-        lead = a::pvr.lead;
-        mx = a::pvr.mx;
-        my = a::pvr.my;
-    } else {
-        const auto& ref = g_refs[frame % 64];
-        if (ref.frame.load(std::memory_order_acquire) != frame) return;
-        const int64_t time = ref.qpc.load();
-        if (!time || time > now || now - time > hz / 20 || ref.frame.load() != frame) return;
-        mx = ref.x.load();
-        my = ref.y.load();
-    }
+    const auto& ref = g_refs[frame % 64];
+    if (ref.frame.load(std::memory_order_acquire) != frame) return;
+    const int64_t time = ref.qpc.load();
+    if (!time || time > now || now - time > hz / 20 || ref.frame.load() != frame) return;
+    const int64_t mx = ref.x.load(), my = ref.y.load();
+
+    // Always report the exact lead currently sitting in UE5's ControlRotation (a::pvr.applied),
+    // regardless of whether ProcessViewRotation ran before or after SIMULATION_START.
+    const a::Lead lead = (now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10) ? a::pvr.applied : a::Lead{};
     s2cam::View raw = s.pose;
     if (lead.yaw != 0 || lead.pitch != 0) {
         raw.pitch -= lead.pitch / a::rad;
