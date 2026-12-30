@@ -1,0 +1,151 @@
+#pragma once
+#include "s2_camera.h"
+#include "cp_engine_math.h"
+
+namespace r2w::s2ahead {
+constexpr double rad=0.017453292519943295;
+// A confirmed four-picture group can get the next Reflex marker one
+// present early. Only defer an unconfirmed adjacent token at its last slot.
+constexpr bool finish_four(uint32_t old_id,uint32_t new_id,unsigned size,unsigned place,
+                           bool reported,unsigned incoming_batch) {
+    return reported && size==4 && place==2 && new_id==old_id+1 && !incoming_batch;
+}
+struct Lead { double yaw=0,pitch=0; }; // radians, +right/+up
+struct Handoff {
+    uintptr_t source=0;
+    int64_t stamp=0;
+    uint32_t token=0;
+    s2cam::View raw{};
+    Lead lead{};
+    bool done=false, accepted=false;
+    int64_t mx=0,my=0;
+    bool held=false;
+    double zoom_x=0,zoom_y=0;
+    bool turned() const { return lead.yaw!=0 || lead.pitch!=0; }
+    bool matches(double yaw,double pitch,double hfov) const {
+        return std::abs(std::remainder(yaw-raw.yaw-lead.yaw/rad,360.0))<0.015 &&
+            std::abs(pitch-raw.pitch-lead.pitch/rad)<0.015 && std::abs(hfov-raw.hfov)<0.25;
+    }
+};
+// Learn zoom sensitivity from confirmed, unpredicted UE turns. Marker-to-marker
+// counts span several frames to reduce noise from packet boundaries.
+struct Gain {
+    double samples[11]{}, value=0;
+    unsigned n=0;
+    void add(double turn,double counts,double minimum) {
+        if (std::abs(counts)<minimum || std::abs(turn)>0.7) return;
+        const double ratio=turn/counts;
+        if (!(ratio>1e-6 && ratio<.02)) return;
+        samples[n++%11]=ratio;
+        if (n<5) return;
+        double sorted[11];
+        const unsigned count=std::min(n,11u);
+        std::copy_n(samples,count,sorted);
+        std::sort(sorted,sorted+count);
+        const double mid=sorted[count/2];
+        unsigned agree=0;
+        for (unsigned i=0;i<count;++i) agree+=std::abs(sorted[i]-mid)<.09*mid;
+        if (agree*4>=count*3) value=value ? value+.15*(mid-value) : mid;
+    }
+};
+inline float corrected(float original,double radians) {
+    const double measured=radians/rad;
+    return measured>0 && std::abs(measured-std::abs(original))<.45*std::abs(original)
+        ? std::copysign(float(measured),original) : original;
+}
+struct Tracker {
+    Handoff entries[16]{};
+    uintptr_t source=0;
+    uint32_t last=0;
+    unsigned streak=0, turns=0, misses=0;
+    int64_t active=0, last_pose=0;
+    double reach=0, sx=0, sy=0;
+    s2cam::View previous{};
+    Gain zx{},zy{};
+    double widest=0, zoom=0;
+    bool held(const Handoff& h) const {
+        const auto& p=entries[last%16];
+        return streak && h.source==source && h.token==last+1 && p.accepted &&
+            std::abs(h.raw.hfov-previous.hfov)<.1 &&
+            std::abs(std::remainder(h.raw.yaw-previous.yaw,360.0))<.00001 &&
+            std::abs(h.raw.pitch-previous.pitch)<.00001 &&
+            (p.held || std::abs(double(h.mx)-double(p.mx))+std::abs(double(h.my)-double(p.my))>=3);
+    }
+    void calibrate(Handoff& h) {
+        const double f=h.raw.hfov;
+        widest=std::max(widest,f);
+        if (widest-f<2 || streak<4 || h.held) return;
+        if (std::abs(zoom-f)>.3) { zoom=f; zx={}; zy={}; }
+        const auto& start=entries[(h.token-3)%16];
+        if (start.accepted && start.token==h.token-3 && !start.held &&
+            !entries[(h.token-1)%16].held && !entries[(h.token-2)%16].held) {
+            zx.add(std::remainder(h.raw.yaw-start.raw.yaw,360.0)*rad,double(h.mx)-double(start.mx),42);
+            zy.add((h.raw.pitch-start.raw.pitch)*rad,double(start.my)-double(h.my),16);
+        }
+        h.zoom_x=zx.value; h.zoom_y=zy.value;
+    }
+    void presented(int64_t now,double elapsed,double x,double y) {
+        if (elapsed>=0.001 && elapsed<=0.060 && std::isfinite(x) && std::isfinite(y)) {
+            if (!reach) reach=elapsed;
+            else if (elapsed<=1.8*reach) reach+=0.15*(elapsed-reach);
+            sx=x; sy=y; active=now;
+        }
+    }
+    bool eligible(const Handoff& h,int64_t hz) const {
+        const auto& v=h.raw;
+        if (h.held || !hz || !active || !last_pose || h.stamp<active || h.stamp-active>hz/10 ||
+            h.stamp<last_pose || h.stamp-last_pose>hz/10 || streak<3 || source!=h.source ||
+            uint32_t(h.token-last)>3 || h.token==last || std::abs(v.pitch)>79 ||
+            std::abs(v.roll)>5 || std::abs(v.hfov-previous.hfov)>0.1 ||
+            std::abs(std::remainder(v.yaw-previous.yaw,360.0))>25 ||
+            std::abs(v.pitch-previous.pitch)>20) return false;
+        for (int i=0;i<3;++i) if (std::abs(v.xyz[i]-previous.xyz[i])>300) return false;
+        return true;
+    }
+    Lead predict(double share,double pitch,double dx,double dy,double vx,double vy) const {
+        Lead p;
+        if (!(share>0 && share<=1.5) || std::abs(dx)>500 || std::abs(dy)>500 ||
+            !std::isfinite(vx) || !std::isfinite(vy) || std::abs(pitch)>79) return p;
+        cp_math::compute_draw_ahead_lead(share,reach,dx*std::min(1.0,share),dy*std::min(1.0,share),
+            vx,vy,sx,sy,0,0,pitch*rad,p.yaw,p.pitch);
+        // Keep the first UE test within a small angular envelope at high mouse speeds.
+        const double magnitude=std::hypot(p.yaw,p.pitch);
+        if (!std::isfinite(magnitude)) return {};
+        if (magnitude>5*rad) { p.yaw*=5*rad/magnitude; p.pitch*=5*rad/magnitude; }
+        return p;
+    }
+    Handoff* match(uint32_t token,int64_t now,int64_t hz,double yaw,double pitch,double hfov) {
+        auto& h=entries[token%16];
+        if (!h.source || h.token!=token || now<h.stamp || now-h.stamp>hz/10) return nullptr;
+        const bool ok=h.matches(yaw,pitch,hfov);
+        if (h.done) return ok && h.accepted ? &h : nullptr;
+        h.done=true; h.accepted=ok;
+        if (!ok) {
+            if (h.turned()) ++misses;
+            streak=0; active=0;
+            return nullptr;
+        }
+        if (h.turned()) ++turns;
+        if (h.stamp>last_pose) {
+            const bool same=source==h.source && token==last+1 && h.stamp-last_pose<hz/10 &&
+                std::abs(previous.hfov-h.raw.hfov)<0.1;
+            streak=same ? std::min(streak+1,4u) : 1;
+            calibrate(h);
+            source=h.source; last=token; last_pose=h.stamp; previous=h.raw;
+        }
+        return &h;
+    }
+};
+inline std::atomic<int> percent{0};
+inline std::atomic<uint64_t> marker{0};
+inline std::atomic<int64_t> drain{0};
+inline std::mutex guard;
+inline Tracker tracker;
+inline void configure(int value,int64_t now,int64_t hz) {
+    if (value==percent.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> l(guard);
+    tracker.active=0; tracker.streak=0; tracker.reach=0;
+    if (!value) drain.store(now+hz/8); // still compensate frames already handed to UE
+    percent.store(value);
+}
+}

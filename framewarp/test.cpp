@@ -11,7 +11,62 @@
 #include "src/cp_optic.h"
 #include "src/cp_profile.h"
 #include "src/sl_tag_policy.h"
+#include "src/s2_ahead.h"
 int main() {
+    static_assert(r2w::s2ahead::finish_four(21883,21884,4,2,true,0));
+    static_assert(!r2w::s2ahead::finish_four(21883,21884,4,2,true,4));
+    static_assert(!r2w::s2ahead::finish_four(21883,21884,4,3,true,0));
+    static_assert(!r2w::s2ahead::finish_four(21883,21884,4,2,false,0));
+    static_assert(!r2w::s2ahead::finish_four(21883,21885,4,2,true,0));
+    {
+        using namespace r2w::s2ahead;
+        Tracker tr;
+        r2w::s2cam::View v{{1,2,3},0,0,0,105};
+        for (unsigned i=1;i<=20;++i) {
+            if (i>=4 && i<20) {
+                v.hfov=90;
+                v.yaw+=.000578*30/rad;
+                v.pitch-=.00042*8/rad;
+            } else v.hfov=105;
+            auto& h=tr.entries[i%16];
+            h={1,int64_t(i)*16000,i,v}; h.mx=int64_t(i)*30; h.my=int64_t(i)*8;
+            h.held=tr.held(h);
+            assert(h.held==(i==2 || i==3));
+            assert(tr.match(i,int64_t(i)*16000+10000,1000000,v.yaw,v.pitch,v.hfov));
+            if (i==19) {
+                assert(std::abs(h.zoom_x-.000578)<1e-8 && std::abs(h.zoom_y-.00042)<1e-8);
+                assert(std::abs(corrected(.042f,h.zoom_x)*rad-.000578)<1e-8);
+            }
+            if (i==20) assert(!h.zoom_x && !h.zoom_y);
+        }
+    }
+    {
+        using namespace r2w::s2ahead;
+        Tracker tr;
+        r2w::s2cam::View v{{1,2,3},-10,179.9,0,90};
+        for (unsigned i=1;i<=3;i++) {
+            tr.entries[i]={1,int64_t(i)*16000,i,v};
+            assert(tr.match(i,int64_t(i)*16000+11000,1000000,v.yaw,v.pitch,v.hfov));
+        }
+        tr.presented(63000,.015,.001,-.001);
+        Handoff h{1,64000,4,v};
+        assert(tr.eligible(h,1000000));
+        h.raw.hfov=65;
+        assert(!tr.eligible(h,1000000));
+        h.raw=v;
+        h.lead=tr.predict(1,v.pitch,1,2,200,100);
+        assert(std::abs(h.lead.yaw-.004)<1e-8 && std::abs(h.lead.pitch+.0035)<1e-8);
+        const auto cap=tr.predict(1,v.pitch,0,0,100000,100000);
+        assert(std::abs(std::hypot(cap.yaw,cap.pitch)-5*rad)<1e-8);
+        tr.entries[4]=h;
+        for (int i=0;i<2;++i)
+            assert(tr.match(4,75000,1000000,v.yaw-360+h.lead.yaw/rad,v.pitch+h.lead.pitch/rad,90));
+        assert(tr.turns==1 && !tr.match(20,75000,1000000,0,0,90));
+        assert(!tr.match(4,180000,1000000,v.yaw+h.lead.yaw/rad,v.pitch+h.lead.pitch/rad,90));
+        h.token=5; h.stamp=80000; tr.entries[5]=h;
+        assert(!tr.match(5,91000,1000000,v.yaw,v.pitch,90));
+        assert(!tr.active && !tr.streak && tr.misses==1);
+    }
     {
         using namespace r2w::sl_tag;
         uint8_t id[16]{};
