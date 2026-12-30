@@ -1,6 +1,7 @@
 #pragma once
 #include "s2_camera.h"
 #include "cp_engine_math.h"
+#include <mutex>
 
 namespace r2w::s2ahead {
 constexpr double rad=0.017453292519943295;
