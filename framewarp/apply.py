@@ -550,6 +550,7 @@ warp("    float reach = 1.0f;   // ... then this share of the rest of the way to
     bool aim_clock = false;
     int smoothing_ms = 20;
     bool rotation_only = false;
+    int rotation_limit = 0;
     unsigned fresh_size = 0;
     uint64_t fresh_frame = 0;""")
 # Only the final present-thread evaluation gets a row. Never retain it in a latch target.
@@ -612,7 +613,8 @@ warp("        st.fg_target_ms = qpc_ms(target.lead);", """        st.fg_target_m
             }
         }""")
 
-warp("    View submitted;", """    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
+warp("    View submitted;", """    target.rotation_limit = g_settings.fg_rotation_limit;
+    target.rotation_only = target.fresh.marker && g_settings.fg_subpixel &&
         !cam.direct && cam.orbit == 0 && g_settings.debug_view == 0;
     View submitted;""")
 warp("        in.route = select_route(cam, h, frame, now, game_aim_elapsed(cam, target, now), [&] {",
@@ -696,12 +698,12 @@ warp("        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target
             if (!std::isfinite(v.yaw) || !std::isfinite(v.pitch) || !finite_matrix(v.eye)) return {};
             if (c.missing_subject_depth || phase <= 0) return View{0, 0, {}, v.valid, v.sampled};
             const float tan_y = std::tan(c.vfov * 0.5f), tan_x = tan_y * c.aspect;
-            const float budget = (target.rotation_only && g_settings.edge_blur > 0.01f) ? 0.045f : 0.025f;
-            const auto edge_lim = [&](float tangent) {
+            const auto limits = fresh_turn_limits(target.rotation_limit, target.rotation_only);
+            const auto edge_lim = [&](float tangent, float budget) {
                 const float edge = budget * 2.0f * tangent / (1.0f + tangent * tangent);
                 return std::min(c.max_angle, edge) * phase;
             };
-            const float yaw_lim = edge_lim(tan_x), pitch_lim = edge_lim(tan_y);
+            const float yaw_lim = edge_lim(tan_x, limits.yaw), pitch_lim = edge_lim(tan_y, limits.pitch);
             if (!(yaw_lim > 0 && pitch_lim > 0)) return {};
             if (!target.rotation_only) add_orbit(c, v.yaw, v.pitch, 0, 0, v.eye);
             soft_limit_2d(v.yaw, v.pitch, yaw_lim, pitch_lim, 0.80f);
