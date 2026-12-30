@@ -107,20 +107,23 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     }
 }
 
-void observe_pvr_view(void* component, const s2cam::Sample& s) {
+void observe_pvr_view(void* component, void* out, const s2cam::Sample& s) {
     namespace a = s2ahead;
     const auto frame = a::marker.load(std::memory_order_acquire);
     if (!frame || !component) return;
     const auto token = uint32_t(frame);
-    if (a::observed_token.load(std::memory_order_relaxed) == token) return;
     const auto id = reinterpret_cast<uintptr_t>(component);
     const int64_t hz = qpc_freq(), now = s.time;
     std::lock_guard<std::mutex> l(a::guard);
-    if (!a::percent.load() || a::marker.load() != frame) return;
+    const auto amount = a::percent.load();
+    if (!amount || a::marker.load() != frame) return;
     auto& tracker = a::tracker;
     auto& h = tracker.entries[token % 16];
     if (h.source && h.token == token && now >= h.stamp && now - h.stamp < hz / 10) {
-        a::observed_token.store(token, std::memory_order_relaxed);
+        if (h.source == id && !h.done && h.lead.pitch != 0 &&
+            s.pose.pitch == h.raw.pitch && s.pose.hfov == h.raw.hfov)
+            write_rot1(static_cast<unsigned char*>(out) + offsetof(s2cam::View, pitch),
+                       s.pose.pitch + h.lead.pitch / a::rad);
         return;
     }
 
@@ -130,20 +133,31 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
     if (!time || time > now || now - time > hz / 20 || ref.frame.load() != frame) return;
     const int64_t mx = ref.x.load(), my = ref.y.load();
 
-    // Always report the exact lead currently sitting in UE5's ControlRotation (a::pvr.applied),
-    // regardless of whether ProcessViewRotation ran before or after SIMULATION_START.
-    const a::Lead lead = (now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10) ? a::pvr.applied : a::Lead{};
+    // Hybrid Draw Ahead:
+    //  - Yaw comes from ProcessViewRotation (a::pvr.applied.yaw) so camera & weapon rotate together.
+    //  - Pitch is applied directly here in GetCameraView so it takes effect on the same frame
+    //    (avoiding UE5 AnimInstance's 1-frame pitch lag on ControlRotation.Pitch).
+    a::Lead lead{};
+    if (now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10) lead.yaw = a::pvr.applied.yaw;
     s2cam::View raw = s.pose;
-    if (lead.yaw != 0 || lead.pitch != 0) {
-        raw.pitch -= lead.pitch / a::rad;
-        raw.yaw = std::remainder(raw.yaw - lead.yaw / a::rad, 360.0);
-    }
+    if (lead.yaw != 0) raw.yaw = std::remainder(raw.yaw - lead.yaw / a::rad, 360.0);
     // Stamp at GetCameraView (end of tick, right before render) so reach matches render-to-present latency.
     h = {id, now, token, raw, lead};
     h.mx = mx;
     h.my = my;
     h.held = tracker.held(h);
-    a::observed_token.store(token, std::memory_order_relaxed);
+
+    if (tracker.eligible(h, hz) && camera::follows_mouse() == 1) {
+        int64_t x = 0, y = 0;
+        double vx = 0, vy = 0;
+        read_mouse_vel(now, hz, x, y, vx, vy);
+        const auto pl = tracker.predict(amount * .01, raw.pitch, 0.0, 0.0, 0.0, vy);
+        if (pl.pitch != 0 &&
+            write_rot1(static_cast<unsigned char*>(out) + offsetof(s2cam::View, pitch),
+                       s.pose.pitch + pl.pitch / a::rad)) {
+            h.lead.pitch = pl.pitch;
+        }
+    }
 }
 
 void predict_view(void* component, void* out, const s2cam::Sample& s) {
@@ -186,14 +200,10 @@ void observe(void* component, float dt, void* out) {
     const auto ahead = s2ahead::percent.load(std::memory_order_relaxed);
     if (!ahead || !out) return;
     const bool pvr_on = s2cam::pvr_active.load(std::memory_order_relaxed);
-    if (pvr_on) {
-        const auto frame = s2ahead::marker.load(std::memory_order_acquire);
-        if (!frame || s2ahead::observed_token.load(std::memory_order_relaxed) == uint32_t(frame)) return;
-    }
     s2cam::Sample s{};
     s.time = qpc_now();
     if (!safe_read(out, &s.pose, 52) || !s.pose.valid()) return;
-    if (pvr_on) observe_pvr_view(component, s);
+    if (pvr_on) observe_pvr_view(component, out, s);
     else predict_view(component, out, s);
 }
 
