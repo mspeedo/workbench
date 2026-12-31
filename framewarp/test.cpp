@@ -13,6 +13,39 @@
 #include "src/sl_tag_policy.h"
 #include "src/s2_ahead.h"
 int main() {
+    // One PVR pitch injection appears in the next source view, never per MFG slot.
+    {
+        using namespace r2w::s2ahead;
+        Tracker t{};
+        constexpr int64_t hz=1000000;
+        const double injected[]={-.308,0.,-.334,-.278,0.,0.};
+        for (uint32_t i=0;i<6;++i) {
+            const uint32_t token=0xfffffffdU+i;
+            const int64_t now=100000+i*16000;
+            const double visible=t.rendered_pitch(7,token,now,hz);
+            assert(visible==(i ? injected[i-1]*rad : 0.));
+            assert(!t.rendered_pitch(8,token,now,hz));
+            auto& view=t.entries[token%16];
+            view={7,now,token,{{0,0,0},10.,20.,0.,90.f},{.2*rad,visible}};
+            view.next_pitch=injected[i]*rad;
+            for (int slot=0;slot<4;++slot) {
+                auto* h=t.match(token,now+slot*4000,hz,20.2,10.+visible/rad,90.);
+                assert(h && h->lead.pitch==visible && h->lead.yaw==.2*rad);
+            }
+            assert(!t.rendered_pitch(7,token+2,now+32000,hz));
+            assert(!t.rendered_pitch(7,token+1,now+100000,hz));
+        }
+        assert(std::abs(t.real_period-.016)<1e-9);
+        t.presented(200000,.025,.001,-.001);
+        assert(std::abs(t.predict(1,0,0,0,0,100,1,t.real_period).pitch+.0041)<1e-9);
+        PvrPending pending{7,0,10000,10.,9.,{0,-rad},{0,-rad},true};
+        double pitch=9;
+        auto read=[&](double& v){ v=pitch; return true; };
+        assert(!pending.restore(7,11000,hz,read,[](double){ return false; }));
+        assert(pending.has_applied);
+        assert(pending.restore(7,12000,hz,read,[&](double v){ pitch=v;return true; }));
+        assert(pitch==10. && !pending.has_applied);
+    }
     static_assert(r2w::s2ahead::finish_group(21883,21884,2,0,true,0));
     static_assert(r2w::s2ahead::finish_group(21883,21884,3,1,true,0));
     static_assert(r2w::s2ahead::finish_group(21883,21884,4,2,true,0));
@@ -1033,8 +1066,8 @@ int main() {
             r2w::s2ahead::PvrPending p{};
             p.pcm = 0x1000;
             p.stamp = hz;
-            p.orig_yaw = 30.0;
-            p.pred_yaw = 35.0;
+            p.orig_angle = 30.0;
+            p.pred_angle = 35.0;
             p.applied = {5.0 * r2w::s2ahead::rad, 0.0};
             p.has_applied = true;
 
@@ -1052,8 +1085,8 @@ int main() {
             assert(clear && std::fabs(out_yaw - 30.3) < 1e-9);
 
             // 360-degree wrap: orig=358, lead=+5 -> pred=363, UE wraps incoming to 3.0 -> restores to -2.0.
-            p.orig_yaw = 358.0;
-            p.pred_yaw = 363.0;
+            p.orig_angle = 358.0;
+            p.pred_angle = 363.0;
             assert(p.plan_restore(0x1000, hz + hz / 60, hz, 3.0, out_yaw, clear));
             assert(clear && std::fabs(std::remainder(out_yaw - 358.0, 360.0)) < 1e-9);
         }
@@ -1186,3 +1219,4 @@ int main() {
         assert(!owners.capture() && !owners.lookup(true,0));
     }
 }
+

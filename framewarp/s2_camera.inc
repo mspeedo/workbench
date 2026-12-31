@@ -54,14 +54,18 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     const int64_t hz = qpc_freq(), now = qpc_now();
     // 1. Safely undo any previously applied yaw lead before UE processes new mouse input.
     //    Validates owner, staleness, and incoming rotation (handling 360° wrap and external resets).
-    //    Pitch is intentionally untouched: S.T.A.L.K.E.R. 2 applies ControlRotation.Pitch 1 frame late.
+    // Restore both axes independently even after the experiment is disabled.
     bool allow_prediction=true;
     if (a::pvr_has_applied.load(std::memory_order_relaxed) && out_rot) {
         std::lock_guard<std::mutex> l(a::guard);
         allow_prediction=a::pvr.restore(id,now,hz,
             [&](double& yaw){ return safe_read(out_rot+1,&yaw,sizeof(yaw)); },
             [&](double yaw){ return write_rot1(out_rot+1,yaw); });
-        a::pvr_has_applied.store(a::pvr.has_applied,std::memory_order_relaxed);
+        const bool pitch_ok=a::pitch_pvr.restore(id,now,hz,
+            [&](double& pitch){ return safe_read(out_rot,&pitch,sizeof(pitch)); },
+            [&](double pitch){ return write_rot1(out_rot,pitch); });
+        allow_prediction=allow_prediction && pitch_ok;
+        a::pvr_has_applied.store(a::pvr.has_applied || a::pitch_pvr.has_applied,std::memory_order_relaxed);
     }
 
     original_pvr(pcm, dt, out_rot, out_delta);
@@ -79,14 +83,25 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     std::lock_guard<std::mutex> l(a::guard);
     if (!a::percent.load()) return;
     // Never let an unrelated camera manager clobber an active pending restoration for the main camera.
-    if (a::pvr.has_applied) return;
+    if (a::pvr.has_applied || a::pitch_pvr.has_applied) return;
+    const bool vertical=a::delayed_pitch.load(std::memory_order_relaxed);
+    auto apply_pitch=[&](double angle) {
+        if (!vertical || !angle || !std::isfinite(angle) || std::abs(raw_pitch+angle/a::rad)>81.) return;
+        const double predicted=rot[0]+angle/a::rad;
+        if (write_rot1(out_rot,predicted)) {
+            a::pitch_pvr={id,0,a::pvr.stamp,rot[0],predicted,{0,angle},{0,angle},true};
+            a::pvr_has_applied.store(true,std::memory_order_relaxed);
+        }
+    };
     // Deduplicate repeat calls within the same UE tick (<2 ms) without depending on Reflex marker timing.
     if (a::pvr.pcm == id && apply_now >= a::pvr.stamp && apply_now - a::pvr.stamp < hz / 500) {
+        if (a::pitch_pvr.pcm==id && a::pitch_pvr.stamp==a::pvr.stamp)
+            apply_pitch(a::pitch_pvr.lead.pitch);
         if (a::pvr.lead.yaw != 0) {
-            const double pred_yaw = rot[1] + a::pvr.lead.yaw / a::rad;
-            if (write_rot1(out_rot + 1, pred_yaw)) {
-                a::pvr.orig_yaw = rot[1];
-                a::pvr.pred_yaw = pred_yaw;
+            const double pred_angle = rot[1] + a::pvr.lead.yaw / a::rad;
+            if (write_rot1(out_rot + 1, pred_angle)) {
+                a::pvr.orig_angle = rot[1];
+                a::pvr.pred_angle = pred_angle;
                 a::pvr.applied = a::pvr.lead;
                 a::pvr.has_applied = true;
                 a::pvr_has_applied.store(true, std::memory_order_relaxed);
@@ -96,20 +111,24 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     }
 
     a::Lead lead{};
+    double next_pitch=0;
     if (a::tracker.can_predict(apply_now, hz, raw_pitch) && camera::follows_mouse() == 1) {
         int64_t x = 0, y = 0;
         double vx = 0, vy = 0, cx = 0, cy = 0;
         read_mouse_vel(apply_now, hz, x, y, vx, vy, cx, cy);
         // original_pvr already applied this tick's OutDeltaRot; do not double-count unread counts.
-        // Yaw-only in ProcessViewRotation (pitch is 1-frame lagged in S.T.A.L.K.E.R. 2's AnimBP).
+        // Keep yaw and its cap independent of the longer pitch horizon.
         lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, 0.0, cx);
         lead.pitch = 0.0;
+        if (vertical && a::tracker.real_period>0)
+            next_pitch=a::tracker.predict(amount*.01,raw_pitch,0,0,0,vy,cy,a::tracker.real_period).pitch;
     }
     a::pvr = {id, 0, apply_now, rot[1], rot[1], lead, {}, false};
+    apply_pitch(next_pitch);
     if (lead.yaw != 0) {
-        const double pred_yaw = rot[1] + lead.yaw / a::rad;
-        if (write_rot1(out_rot + 1, pred_yaw)) {
-            a::pvr.pred_yaw = pred_yaw;
+        const double pred_angle = rot[1] + lead.yaw / a::rad;
+        if (write_rot1(out_rot + 1, pred_angle)) {
+            a::pvr.pred_angle = pred_angle;
             a::pvr.applied = lead;
             a::pvr.has_applied = true;
             a::pvr_has_applied.store(true, std::memory_order_relaxed);
@@ -142,10 +161,11 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
     if (!time || time > now || now - time > hz / 20 || ref.frame.load() != frame) return;
     const int64_t mx = ref.x.load(), my = ref.y.load();
 
-    // Always report the exact lead currently sitting in UE5's ControlRotation (a::pvr.applied),
-    // regardless of whether ProcessViewRotation ran before or after SIMULATION_START.
-    const a::Lead lead = (a::pvr.has_applied && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10)
+    // Yaw is visible immediately. Drain the previous pitch even when the
+    // vertical checkbox was just cleared or the mouse has stopped.
+    a::Lead lead = (a::pvr.has_applied && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10)
         ? a::pvr.applied : a::Lead{};
+    lead.pitch=tracker.rendered_pitch(id,token,now,hz);
     s2cam::View raw = s.pose;
     if (lead.yaw != 0 || lead.pitch != 0) {
         raw.pitch -= lead.pitch / a::rad;
@@ -153,6 +173,7 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
     }
     // Stamp at GetCameraView (end of tick, right before render) so reach matches render-to-present latency.
     h = {id, now, token, raw, lead};
+    h.next_pitch=a::take_pitch(now,hz);
     h.mx = mx;
     h.my = my;
     h.held = tracker.held(h);

@@ -1,5 +1,5 @@
 # S.T.A.L.K.E.R. 2 enhancements under Game-specific:
-#   - Persistent settings (Stalker2Enhancements, Stalker2Reticle, Stalker2ReticleNits, Stalker2DrawAhead, Stalker2DrawAheadPercent)
+#   - Persistent settings (Stalker2Enhancements, Stalker2Reticle, Stalker2ReticleNits, Stalker2DrawAhead, Stalker2DelayedPitch, Stalker2DrawAheadPercent)
 #   - Apply recommended S.T.A.L.K.E.R. 2 settings preset button
 #   - Predictive UE5 Camera Draw Ahead (s2_camera.h, s2_ahead.h, s2_camera.inc) with MFG group sync
 #   - Protect ADS reticles & lasers (redirects UE5 post-upscale separate translucency into cp_holo unwarped overlay)
@@ -12,13 +12,14 @@ Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"), encoding="utf-8")
 
 # 1. Persistent settings in settings.h / settings.cpp.
 edit("settings.h", "    int cp_reticle_nits = 300;",
-     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_draw_ahead = false;\n    int s2_ahead_percent = 100;")
+     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_draw_ahead = false;\n    bool s2_delayed_pitch = false;\n    int s2_ahead_percent = 100;")
 edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
      '''    f("CyberpunkReticleNits", s.cp_reticle_nits);
     f("Stalker2Enhancements", s.s2_enhancements);
     f("Stalker2Reticle", s.s2_reticle);
     f("Stalker2ReticleNits", s.s2_reticle_nits);
     f("Stalker2DrawAhead", s.s2_draw_ahead);
+    f("Stalker2DelayedPitch", s.s2_delayed_pitch);
     f("Stalker2DrawAheadPercent", s.s2_ahead_percent);
     if (s.s2_ahead_percent < 1 || s.s2_ahead_percent > 150) s.s2_ahead_percent = 100;''')
 
@@ -232,6 +233,7 @@ cp_after("main.cpp", "    f8_down = down;",
     const bool s2_ahead = s2_zup &&
         g_settings.s2_draw_ahead && !g_settings.present_mode && game_in_foreground() && g_settings.use_markers &&
         g_settings.follow_game_camera && !g_settings.test_yaw && !g_settings.debug_view;
+    if (s2_ahead) s2ahead::delayed_pitch.store(g_settings.s2_delayed_pitch, std::memory_order_relaxed);
     s2ahead::configure(s2_ahead ? g_settings.s2_ahead_percent : 0, qpc_now(), qpc_freq());
     if (s2_ahead != s2cam::armed.load(std::memory_order_relaxed)) s2cam::armed.store(s2_ahead);''')
 
@@ -313,6 +315,8 @@ edit("main.cpp",
                 ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders so camera and weapon rotate together, shrinking warp angles and edge disocclusion. Requires Reflex markers and Follow game camera.");
                 if (s.s2_draw_ahead) {
                     s.s2_ahead_percent = 100;
+                    changed(ImGui::Checkbox("Vertical Draw Ahead (1-frame delay)##Stalker2", &s.s2_delayed_pitch));
+                    ImGui::SetItemTooltip("Experimental. Predict pitch one real frame further ahead and compensate the previous real frame's pitch. Off keeps normal PVR yaw only.");
                     if (!s.use_markers || !s.follow_game_camera)
                         ImGui::TextDisabled("Enable Reflex markers and Follow game camera for Draw Ahead.");
                 }

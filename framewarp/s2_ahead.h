@@ -24,6 +24,7 @@ struct Handoff {
     int64_t mx=0,my=0;
     bool held=false;
     double zoom_x=0,zoom_y=0;
+    double next_pitch=0; // successful PVR injection for the next real view
     bool turned() const { return lead.yaw!=0 || lead.pitch!=0; }
     bool matches(double yaw,double pitch,double hfov) const {
         return std::abs(std::remainder(yaw-raw.yaw-lead.yaw/rad,360.0))<0.015 &&
@@ -62,6 +63,13 @@ struct Tracker {
     uint32_t last=0;
     unsigned streak=0, turns=0, misses=0;
     int64_t active=0, last_pose=0;
+    double real_period=0;
+    // Look up by source marker, never by presenter slot or PVR invocation count.
+    double rendered_pitch(uintptr_t id,uint32_t token,int64_t now,int64_t hz) const {
+        const auto& prev=entries[(token-1)%16];
+        return id && prev.source==id && prev.token==token-1 &&
+            now>prev.stamp && now-prev.stamp<hz/10 ? prev.next_pitch : 0.;
+    }
     double reach=0, sx=0, sy=0, max_corr_yaw=0;
     s2cam::View previous{};
     Gain zx{},zy{};
@@ -112,11 +120,11 @@ struct Tracker {
         for (int i=0;i<3;++i) if (std::abs(v.xyz[i]-previous.xyz[i])>300) return false;
         return true;
     }
-    Lead predict(double share,double pitch,double dx,double dy,double vx,double vy,double confidence=1.0) const {
+    Lead predict(double share,double pitch,double dx,double dy,double vx,double vy,double confidence=1.0,double extra_time=0) const {
         Lead p;
         if (!(share>0 && share<=1.5) || std::abs(dx)>500 || std::abs(dy)>500 ||
             !std::isfinite(vx) || !std::isfinite(vy) || std::abs(pitch)>79) return p;
-        cp_math::compute_draw_ahead_lead(share,reach,dx*std::min(1.0,share),dy*std::min(1.0,share),
+        cp_math::compute_draw_ahead_lead(share,std::min(reach+extra_time,0.100),dx*std::min(1.0,share),dy*std::min(1.0,share),
             vx,vy,sx,sy,0,0,pitch*rad,p.yaw,p.pitch);
         const double magnitude=std::hypot(p.yaw,p.pitch);
         if (!std::isfinite(magnitude)) return {};
@@ -145,6 +153,14 @@ struct Tracker {
         if (h.stamp>last_pose) {
             const bool same=source==h.source && token==last+1 && h.stamp-last_pose<hz/10 &&
                 std::abs(previous.hfov-h.raw.hfov)<0.1;
+            // Estimate cadence from consecutive matched GetCameraView timestamps.
+            // Ignore isolated stalls instead of stretching the next prediction.
+            const double dt=same && hz>0 ? double(h.stamp-last_pose)/hz : 0.;
+            if (!same) real_period=0;
+            else if (dt>=.002 && dt<=.050) {
+                if (!real_period) real_period=dt;
+                else real_period+=.2*(std::clamp(dt,.5*real_period,1.5*real_period)-real_period);
+            }
             streak=same ? std::min(streak+1,4u) : 1;
             calibrate(h);
             source=h.source; last=token; last_pose=h.stamp; previous=h.raw;
@@ -194,19 +210,21 @@ struct PvrPending {
     uintptr_t pcm=0;
     uint32_t token=0;
     int64_t stamp=0;
-    double orig_yaw=0.0, pred_yaw=0.0;
+    double orig_angle=0.0, pred_angle=0.0;
     Lead lead{};
     Lead applied{};
     bool has_applied=false;
 
-    // Plan safe restoration of OutViewRotation.Yaw before original_pvr runs.
-    // Returns true if restored_yaw should be written; sets clear_pending when pending
+    // Separate pending owner per axis. Only one component is populated.
+    double delta() const { return applied.pitch!=0 ? applied.pitch : applied.yaw; }
+    // Plan safe restoration of one component before original_pvr runs.
+    // Returns true if restored_angle should be written; sets clear_pending when pending
     // state should be cleared. Preserves pending state across unrelated camera manager calls.
-    bool plan_restore(uintptr_t id,int64_t now,int64_t hz,double incoming_yaw,
-                      double& restored_yaw,bool& clear_pending) const {
-        restored_yaw=incoming_yaw;
+    bool plan_restore(uintptr_t id,int64_t now,int64_t hz,double incoming_angle,
+                      double& restored_angle,bool& clear_pending) const {
+        restored_angle=incoming_angle;
         clear_pending=false;
-        if (!has_applied || applied.yaw==0.0) {
+        if (!has_applied || delta()==0.0) {
             clear_pending=true;
             return false;
         }
@@ -215,18 +233,18 @@ struct PvrPending {
             if (stale) clear_pending=true;
             return false;
         }
-        if (!std::isfinite(incoming_yaw)) {
+        if (!std::isfinite(incoming_angle)) {
             clear_pending=true;
             return false;
         }
-        const double drift=std::abs(std::remainder(incoming_yaw-pred_yaw,360.0));
+        const double drift=std::abs(std::remainder(incoming_angle-pred_angle,360.0));
         // A small prediction can put BOTH the original and the predicted
         // angles inside the recoil tolerance. Only undo the nearer prediction.
-        const double original_drift=std::abs(std::remainder(incoming_yaw-orig_yaw,360.0));
+        const double original_drift=std::abs(std::remainder(incoming_angle-orig_angle,360.0));
         const double tol=stale ? 0.05 : 2.0;
         clear_pending=true;
         if (drift<=tol && drift<original_drift) {
-            restored_yaw=incoming_yaw-applied.yaw/rad;
+            restored_angle=incoming_angle-delta()/rad;
             return true;
         }
         return false;
@@ -265,11 +283,23 @@ inline std::atomic<bool> force_z_up{false};
 inline std::atomic<uint32_t> observed_token{0};
 inline std::mutex guard;
 inline Tracker tracker;
-inline PvrPending pvr;
+inline PvrPending pvr, pitch_pvr;
+inline std::atomic<bool> delayed_pitch{false};
+inline int64_t observed_pitch_stamp=0;
+inline double take_pitch(int64_t now,int64_t hz) {
+    if (pitch_pvr.stamp==observed_pitch_stamp) return 0;
+    observed_pitch_stamp=pitch_pvr.stamp;
+    return pitch_pvr.has_applied && now>=pitch_pvr.stamp && now-pitch_pvr.stamp<hz/10
+        ? pitch_pvr.applied.pitch : 0.;
+}
 inline void configure(int value,int64_t now,int64_t hz) {
     if (value==percent.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> l(guard);
     tracker.active=0; tracker.streak=0; tracker.reach=0; tracker.max_corr_yaw=0;
+    tracker.real_period=0;
+    for (auto& h:tracker.entries) h.next_pitch=0;
+    pitch_pvr.lead={};
+    observed_pitch_stamp=pitch_pvr.stamp;
     pvr.lead={}; // preserve applied until the owner returns, but never replay across toggles
     observed_token.store(0,std::memory_order_relaxed);
     if (!value) drain.store(now+hz/8); // still compensate frames already handed to UE
