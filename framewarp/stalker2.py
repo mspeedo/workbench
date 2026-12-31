@@ -12,7 +12,7 @@ Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"), encoding="utf-8")
 
 # 1. Persistent settings in settings.h / settings.cpp.
 edit("settings.h", "    int cp_reticle_nits = 300;",
-     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = true;\n    int s2_reticle_nits = 400;\n    bool s2_pitch_delay = true;\n    bool s2_draw_ahead = true;\n    int s2_ahead_percent = 100;")
+     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = true;\n    int s2_reticle_nits = 400;\n    bool s2_pitch_delay = true;\n    bool s2_draw_ahead = true;\n    bool s2_braking = true;\n    int s2_ahead_percent = 100;")
 edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
      '''    f("CyberpunkReticleNits", s.cp_reticle_nits);
     f("Stalker2Enhancements", s.s2_enhancements);
@@ -20,6 +20,7 @@ edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
     f("Stalker2ReticleNits", s.s2_reticle_nits);
     f("Stalker2PitchDelay", s.s2_pitch_delay);
     f("Stalker2DrawAhead", s.s2_draw_ahead);
+    f("Stalker2Braking", s.s2_braking);
     f("Stalker2DrawAheadPercent", s.s2_ahead_percent);
     if (s.s2_ahead_percent < 1 || s.s2_ahead_percent > 150) s.s2_ahead_percent = 100;''')
 
@@ -201,7 +202,7 @@ edit("warp.cpp",
     }
     c.yaw_per_count = yaw * d2r;
     c.pitch_per_count = pitch * d2r;''')
-cp_after("warp.cpp", "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);",
+cp_after("warp.cpp", "        cp_engine::note_warp_active(qpc_now(), handed, budget(tx, lim.yaw), budget(ty, lim.pitch));\n    }",
 '''    if (s2ahead::percent.load(std::memory_order_relaxed) && warped && p.cam_match == 2 &&
         p.cam.s2_prediction && !p.cam.ngx && (!g_fg.on || g_fg.cadence.original()) &&
         cam.orbit == 0 && (!g_settings.sens_auto || camera::measured().yaw_ok)) {
@@ -212,7 +213,8 @@ cp_after("warp.cpp", "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.
         const double corr_yaw = std::min<double>(double(cam.max_angle), double(lim.yaw) * 2.0 * tan_x / (1.0 + tan_x * tan_x));
         std::lock_guard<std::mutex> lock(s2ahead::guard);
         s2ahead::tracker.presented(when, qpc_ms(when - p.cam.cp_handed_qpc) * .001,
-                                   cam.yaw_per_count, cam.pitch_per_count, corr_yaw);
+                                   cam.yaw_per_count, cam.pitch_per_count, corr_yaw,
+                                   std::min<double>(cam.max_angle, lim.pitch * 2.0 * tan_y / (1.0 + tan_y * tan_y)));
     }''')
 warp("        const uint32_t batch = first && g_settings.fg_support ? camera::batch_size(g_fg.index, qpc_now()) : 0;", "")
 warp("        const bool first = !cadence.have_index || g_fg.index != cadence.index;",
@@ -330,6 +332,8 @@ edit("main.cpp",
                 changed(ImGui::Checkbox("Draw Ahead##Stalker2", &s.s2_draw_ahead));
                 ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders so camera and weapon rotate together, shrinking warp angles and edge disocclusion. Requires Reflex markers and Follow game camera.");
                 if (s.s2_draw_ahead) {
+                    changed(ImGui::Checkbox("Braking-aware prediction##S2", &s.s2_braking));
+                    ImGui::SetItemTooltip("Shortens Draw Ahead when slowing or reversing. Vertical delay compensation is independent.");
                     s.s2_ahead_percent = 100;
                     if (!s.use_markers || !s.follow_game_camera)
                         ImGui::TextDisabled("Enable Reflex markers and Follow game camera for Draw Ahead.");

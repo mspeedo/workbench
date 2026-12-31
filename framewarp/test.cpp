@@ -15,6 +15,55 @@
 #include "src/s2_ahead.h"
 int main() {
     {
+        using r2w::braking::Axis;
+        const double steady[3]={40,20,0}, slowing[3]={30,20,0};
+        const double reversal[3]={12,20,0}, stopped[3]={20,20,0};
+        const double small[3]={5,3,0};
+        Axis x{}, y{};
+        auto run=[](Axis& axis,double velocity,const double (&samples)[3],int64_t tick,
+                    double price=.001,double undo=.02,double age=.0005,double packet=.001) {
+            return axis.limit(velocity,samples,.004,packet,age,.020,price,undo,tick,1000000);
+        };
+        assert(run(x,5000,steady,1000)==5000);
+        for (int gap=0; gap<2000; gap+=25) {
+            double held[3]={50-gap*.005,25,0};
+            const double speed=(held[0]-held[1])/.005;
+            assert(x.limit(speed,held,.005,.002,gap*1e-6,.02,.001,.02,1000+gap,1000000,true)==speed);
+            assert(x.brake==0);
+        }
+        assert(run(x,500,small,2000)==500 && x.brake==0);
+        const double decel=run(x,2500,slowing,3000);
+        assert(decel>0 && decel<2500 && x.brake>0);
+        assert(run(x,0,stopped,4000)==0);
+        assert(run(x,-2000,reversal,5000)==0);
+        const double limited=run(x,5000,steady,6000);
+        assert(limited>0 && limited<5000);
+        assert(run(x,5000,steady,6000,.001,.1)>limited);
+        assert(run(x,5000,steady,6000,-.001)==limited);
+        assert(run(y,5000,steady,6000)==5000); // independent pitch
+        assert(run(x,5000,steady,6000,.001,.02,.008,.008)==5000);
+        assert(run(x,5000,steady,6000,.001,.02,.013,.008)==0);
+        assert(run(x,5000,steady,1100000)==5000 && x.brake==0);
+        assert(run(x,2500,slowing,1101000)<2500);
+        assert(run(x,5000,steady,10)==5000 && x.brake==0);
+        double yaw=0, pitch=0;
+        r2w::cp_math::compute_draw_ahead_lead(1,.02,3,-2,run(x,-2000,reversal,5000),0,
+            .001,-.001,.3,-.2,0,yaw,pitch);
+        assert(std::abs(yaw-.009)<1e-10 && std::abs(pitch+.002)<1e-10);
+        // Sweep direction, count quantization, FOV budgets and report rates.
+        for(int hz:{125,500,1000,2000,8000}) for(int sign:{-1,1}) {
+            Axis axis{};
+            for(int i=1;i<=2000;++i) {
+                double d=double(i%71-35)*sign;
+                double samples[3]={d,0.,double(i%53-26)};
+                const double base=d/.005;
+                const double v=axis.limit(base,samples,.005,1./hz,0.,.001*(1+i%90),
+                    .0004*sign,.005*(1+i%8),i*1000,1000000);
+                assert(std::isfinite(v) && std::abs(v)<=std::abs(base)+1e-9 && v*base>=0);
+            }
+        }
+    }
+    {
         using namespace r2w::sl_tag;
         assert(usable_in_group(0, 3, 10, 11));
         assert(usable_in_group(1, 0, 10, 10));

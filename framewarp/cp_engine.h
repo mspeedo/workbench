@@ -27,7 +27,7 @@ bool match_streamline_camera(const float fwd[3], const float right[3], const flo
 
 // Called on present when Frame Warp is actively warping: keeps Draw Ahead armed and updates the
 // smoothed handoff-to-present reach delay used to scale Draw Ahead.
-void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc);
+void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc, float yaw_limit, float pitch_limit);
 
 // Live zoom-adjusted sensitivity from Cyberpunk's look function (deg/count, reflex2warp sign convention).
 bool live_sensitivity(float& yaw_deg, float& pitch_deg);

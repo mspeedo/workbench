@@ -8,6 +8,7 @@
 #include <intrin.h>
 #include "cp_engine_math.h"
 #include "camera.h"
+#include "braking.h"
 #include "common.h"
 #include "hooks.h"
 #include "input_client.h"
@@ -311,6 +312,7 @@ std::mutex g_look_lock;
 LookSensTracker g_look;
 
 std::atomic<int64_t> g_last_warp_qpc{0};
+std::atomic<float> g_undo_x{0}, g_undo_y{0};
 std::atomic<double> g_reach_us{16000.0};  // smoothed handoff-to-present latency (us)
 std::atomic<uint64_t> g_ahead_turned{0};
 std::atomic<uint64_t> g_gun_held{0};
@@ -454,6 +456,8 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     const bool warp_active = ms_since(g_last_warp_qpc.load(std::memory_order_relaxed)) < 250.0;
     const double reach_sec = g_reach_us.load(std::memory_order_relaxed) * 1e-6;
 
+    static thread_local braking::Axis brake_x, brake_y;
+    const bool braking_enabled = g_settings.cp_braking;
     double lead_yaw = 0.0, lead_pitch = 0.0;
     if (share > 0.001 && level && last_level && look_active && camera::follows_mouse() != 0 &&
         sens_ok && warp_active && reach_sec >= 0.001 && reach_sec <= 0.100) {
@@ -469,18 +473,30 @@ void* hk_set_frame_camera(void* frame, void* camera) {
         const int64_t win_ticks = std::max<int64_t>(1, hz * 5 / 1000);
         camera::MouseWindow samples;
         if (last_ev > 0 && now_qpc >= last_ev &&
-            camera::mouse_window(now_qpc, win_ticks, false, samples)) {
+            camera::mouse_window(now_qpc, win_ticks, braking_enabled, samples)) {
             const int64_t hold_ticks = std::max(win_ticks, int64_t(std::llround(samples.packet_ticks * 1.5)));
             if (now_qpc - last_ev <= hold_ticks) {
                 const double win_sec = double(win_ticks) / double(hz);
                 vel_x = (samples.x[0] - samples.x[1]) / win_sec;
                 vel_y = (samples.y[0] - samples.y[1]) / win_sec;
+                if (braking_enabled) {
+                    const double period = samples.packet_ticks / hz;
+                    const double age = double(now_qpc - last_ev) / hz;
+                    const double horizon = share * reach_sec;
+                    vel_x = brake_x.limit(vel_x, samples.x, win_sec, period, age, horizon,
+                        sens_yaw_deg * kDeg2Rad, g_undo_x.load(std::memory_order_relaxed), now_qpc, hz, true);
+                    vel_y = brake_y.limit(vel_y, samples.y, win_sec, period, age, horizon,
+                        sens_pitch_deg * kDeg2Rad, g_undo_y.load(std::memory_order_relaxed), now_qpc, hz, true);
+                }
             }
         }
         compute_draw_ahead_lead(share, reach_sec, unread_x, unread_y, vel_x, vel_y,
                                 double(sens_yaw_deg) * kDeg2Rad, double(sens_pitch_deg) * kDeg2Rad,
                                 stick_yaw_rate, stick_pitch_rate, pitch, lead_yaw, lead_pitch);
     }
+
+    if (!braking_enabled || !share || !warp_active || !look_active || !level || !sens_ok)
+        brake_x = brake_y = {};
 
     // Orbit third-person / driving render eye around its anchor together with the rotation.
     if (profile.valid && (lead_yaw != 0.0 || lead_pitch != 0.0)) {
@@ -716,10 +732,12 @@ bool match_streamline_camera(const float fwd[3], const float right[3], const flo
     return g_ring.match_streamline(fwd, right, pos, pos_ok, lead_yaw_right, lead_pitch_up, handed_qpc, mode);
 }
 
-void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc) {
+void note_warp_active(int64_t present_qpc, int64_t matched_handed_qpc, float yaw_limit, float pitch_limit) {
     if (!is_cyberpunk() || !g_settings.cp_hud) return;
     g_last_warp_qpc.store(present_qpc, std::memory_order_relaxed);
     if (matched_handed_qpc > 0 && present_qpc > matched_handed_qpc) {
+        g_undo_x.store(yaw_limit, std::memory_order_relaxed);
+        g_undo_y.store(pitch_limit, std::memory_order_relaxed);
         const double us = qpc_ms(present_qpc - matched_handed_qpc) * 1000.0;
         const double prev = g_reach_us.load(std::memory_order_relaxed);
         if (us >= 1000.0 && us <= 60000.0 && (prev <= 4000.0 || us <= prev * 1.8)) {

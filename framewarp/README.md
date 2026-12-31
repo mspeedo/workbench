@@ -162,3 +162,11 @@ uses bits 1, 2, 4 and 8 for offsets −1, 0, −2 and +1. Only −1 is eligible.
 Start with the camera status and any CP2077 entries in the manual diagnostic log. Check each candidate against the new executable, including function prototypes, object layouts, camera vtable targets and both ink tables. Add the verified fingerprint and addresses to `cp_profile.h` and register the profile in `lookup`. Reuse `abi251` only for compatible layouts. Verify reticle shader IDs separately if the game changes its shaders.
 
 On a recognized build the addon checks the expected addresses first. Only the four long camera and look signatures can relocate automatically, and only on a unique match without a detected entry jump. Vehicle and marker hooks require exact addresses. Validate fast turns with markers entering view, static HUD overlap, ADS, vehicle entry and exit, and switching FrameWarp back on with MFG running.
+
+## Phase 3 Draw Ahead test
+
+**Braking-aware prediction** defaults on under each game's Draw Ahead control. Switch it off for a live Phase 1 comparison. CyberpunkBraking and Stalker2Braking are saved independently, including when you apply the presets.
+
+The limiter learns braking separately for each mouse axis from adjacent short windows. It shortens extrapolation while the mouse slows, drops it on clear reversals and limits predicted travel to estimated stopping distance plus what FrameWarp can correct. It leaves measured unread counts and controller rotation alone. STALKER 2 retains yaw-only ProcessViewRotation and separate vertical delay compensation. No changes to the smoothing clock, frame pacing or GPU passes.
+
+Compare slow pans, fast turns with abrupt stops and left/right reversals, then repeat while aiming. Check for rebound and increased edge exposure. The optional 60-second trace remains manual.

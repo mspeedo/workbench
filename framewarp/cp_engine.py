@@ -12,7 +12,7 @@ def cp_after(file, key, extra):
     edit(file, key, key + "\n" + extra)
 
 # 1. Copy Cyberpunk engine module files into src/ and add to CMakeLists.txt.
-for name in ["cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc", "cp_weapon.inc"]:
+for name in ["braking.h", "cp_profile.h", "cp_tracking.h", "cp_owners.h", "cp_engine_math.h", "cp_engine.h", "cp_engine.cpp", "cp_marker.inc", "cp_weapon.inc"]:
     Path("src/" + name).write_text(insert(name), encoding="utf-8")
 
 cp_after("../CMakeLists.txt", "    src/settings.cpp", "    src/cp_engine.cpp")
@@ -27,6 +27,7 @@ cp_after("settings.h", "    bool cp_hud = false;",
     int cp_hud_nits = 300;
     int cp_reticle_nits = 300;
     float cp_draw_ahead = 1.00f;
+    bool cp_braking = true;
     bool cp_gun_still = true;
     bool cp_native_look = true;
     bool cp_pause_driving = true;
@@ -38,6 +39,7 @@ cp_after("settings.cpp", '    f("Cyberpunk2077HUD", s.cp_hud);',
     f("CyberpunkHUDNits", s.cp_hud_nits);
     f("CyberpunkReticleNits", s.cp_reticle_nits);
     f("CyberpunkDrawAhead", s.cp_draw_ahead);
+    f("CyberpunkBraking", s.cp_braking);
     f("CyberpunkGunStill", s.cp_gun_still);
     f("CyberpunkNativeLook", s.cp_native_look);
     f("CyberpunkPauseDriving", s.cp_pause_driving);
@@ -132,6 +134,8 @@ edit("main.cpp",
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Automatically rotates Cyberpunk's world camera ahead using measured pipeline reach (100%) so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges.");
             ImGui::BeginDisabled(s.cp_draw_ahead < 0.005f);
+            changed(ImGui::Checkbox("Braking-aware prediction##CP", &s.cp_braking));
+            ImGui::SetItemTooltip("Shortens mouse prediction when slowing or reversing. Does not change mouse smoothing.");
             changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering planes (plane 2 & plane 3) to the un-predicted game rotation so the gun, arms, and weapon attachments stay rock-steady while the world renders ahead.");
             ImGui::EndDisabled();
@@ -720,7 +724,15 @@ warp("""                    ref.group_yaw = group_motion.yaw;
 
 # Keep Draw Ahead armed while Frame Warp is actively warping and update reach latency on real frames.
 cp_after("warp.cpp", "    const bool warped = !big_ui && timed && evaluate_latewarp(L, in);",
-         "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0);")
+         """    if (warped && g_settings.cp_hud) {
+        const auto handed = (p.cam_match == 2 && (!g_fg.on || g_fg.cadence.original())) ? p.cam.cp_handed_qpc : 0;
+        const float ty = std::tan(cam.vfov * .5f), tx = ty * cam.aspect;
+        const auto lim = fresh_turn_limits(target.rotation_limit, target.rotation_only);
+        const auto budget = [&](float t, float b) {
+            return g_fg.on ? std::min(cam.max_angle, b * 2.f * t / (1.f + t*t)) : cam.max_angle;
+        };
+        cp_engine::note_warp_active(qpc_now(), handed, budget(tx, lim.yaw), budget(ty, lim.pitch));
+    }""")
 
 # Pause Frame Warp cleanly while driving in Cyberpunk 2077 (avoids vehicle camera parallax/interior shake).
 cp_after("warp.cpp", "const char* skip_reason(bool foreground) {\n    const bool testing = g_settings.test_yaw != 0.0f;",

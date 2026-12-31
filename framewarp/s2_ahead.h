@@ -1,6 +1,7 @@
 #pragma once
 #include "s2_camera.h"
 #include "cp_engine_math.h"
+#include "braking.h"
 #include <limits>
 #include "s2_frames.h"
 #include <mutex>
@@ -62,7 +63,8 @@ struct Tracker {
     uint32_t last=0;
     unsigned streak=0, turns=0, misses=0;
     int64_t active=0, last_pose=0;
-    double reach=0, sx=0, sy=0, max_corr_yaw=0;
+    double reach=0, sx=0, sy=0, max_corr_yaw=0, max_corr_pitch=0;
+    braking::Axis brake_x{}, brake_y{};
     s2cam::View previous{};
     Gain zx{},zy{};
     double widest=0, zoom=0;
@@ -87,12 +89,13 @@ struct Tracker {
         }
         h.zoom_x=zx.value; h.zoom_y=zy.value;
     }
-    void presented(int64_t now,double elapsed,double x,double y,double corr_yaw_rad=0) {
+    void presented(int64_t now,double elapsed,double x,double y,double corr_yaw_rad=0,double corr_pitch_rad=0) {
         if (elapsed>=0.001 && elapsed<=0.060 && std::isfinite(x) && std::isfinite(y)) {
             if (!reach) reach=elapsed;
             else if (elapsed<=1.8*reach) reach+=0.15*(elapsed-reach);
             sx=x; sy=y; active=now;
             if (corr_yaw_rad>0 && std::isfinite(corr_yaw_rad)) max_corr_yaw=corr_yaw_rad;
+            if (corr_pitch_rad>0 && std::isfinite(corr_pitch_rad)) max_corr_pitch=corr_pitch_rad;
         }
     }
     bool can_predict(int64_t now,int64_t hz,double pitch) const {
@@ -269,7 +272,8 @@ inline PvrPending pvr;
 inline void configure(int value,int64_t now,int64_t hz) {
     if (value==percent.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> l(guard);
-    tracker.active=0; tracker.streak=0; tracker.reach=0; tracker.max_corr_yaw=0;
+    tracker.active=0; tracker.streak=0; tracker.reach=0; tracker.max_corr_yaw=tracker.max_corr_pitch=0;
+    tracker.brake_x=tracker.brake_y={};
     pvr.lead={}; // preserve applied until the owner returns, but never replay across toggles
     observed_token.store(0,std::memory_order_relaxed);
     if (!value) drain.store(now+hz/8); // still compensate frames already handed to UE
