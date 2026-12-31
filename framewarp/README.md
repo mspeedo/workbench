@@ -10,11 +10,15 @@ With HUD protection and Streamline capture enabled, the in-game FG path can pres
 
 The observer also accepts an all-zero nested resource ID on recognized version 0 or 1 texture descriptors after validation. It never rewrites the game's Streamline arguments. Both compatibility paths are automatic. The manual diagnostic log can report descriptor recovery and temporary UI snapshots.
 
-## Phase 1 test build
+## Frame pacing and input
 
 The pacer rescales its history when the multiplier changes. Its final spin window starts at 625 µs and adapts between 125 and 1,000 µs based on timer wake errors. Slot 0 remains immediate. Compare fixed 4× and 6×, then dynamic transitions using the timing capture below. Check `pace_overrun_ms` and displayed frame intervals alongside CPU usage.
 
-GameInput tracks movement even while the matrix worker sleeps. Only pending matrix updates need 0.5 ms polling. F8 leaves MFG active and suspends extra mouse history writes unless calibration or tracing needs them. Check slow pans, stopping and restarting motion, F8 toggles, separate presentation and shutdown.
+GameInput tracks movement independently. Live camera matrices are finalized before command submission in both presentation modes and stay unchanged until the slot fence completes. The legacy `late_latch` trace column stays zero. Fresh Mouse Sampling keeps its existing timing. Legacy live warps may use slightly older input if the GPU queue is deep.
+
+STALKER 2 and Cyberpunk read their Draw Ahead mouse history and polling period under one lock. Streamline can pair legacy depth and HUDless tags with the next numbered camera on the same thread, viewport and present within 4 ms. This applies only to resources valid until present, outside the Cyberpunk HUD path. Explicit frame IDs take priority. A replacement viewport needs two observations after 500 ms of main-view inactivity.
+
+F8 leaves MFG active and suspends extra mouse history writes unless calibration or tracing needs them. Check slow pans, stopping and restarting motion, F8 toggles, separate presentation and shutdown.
 
 ## MFG Unlock
 

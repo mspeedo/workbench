@@ -466,19 +466,15 @@ void* hk_set_frame_camera(void* frame, void* camera) {
 
         double vel_x = 0.0, vel_y = 0.0;
         const int64_t hz = qpc_freq();
-        const double pkt = camera::mouse_packet_period_qpc();
         const int64_t win_ticks = std::max<int64_t>(1, hz * 5 / 1000);
-        const int64_t hold_ticks = std::max(win_ticks, int64_t(std::llround(pkt * 1.5)));
-        if (last_ev > 0 && now_qpc >= last_ev && now_qpc - last_ev <= hold_ticks) {
-            double x1 = double(cur_ix), y1 = double(cur_iy);
-            double x0 = x1, y0 = y1;
-            bool c1 = false, c0 = false;
-            const bool ok1 = camera::mouse_at_f(now_qpc, x1, y1, &c1);
-            const bool ok0 = camera::mouse_at_f(now_qpc - win_ticks, x0, y0, &c0);
-            if (ok1 && ok0) {
+        camera::MouseWindow samples;
+        if (last_ev > 0 && now_qpc >= last_ev &&
+            camera::mouse_window(now_qpc, win_ticks, false, samples)) {
+            const int64_t hold_ticks = std::max(win_ticks, int64_t(std::llround(samples.packet_ticks * 1.5)));
+            if (now_qpc - last_ev <= hold_ticks) {
                 const double win_sec = double(win_ticks) / double(hz);
-                vel_x = (x1 - x0) / win_sec;
-                vel_y = (y1 - y0) / win_sec;
+                vel_x = (samples.x[0] - samples.x[1]) / win_sec;
+                vel_y = (samples.y[0] - samples.y[1]) / win_sec;
             }
         }
         compute_draw_ahead_lead(share, reach_sec, unread_x, unread_y, vel_x, vel_y,

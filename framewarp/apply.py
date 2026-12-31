@@ -271,7 +271,11 @@ edit("camera.h", "bool mouse_at(int64_t qpc, int64_t& x, int64_t& y, bool* sampl
 void reset_mouse_history();
 void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y);
 bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled = nullptr);
-double mouse_packet_period_qpc();""")
+double mouse_packet_period_qpc();
+struct MouseWindow {
+    double x[3]{}, y[3]{}, packet_ticks = 0;
+};
+bool mouse_window(int64_t end, int64_t step, bool three, MouseWindow& out);""")
 edit("camera.h", "void sensitivity(float& yaw, float& pitch, const char** source = nullptr);",
      "void sensitivity(float& yaw, float& pitch, const char** source = nullptr, float vfov = 0.0f);")
 
@@ -381,8 +385,7 @@ double mouse_packet_period_qpc() {
     return g_edge_n >= 2 ? g_pkt_period_qpc : 0.0;
 }
 
-bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
-    std::lock_guard<std::mutex> lock(g_mouse_mutex);
+static bool mouse_at_locked(int64_t qpc, double& x, double& y, bool* sampled) {
     if (sampled) *sampled = false;
     // Prefer packet-edge interpolation so every polling rate (125 Hz-8000 Hz)
     // reconstructs as a smooth ramp instead of a zero-order-hold staircase.
@@ -455,6 +458,20 @@ bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
     x = double(a.x) + double(b.x - a.x) * t;
     y = double(a.y) + double(b.y - a.y) * t;
     return true;
+}
+
+bool mouse_at_f(int64_t qpc, double& x, double& y, bool* sampled) {
+    std::lock_guard<std::mutex> lock(g_mouse_mutex);
+    return mouse_at_locked(qpc, x, y, sampled);
+}
+
+// Newest first. Keep interpolation and the packet estimate on one history revision.
+bool mouse_window(int64_t end, int64_t step, bool three, MouseWindow& out) {
+    std::lock_guard<std::mutex> lock(g_mouse_mutex);
+    out.packet_ticks = g_edge_n >= 2 ? g_pkt_period_qpc : 0.0;
+    for (int i = 0; i < (three ? 3 : 2); ++i)
+        if (!mouse_at_locked(end - i * step, out.x[i], out.y[i], nullptr)) return false;
+    return true;
 }""")
 
 # Wire Fresh Mouse, AimClock, Soft-Knee Limit, BurstPacer, Catmull-Rom Subpixel, and PresentTrace into warp.cpp.
@@ -499,38 +516,8 @@ void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchai
     const auto trace_entry=qpc_now();""")
 warp("    if (foreground) handle_keys();", """    present_trace.begin(swapchain,frame,trace_entry,foreground,mx,my);""")
 
-# GameInput owns movement detection even while the matrix worker is parked.
-remove_anchor = Path("src/warp.cpp").read_text(encoding="utf-8")
-a = remove_anchor.index("    // Moved, not just nudged:", remove_anchor.index("bool latch_once()"))
-b = remove_anchor.index("    bool any = false;", a)
-warp(remove_anchor[a:b], "")
+# GameInput owns movement detection independently of matrix submission.
 warp("std::atomic<int64_t> g_mouse_moved{0};  // when the mouse last moved (QPC, latch thread)", "")
-warp("bool latch_once() {", """// The predicate survives a submission racing the final idle scan.
-SRWLOCK latch_lock = SRWLOCK_INIT;
-CONDITION_VARIABLE latch_cv = CONDITION_VARIABLE_INIT;
-bool latch_pending = false;
-
-void wake_latch() {
-    AcquireSRWLockExclusive(&latch_lock);
-    latch_pending = true;
-    ReleaseSRWLockExclusive(&latch_lock);
-    WakeConditionVariable(&latch_cv);
-}
-
-bool latch_once() {""")
-warp("        const bool busy = latch_once();", """        if (!latch_once()) {
-            AcquireSRWLockExclusive(&latch_lock);
-            while (!latch_pending && !g_latch_stop.load())
-                SleepConditionVariableSRW(&latch_cv, &latch_lock, INFINITE, 0);
-            latch_pending = false;
-            ReleaseSRWLockExclusive(&latch_lock);
-            continue;
-        }""")
-warp("        due.QuadPart = busy ? -5000 : -10000;  // 0.5 ms while a frame waits for the GPU, else 1 ms",
-     "        due.QuadPart = -5000;  // 0.5 ms only while a matrix needs late updates")
-warp("    g_latch_stop = true;", "    g_latch_stop = true;\n    wake_latch();")
-warp("        ps.held[0] = shown.color;", """        if (!fixed_refresh && in.route != WarpRoute::clean) wake_latch();
-        ps.held[0] = shown.color;""")
 # Keep the raw history ring for mode changes, but avoid the extra camera
 # history lock while F8 is off. Packet edges come directly from GameInput.
 warp("    g_input.read(mx, my);", """    const bool need_history = g_settings.enabled || g_calibrating || trace_state.load() == 1;
@@ -784,12 +771,6 @@ warp("""    } else if (warped) {
         submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(submit_now, cam, target, x, y, 1.f, trace);
         if(trace)trace->packet=packet_qpc;""")
 
-warp("s.active = warped && !clean && !(observe && bench.mode>=6);",
-     "s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);")
-warp("        s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);\n    }",
-     """        s.active = warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
-    }
-    if (s.active.load(std::memory_order_relaxed)) wake_latch();""")
 warp("    st.warping = warped;\n    st.hud_source", """    st.fresh_mouse_used = warped && submitted.fresh;
     // Publish once, only after submission. Route trials must not advance history.
     last_fresh = st.fresh_mouse_used && target.aim_clock
@@ -873,7 +854,7 @@ warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """  
         trace->cp_hud_suppressed=f.nativeHudSuppressed?1:0;
         trace->cp_hud_only=hudOnly?1:0;
         trace->yaw=submitted.yaw;trace->pitch=submitted.pitch;
-        trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
+        trace->late=false; // compatibility column, no post-submit matrix writer
         if (submitted.fresh) {
             const auto& a=submitted.pan;
             trace->pitchDelayed=a.pitch_marker!=0;
@@ -1384,3 +1365,5 @@ cp_after("warp.cpp","void Warp::on_destroy_swapchain(reshade::api::swapchain*) {
 exec(compile(insert("stalker2.py"), "stalker2.py", "exec"))
 
 exec(compile(insert("diagnostics.py"), "diagnostics.py", "exec"))
+
+exec(compile(insert("phase1.py"), "phase1.py", "exec"))

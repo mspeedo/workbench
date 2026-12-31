@@ -37,15 +37,13 @@ void read_mouse_vel(int64_t now, int64_t hz, int64_t& x, int64_t& y,
     const auto ev = g_input.read(x, y);
     if (ev <= 0 || ev > now || hz <= 0) return;
     const int64_t short_ticks = std::max<int64_t>(1, hz * 4 / 1000);
-    double x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-    if (!camera::mouse_at_f(ev, x2, y2) ||
-        !camera::mouse_at_f(ev - short_ticks, x1, y1) ||
-        !camera::mouse_at_f(ev - 2 * short_ticks, x0, y0)) return;
+    camera::MouseWindow samples;
+    if (!camera::mouse_window(ev, short_ticks, true, samples)) return;
     const double short_sec = double(short_ticks) / double(hz);
     const double age_sec = double(now - ev) / double(hz);
-    const double pkt_sec = camera::mouse_packet_period_qpc() / double(hz);
-    vx = s2ahead::adaptive_velocity(x2 - x1, x1 - x0, short_sec, age_sec, pkt_sec, conf_x);
-    vy = s2ahead::adaptive_velocity(y2 - y1, y1 - y0, short_sec, age_sec, pkt_sec, conf_y);
+    const double pkt_sec = samples.packet_ticks / double(hz);
+    vx = s2ahead::adaptive_velocity(samples.x[0] - samples.x[1], samples.x[1] - samples.x[2], short_sec, age_sec, pkt_sec, conf_x);
+    vy = s2ahead::adaptive_velocity(samples.y[0] - samples.y[1], samples.y[1] - samples.y[2], short_sec, age_sec, pkt_sec, conf_y);
 }
 
 void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {

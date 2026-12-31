@@ -15,6 +15,45 @@
 #include "src/s2_ahead.h"
 int main() {
     {
+        using namespace r2w::sl_tag;
+        MainViewport vp;
+        assert(vp.accept(0, 100, 1000));
+        assert(!vp.accept(1, 200, 1000));
+        assert(!vp.accept(1, 601, 1000));
+        assert(vp.accept(0, 602, 1000));
+        assert(!vp.accept(1, 1103, 1000));
+        assert(vp.accept(1, 1119, 1000));
+        assert(!vp.accept(0, 1120, 1000));
+        LegacyBatch b{1, 15, 2, 100};
+        assert(b.matches(2, 15, 104, 1000));
+        assert(!b.matches(1, 15, 104, 1000));
+        assert(!b.matches(2, 16, 104, 1000));
+        assert(!b.matches(2, 15, 105, 1000));
+        assert(!b.matches(2, 15, 99, 1000));
+        assert(!LegacyBatch{}.matches(0, 0, 0, 1000));
+        for (int transposed : {0, 1}) for (int sign : {-1, 1}) {
+            float p[16]{}, view[16]{};
+            const auto idx = [=](int r, int c){ return transposed ? 4*c+r : 4*r+c; };
+            p[idx(0,0)]=.8f; p[idx(2,1)]=1.7f; p[idx(1,3)]=float(sign);
+            p[idx(1,0)]=.001f; p[idx(1,1)]=-.002f; p[idx(3,2)]=.1f;
+            for(int i=0;i<4;i++) view[idx(i,i)]=1;
+            view[idx(3,1)]=5; view[idx(3,2)]=8;
+            assert(remap_projection(p,view));
+            assert(p[0]==.8f && p[5]==1.7f && p[11]==sign && p[14]==.1f);
+            assert(p[8]==.001f && p[9]==-.002f && view[13]==8 && view[14]==5);
+            assert(!remap_projection(p));
+        }
+        float orthographic[16]{};
+        orthographic[15]=1;
+        assert(!remap_projection(orthographic));
+        float invalid[16]{};
+        invalid[0]=1; invalid[9]=1; invalid[7]=1; invalid[14]=.1f;
+        invalid[3]=.1f;
+        assert(!remap_projection(invalid));
+        invalid[3]=0; invalid[9]=std::numeric_limits<float>::quiet_NaN();
+        assert(!remap_projection(invalid));
+    }
+    {
         using namespace r2w;
         auto lookup = [](uint32_t i, int64_t& x, int64_t& y, int64_t& t) {
             x = 3; y = 40; t = 90;
