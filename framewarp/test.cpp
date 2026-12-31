@@ -35,9 +35,19 @@ int main() {
             assert(!t.rendered_pitch(7,token+2,now+32000,hz));
             assert(!t.rendered_pitch(7,token+1,now+100000,hz));
         }
-        assert(std::abs(t.real_period-.016)<1e-9);
-        t.presented(200000,.025,.001,-.001);
-        assert(std::abs(t.predict(1,0,0,0,0,100,1,t.real_period).pitch+.0041)<1e-9);
+        t.presented(200000,.025,.001,-.001,.045,.015);
+        assert(std::abs(t.predict_pitch(100,0,100)+.0025)<1e-9);
+        assert(std::abs(t.predict_pitch(50,0,-100)-.00125)<1e-9);
+        assert(std::abs(t.predict_pitch(150,0,100)+.00375)<1e-9);
+        assert(t.predict_pitch(0,0,5000)==0);
+        assert(t.predict_pitch(100,0,5000)==-.015);
+        assert(t.predict_pitch(100,0,-5000)==.015);
+        assert(t.predict_pitch(100,80,100)==0);
+        t.presented(210000,.025,.001,-.001,.001,.025);
+        assert(t.predict_pitch(100,0,5000)==-.025);
+        assert(t.predict_pitch(100,0,-5000)==.025);
+        t.presented(220000,.025,.001,-.001,.045,0);
+        assert(t.predict_pitch(100,0,5000)==0);
         PvrPending pending{7,0,10000,10.,9.,{0,-rad},{0,-rad},true};
         double pitch=9;
         auto read=[&](double& v){ v=pitch; return true; };

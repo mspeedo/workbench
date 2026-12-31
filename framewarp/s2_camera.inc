@@ -84,7 +84,7 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     if (!a::percent.load()) return;
     // Never let an unrelated camera manager clobber an active pending restoration for the main camera.
     if (a::pvr.has_applied || a::pitch_pvr.has_applied) return;
-    const bool vertical=a::delayed_pitch.load(std::memory_order_relaxed);
+    const int vertical=a::pitch_strength.load(std::memory_order_relaxed);
     auto apply_pitch=[&](double angle) {
         if (!vertical || !angle || !std::isfinite(angle) || std::abs(raw_pitch+angle/a::rad)>81.) return;
         const double predicted=rot[0]+angle/a::rad;
@@ -120,8 +120,7 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
         // Keep yaw and its cap independent of the longer pitch horizon.
         lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, 0.0, cx);
         lead.pitch = 0.0;
-        if (vertical && a::tracker.real_period>0)
-            next_pitch=a::tracker.predict(amount*.01,raw_pitch,0,0,0,vy,cy,a::tracker.real_period).pitch;
+        if (vertical) next_pitch=a::tracker.predict_pitch(vertical,raw_pitch,vy);
     }
     a::pvr = {id, 0, apply_now, rot[1], rot[1], lead, {}, false};
     apply_pitch(next_pitch);

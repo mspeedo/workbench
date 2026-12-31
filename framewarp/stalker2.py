@@ -12,7 +12,7 @@ Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"), encoding="utf-8")
 
 # 1. Persistent settings in settings.h / settings.cpp.
 edit("settings.h", "    int cp_reticle_nits = 300;",
-     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_draw_ahead = false;\n    bool s2_delayed_pitch = false;\n    int s2_ahead_percent = 100;")
+     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_draw_ahead = false;\n    bool s2_delayed_pitch = false;\n    int s2_pitch_strength = 100;\n    int s2_ahead_percent = 100;")
 edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
      '''    f("CyberpunkReticleNits", s.cp_reticle_nits);
     f("Stalker2Enhancements", s.s2_enhancements);
@@ -20,6 +20,8 @@ edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
     f("Stalker2ReticleNits", s.s2_reticle_nits);
     f("Stalker2DrawAhead", s.s2_draw_ahead);
     f("Stalker2DelayedPitch", s.s2_delayed_pitch);
+    f("Stalker2PitchStrength", s.s2_pitch_strength);
+    if (s.s2_pitch_strength < 0 || s.s2_pitch_strength > 150) s.s2_pitch_strength = 100;
     f("Stalker2DrawAheadPercent", s.s2_ahead_percent);
     if (s.s2_ahead_percent < 1 || s.s2_ahead_percent > 150) s.s2_ahead_percent = 100;''')
 
@@ -200,10 +202,11 @@ cp_after("warp.cpp", "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.
         const double tan_y = std::tan(double(cam.vfov) * 0.5);
         const double tan_x = tan_y * double(cam.aspect);
         const auto lim = fresh_turn_limits(target.rotation_limit, target.rotation_only);
+        const double corr_pitch = std::min<double>(double(cam.max_angle), double(lim.pitch) * 2.0 * tan_y / (1.0 + tan_y * tan_y));
         const double corr_yaw = std::min<double>(double(cam.max_angle), double(lim.yaw) * 2.0 * tan_x / (1.0 + tan_x * tan_x));
         std::lock_guard<std::mutex> lock(s2ahead::guard);
         s2ahead::tracker.presented(when, qpc_ms(when - p.cam.cp_handed_qpc) * .001,
-                                   cam.yaw_per_count, cam.pitch_per_count, corr_yaw);
+                                   cam.yaw_per_count, cam.pitch_per_count, corr_yaw, corr_pitch);
     }''')
 warp("        const uint32_t batch = first && g_settings.fg_support ? camera::batch_size(g_fg.index, qpc_now()) : 0;", "")
 warp("        const bool first = !cadence.have_index || g_fg.index != cadence.index;",
@@ -233,7 +236,7 @@ cp_after("main.cpp", "    f8_down = down;",
     const bool s2_ahead = s2_zup &&
         g_settings.s2_draw_ahead && !g_settings.present_mode && game_in_foreground() && g_settings.use_markers &&
         g_settings.follow_game_camera && !g_settings.test_yaw && !g_settings.debug_view;
-    if (s2_ahead) s2ahead::delayed_pitch.store(g_settings.s2_delayed_pitch, std::memory_order_relaxed);
+    if (s2_ahead) s2ahead::pitch_strength.store(g_settings.s2_delayed_pitch ? g_settings.s2_pitch_strength : 0, std::memory_order_relaxed);
     s2ahead::configure(s2_ahead ? g_settings.s2_ahead_percent : 0, qpc_now(), qpc_freq());
     if (s2_ahead != s2cam::armed.load(std::memory_order_relaxed)) s2cam::armed.store(s2_ahead);''')
 
@@ -316,7 +319,11 @@ edit("main.cpp",
                 if (s.s2_draw_ahead) {
                     s.s2_ahead_percent = 100;
                     changed(ImGui::Checkbox("Vertical Draw Ahead (1-frame delay)##Stalker2", &s.s2_delayed_pitch));
-                    ImGui::SetItemTooltip("Experimental. Predict pitch one real frame further ahead and compensate the previous real frame's pitch. Off keeps normal PVR yaw only.");
+                    ImGui::SetItemTooltip("Compensate pitch one real frame after injection. Off keeps normal PVR yaw only.");
+                    if (s.s2_delayed_pitch) {
+                        changed(ImGui::SliderInt("Vertical prediction strength##Stalker2", &s.s2_pitch_strength, 0, 150, "%d%%"));
+                        ImGui::SetItemTooltip("100%% uses the normal prediction time. Adjust while panning vertically to minimize exposed edges. 0%% disables new pitch predictions.");
+                    }
                     if (!s.use_markers || !s.follow_game_camera)
                         ImGui::TextDisabled("Enable Reflex markers and Follow game camera for Draw Ahead.");
                 }

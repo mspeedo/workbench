@@ -63,7 +63,7 @@ struct Tracker {
     uint32_t last=0;
     unsigned streak=0, turns=0, misses=0;
     int64_t active=0, last_pose=0;
-    double real_period=0;
+    double max_corr_pitch=0;
     // Look up by source marker, never by presenter slot or PVR invocation count.
     double rendered_pitch(uintptr_t id,uint32_t token,int64_t now,int64_t hz) const {
         const auto& prev=entries[(token-1)%16];
@@ -95,12 +95,13 @@ struct Tracker {
         }
         h.zoom_x=zx.value; h.zoom_y=zy.value;
     }
-    void presented(int64_t now,double elapsed,double x,double y,double corr_yaw_rad=0) {
+    void presented(int64_t now,double elapsed,double x,double y,double corr_yaw_rad=0,double corr_pitch_rad=0) {
         if (elapsed>=0.001 && elapsed<=0.060 && std::isfinite(x) && std::isfinite(y)) {
             if (!reach) reach=elapsed;
             else if (elapsed<=1.8*reach) reach+=0.15*(elapsed-reach);
             sx=x; sy=y; active=now;
             if (corr_yaw_rad>0 && std::isfinite(corr_yaw_rad)) max_corr_yaw=corr_yaw_rad;
+            max_corr_pitch=std::isfinite(corr_pitch_rad) && corr_pitch_rad>0 ? corr_pitch_rad : 0;
         }
     }
     bool can_predict(int64_t now,int64_t hz,double pitch) const {
@@ -120,11 +121,11 @@ struct Tracker {
         for (int i=0;i<3;++i) if (std::abs(v.xyz[i]-previous.xyz[i])>300) return false;
         return true;
     }
-    Lead predict(double share,double pitch,double dx,double dy,double vx,double vy,double confidence=1.0,double extra_time=0) const {
+    Lead predict(double share,double pitch,double dx,double dy,double vx,double vy,double confidence=1.0) const {
         Lead p;
         if (!(share>0 && share<=1.5) || std::abs(dx)>500 || std::abs(dy)>500 ||
             !std::isfinite(vx) || !std::isfinite(vy) || std::abs(pitch)>79) return p;
-        cp_math::compute_draw_ahead_lead(share,std::min(reach+extra_time,0.100),dx*std::min(1.0,share),dy*std::min(1.0,share),
+        cp_math::compute_draw_ahead_lead(share,reach,dx*std::min(1.0,share),dy*std::min(1.0,share),
             vx,vy,sx,sy,0,0,pitch*rad,p.yaw,p.pitch);
         const double magnitude=std::hypot(p.yaw,p.pitch);
         if (!std::isfinite(magnitude)) return {};
@@ -137,6 +138,17 @@ struct Tracker {
         const double max_up=(84.0-pitch)*rad, max_dn=(-84.0-pitch)*rad;
         p.pitch=std::clamp(p.pitch,max_dn,max_up);
         return p;
+    }
+    // Pitch arrives one source view later. Account for that during handoff,
+    // without adding a full frame of travel to a steady pan. Bound the
+    // injected turn by the vertical correction budget even at full confidence.
+    double predict_pitch(int strength,double pitch,double vy) const {
+        if (strength<=0 || !(max_corr_pitch>0) || !std::isfinite(vy) ||
+            !std::isfinite(pitch) || std::abs(pitch)>79) return 0;
+        double unused=0, angle=0;
+        cp_math::compute_draw_ahead_lead(std::min(strength,150)*.01,reach,
+            0,0,0,vy,0,sy,0,0,pitch*rad,unused,angle);
+        return std::clamp(angle,-max_corr_pitch,max_corr_pitch);
     }
     Handoff* match(uint32_t token,int64_t now,int64_t hz,double yaw,double pitch,double hfov) {
         auto& h=entries[token%16];
@@ -153,14 +165,6 @@ struct Tracker {
         if (h.stamp>last_pose) {
             const bool same=source==h.source && token==last+1 && h.stamp-last_pose<hz/10 &&
                 std::abs(previous.hfov-h.raw.hfov)<0.1;
-            // Estimate cadence from consecutive matched GetCameraView timestamps.
-            // Ignore isolated stalls instead of stretching the next prediction.
-            const double dt=same && hz>0 ? double(h.stamp-last_pose)/hz : 0.;
-            if (!same) real_period=0;
-            else if (dt>=.002 && dt<=.050) {
-                if (!real_period) real_period=dt;
-                else real_period+=.2*(std::clamp(dt,.5*real_period,1.5*real_period)-real_period);
-            }
             streak=same ? std::min(streak+1,4u) : 1;
             calibrate(h);
             source=h.source; last=token; last_pose=h.stamp; previous=h.raw;
@@ -284,7 +288,7 @@ inline std::atomic<uint32_t> observed_token{0};
 inline std::mutex guard;
 inline Tracker tracker;
 inline PvrPending pvr, pitch_pvr;
-inline std::atomic<bool> delayed_pitch{false};
+inline std::atomic<int> pitch_strength{0};
 inline int64_t observed_pitch_stamp=0;
 inline double take_pitch(int64_t now,int64_t hz) {
     if (pitch_pvr.stamp==observed_pitch_stamp) return 0;
@@ -296,7 +300,7 @@ inline void configure(int value,int64_t now,int64_t hz) {
     if (value==percent.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> l(guard);
     tracker.active=0; tracker.streak=0; tracker.reach=0; tracker.max_corr_yaw=0;
-    tracker.real_period=0;
+    tracker.max_corr_pitch=0;
     for (auto& h:tracker.entries) h.next_pitch=0;
     pitch_pvr.lead={};
     observed_pitch_stamp=pitch_pvr.stamp;
