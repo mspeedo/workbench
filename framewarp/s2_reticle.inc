@@ -77,7 +77,6 @@ static CmdState& cmd_state(command_list* cmd) {
     if (st.mode != mode) {
         st = {};
         st.mode = mode;
-        st.token = s2ahead::render_frames.capture();
     }
     return st;
 }
@@ -142,6 +141,9 @@ static void on_bind_rts(command_list* cmd, uint32_t n, const resource_view* rts,
     st.w = rd.texture.width;
     st.h = rd.texture.height;
     st.target_match = true;
+    // Latch frame ownership on first post-upscale SeparateTranslucency bind (after begin(N)),
+    // not at Reset() when pooled command lists may be reset before begin(N). Never relabel.
+    if (!st.token) st.token = s2ahead::render_frames.capture();
 }
 
 static bool on_begin_pass(command_list* cmd, uint32_t, const render_pass_render_target_desc*,
@@ -161,7 +163,6 @@ static void on_reset_cmd(command_list* cmd) {
     const unsigned mode = st.mode;
     st = {};
     st.mode = mode;
-    st.token = s2ahead::render_frames.capture();
 }
 
 static void on_destroy_cmd(command_list* cmd) {

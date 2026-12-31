@@ -238,10 +238,16 @@ struct PvrPending {
     bool restore(uintptr_t id,int64_t now,int64_t hz,Read read,Write write) {
         if (!has_applied) return true;
         double incoming=0, restored=0;
-        if (id==pcm && (!read(incoming) || !std::isfinite(incoming))) return false;
+        if (id==pcm && (!read(incoming) || !std::isfinite(incoming))) {
+            if (!hz || now<stamp || (now-stamp)>hz/2) *this={};
+            return false;
+        }
         bool clear=false;
         if (plan_restore(id,now,hz,incoming,restored,clear)) {
-            if (!write(restored)) return false;
+            if (!write(restored)) {
+                if (!hz || now<stamp || (now-stamp)>hz/2) *this={};
+                return false;
+            }
             applied={};
             has_applied=false;
             return true;
