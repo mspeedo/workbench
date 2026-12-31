@@ -130,3 +130,24 @@ edit("warp.h", """// camera rotation the mouse has reached by the time the GPU r
 warp("""// The presenter latches at max(now, due). After the deadline even an interpolated target moves
 // on every update. Keep latching if recent queue waits suggest the GPU may miss that deadline.""",
      "// Choose between a fixed target and sampling at submission based on the refresh deadline.")
+
+# Exercise the new ownership rule in the upstream composite harness.
+edit("../tools/check_composite.cpp", """    slot.cam = a;
+    slot.target = target;
+    slot.fence_value = 7;
+    slot.active = true;
+    REQUIRE(latch_slot(slot, 6, start + dt, 0, 0));
+    build_matrix(expected, a, v);
+    REQUIRE(std::memcmp(matrix, expected, sizeof(matrix)) == 0);
+    REQUIRE(!latch_slot(slot, 7, start + 2 * dt, 0, 0) && !slot.active);""",
+"""    write_matrix_view(slot.matrix_ptr, a, game_view(start + dt, a, target, 0, 0));
+    build_matrix(expected, a, v);
+    REQUIRE(std::memcmp(matrix, expected, sizeof(matrix)) == 0);
+    {
+        float next_matrix[32]{};
+        write_matrix_view(next_matrix, a, game_view(start + dt, a, target, 5, 0));
+        REQUIRE(std::memcmp(next_matrix, matrix, sizeof(matrix)) != 0);
+        REQUIRE(std::memcmp(matrix, expected, sizeof(matrix)) == 0);
+    }""")
+edit("../tools/check_composite.cpp", "    stop_latch();\n", "")
+edit("../tools/check_composite.cpp", "gamepad, latch, mouse fallback", "gamepad, submission matrices, mouse fallback")
