@@ -4,6 +4,14 @@ Use only in offline single-player games. Install current ReShade 6.x with full a
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
+## Phase 4 test build
+
+**Direct rotation renderer (experimental)** is on by default below Subpixel rotation. The switch persists as FGDirectRotation. Disable it for an immediate NVIDIA Latewarp comparison. Keep the NVIDIA DLL installed. This path requires in-game FG, fresh mouse markers and subpixel rotation. When movement reprojection is available it requires mouse activity in the last 40 ms, leaving 20 ms before the idle handoff. A long stall after route selection can defer translation for one picture.
+
+The direct blit uses the existing filtered scene and fixed overlays. Protected pixels and footprints crossing the weapon mask use the local scene. Exposed screen borders use reflected samples with Edge Blur or clamped samples when disabled. Check weapon silhouettes, ADS and the screen edges during rapid turns.
+
+In the manual GPU recording, direct_rotation is 1 for direct fresh rotation, 0 for other paths and -1 for a direct blit without a valid fresh sample. Compare gpu_warp_blit_ms and total GPU time over similar active turns with the switch on and off.
+
 ## Streamline HUD compatibility
 
 With HUD protection and Streamline capture enabled, the in-game FG path can preserve temporary UI color/alpha (tag 23) and alpha-only (tag 69) textures. It copies supported full-size textures on the supplied D3D12 direct command list while they are valid. The matching frame token selects the UI coverage for the group. Live tags valid through Present continue to use the original path. Unsupported or missing inputs leave the existing fallback logic in control.

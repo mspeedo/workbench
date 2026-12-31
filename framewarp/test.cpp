@@ -15,6 +15,16 @@
 #include "src/s2_ahead.h"
 int main() {
     {
+        using r2w::direct_rotation_ready;
+        assert(direct_rotation_ready(true,true,true,100,139,1000));
+        assert(!direct_rotation_ready(true,true,true,100,140,1000));
+        assert(!direct_rotation_ready(true,true,true,0,10,1000));
+        assert(!direct_rotation_ready(true,true,true,11,10,1000));
+        assert(direct_rotation_ready(true,true,false,0,200,1000));
+        assert(!direct_rotation_ready(false,true,false,0,200,1000));
+        assert(!direct_rotation_ready(true,false,false,0,200,1000));
+    }
+    {
         using r2w::braking::Axis;
         const double steady[3]={40,20,0}, slowing[3]={30,20,0};
         const double reversal[3]={12,20,0}, stopped[3]={20,20,0};

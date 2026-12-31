@@ -419,3 +419,13 @@ public:
 };
 inline StreamlineAxis streamline_axis;
 } // namespace r2w
+
+namespace r2w {
+// Reserve 20 ms for pacing and queue flush before the 60 ms idle blend.
+// Player motion by itself is fine: fresh rotation zeros the eye offset.
+inline bool direct_rotation_ready(bool enabled, bool rotation_only, bool movement,
+                                  int64_t event, int64_t now, int64_t hz) {
+    return enabled && rotation_only && (!movement ||
+        (event > 0 && now >= event && hz > 0 && now-event < hz*40/1000));
+}
+}

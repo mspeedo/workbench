@@ -1367,3 +1367,4 @@ exec(compile(insert("stalker2.py"), "stalker2.py", "exec"))
 exec(compile(insert("diagnostics.py"), "diagnostics.py", "exec"))
 
 exec(compile(insert("phase1.py"), "phase1.py", "exec"))
+exec(compile(insert("phase4.py"), "phase4.py", "exec"))
