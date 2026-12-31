@@ -13,6 +13,32 @@
 #include "src/sl_tag_policy.h"
 #include "src/s2_ahead.h"
 int main() {
+    {
+        using namespace r2w;
+        struct V { float yaw=0,pitch=0,eye[3]{}; bool valid=true; PanSample pan{}; };
+        V normal{-.000549f,.000738f,{.02f,0,0}};
+        V initial{.007651f,-.003731f};
+        initial.pan.clock_valid=true;
+        float last=0;
+        for (int ms=0;ms<=155;++ms) {
+            float w=idle_camera_share(100000,100000+1000*ms,1000000);
+            assert(w>=last && w<=1 && (ms>60 || w==0) && (ms<140 || w==1));
+            V v=initial;
+            handoff_to_camera(v,normal,w);
+            assert(std::fabs(v.eye[0]-.02f*w)<1.e-7f);
+            if (ms>=140) assert(std::fabs(v.yaw-normal.yaw)+std::fabs(v.pitch-normal.pitch)<1.e-8f);
+            if (ms==100) {
+                PanSample next{};
+                resume_fresh_bias(next,v.pan,false,0,.015f);
+                assert(next.bias_x==0 && next.bias_y==0);
+                resume_fresh_bias(next,v.pan,true,0,.015f);
+                assert(std::fabs(initial.yaw+next.bias_x+.001f-(v.yaw+.001f))<1.e-8f);
+                assert(std::fabs(initial.pitch+next.bias_y-v.pitch)<1.e-8f);
+            }
+            last=w;
+        }
+        assert(!idle_camera_share(101,100,1000) && !idle_camera_share(0,200,1000));
+    }
     static_assert(r2w::s2ahead::finish_group(21883,21884,2,0,true,0));
     static_assert(r2w::s2ahead::finish_group(21883,21884,3,1,true,0));
     static_assert(r2w::s2ahead::finish_group(21883,21884,4,2,true,0));

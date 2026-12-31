@@ -52,6 +52,15 @@ inline bool recent_fine_motion(int64_t event, int64_t now, int64_t hz) {
     return event > 0 && event <= now && now - event < hz * 150 / 1000;
 }
 
+// Settle before the 150 ms inactivity gate. Keep the first 60 ms
+// untouched (including slow polling and the virtual aim history).
+inline float idle_camera_share(int64_t event,int64_t now,int64_t hz) {
+    if (hz<=0 || event<=0 || now<=event || now-event<=hz*60/1000) return 0.f;
+    if (now-event>=hz*140/1000) return 1.f;
+    const float t=float((double(now-event)/hz-.060)/.080);
+    return t*t*(3.f-2.f*t);
+}
+
 struct PanSample {
     int64_t time = 0, x = 0, y = 0, marker = 0;
     unsigned place = 0;
@@ -66,7 +75,29 @@ struct PanSample {
     int64_t marker_x = 0, marker_y = 0;
     float bias_x = 0.f, bias_y = 0.f;
     bool clock_valid = false;
+    float released_x = 0.f, released_y = 0.f;
 };
+
+// Blend the two bounded views of this same picture, including orbit and
+// translation. Don't recursively damp the current mouse input.
+template<class V> inline void handoff_to_camera(V& live,const V& regular,float share) {
+    if (!(share>0.f) || !regular.valid || !live.valid) return;
+    live.pan.released_x=(regular.yaw-live.yaw)*share;
+    live.pan.released_y=(regular.pitch-live.pitch)*share;
+    live.yaw+=live.pan.released_x;
+    live.pitch+=live.pan.released_y;
+    for (int i=0;i<3;++i) live.eye[i]+=(regular.eye[i]-live.eye[i])*share;
+}
+
+// If a packet interrupts the fade, preserve the part already released once.
+// The usual bias reconciliation then decays it. No easing on new mouse deltas.
+inline void resume_fresh_bias(PanSample& cur,const PanSample& prev,bool continuous,
+                              float share,float max_y) {
+    if (!continuous || share>0 || !prev.clock_valid ||
+        (prev.released_x==0 && prev.released_y==0)) return;
+    cur.bias_x=std::clamp(cur.bias_x+prev.released_x,-.015f,.015f);
+    cur.bias_y=std::clamp(cur.bias_y+prev.released_y,-max_y,max_y);
+}
 
 struct FreshHistory {
     uint64_t frame = 0;

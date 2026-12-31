@@ -621,6 +621,11 @@ warp("        in.route = select_route(cam, h, frame, now, game_aim_elapsed(cam, 
      "        in.route = target.fresh.marker ? WarpRoute::live : select_route(cam, h, frame, now, game_aim_elapsed(cam, target, now), [&] {")
 
 warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", """        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;
+        // Preserve the regular route's already computed pose for an idle handoff.
+        const float idle_share=fg && target.fresh.marker
+            ? idle_camera_share(g_input.last_event_qpc(),now,qpc_freq()) : 0.f;
+        View regular;
+        if (idle_share>0.f) regular=limit_game_view(c,v,fg,phase);
         if (fg && target.fresh.marker) {
             float yaw, pitch;
             if (fresh_rotation(target.fresh, now, qpc_freq(), x, y, c.yaw_per_count, c.pitch_per_count, yaw, pitch)) {
@@ -657,6 +662,7 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                                               target.fresh.group_yaw, target.fresh.group_pitch,
                                               target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,
                                               target.fresh_size);
+                        resume_fresh_bias(v.pan,prev,cont,idle_share,target.fresh.max_bias_y);
                         double mx = double(x), my = double(y);
                         bool covered = false;
                         if (v.pan.aim_time < now) {
@@ -717,16 +723,22 @@ warp("        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target
                 }
                 add_orbit(c, 0, 0, v.yaw, v.pitch, v.eye);
             }
+            if (idle_share>0.f) handoff_to_camera(v,regular,idle_share);
             return v;
         }
         return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target.reach), fg, phase);""")
 
-warp("""        int64_t x, y;
+warp("""    } else if (warped) {
+        int64_t x, y;
         g_input.read(x, y);
         submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);""",
-     """        static thread_local BurstPacer burst_pacer;
+     """    }
+    // A clean matrix is already fixed. Its presentation still occupies an
+    // MFG slot and must advance the same clock as a live matrix.
+    {
+        static thread_local BurstPacer burst_pacer;
         static thread_local WakeMargin wake_margin;
-        if (g_fg.on && g_fg.by_index && g_settings.fg_burst_pace && !observe && timed && g_fg.cadence.size >= 2) {
+        if (warped && g_fg.on && g_fg.by_index && g_settings.fg_burst_pace && !observe && timed && g_fg.cadence.size >= 2) {
             const int64_t pace_period = target.interval > 0 ? target.interval :
                 (g_fg.current_ok && g_fg.prev_ok && g_fg.current.base.t > g_fg.prev.base.t
                     ? (g_fg.current.base.t - g_fg.prev.base.t) / g_fg.cadence.size : 0);
