@@ -64,3 +64,31 @@ both("""                    c.rgb = hud.rgb + sampled * (1.0 - hud.a);
                 c.rgb = hud.rgb + rotation_fill(p,xy,src.w) * (1.0 - hud.a);
             }""")
 path.write_text(shader, encoding="utf-8")
+
+# Exercise mode 5 on D3D12 WARP as well as the upstream NVIDIA-output blit.
+check = "../tools/check_composite.cpp"
+edit(check, "    for (const auto& turn : {View{}, View{0.01f, 0},",
+"""    for (bool direct : {false,true})
+    for (const auto& turn : {View{}, View{0.01f, 0},""")
+edit(check, "        write_matrix_view(slot.matrix_ptr, cam, turn);",
+"""        write_srv(kBlitSrv, direct ? nullptr : textures[0].Get(), format);
+        write_srv(kBlitSrv + 4, direct ? textures[0].Get() : nullptr, format);
+        write_matrix_view(slot.matrix_ptr, cam, turn);""")
+edit(check, "            data[i] = expected[i] = original(i, hole);",
+"""            if (direct) {
+                // A separated green scene with magenta protected pixels and blue
+                // fixed UI. A null t0 catches accidental reads of Latewarp output.
+                expected[i] = original(i, false);
+                data[i] = expected[i] == magenta ? magenta : green;
+                data[i + pixels] = expected[i] == blue ? blue : 0;
+                data[i + 2 * pixels] = expected[i] == magenta ? 255 : 0;
+                if (i == w * (h / 2) + w / 2) {
+                    data[i + pixels] = 0x80800000;
+                    expected[i] = 0xff807f00;
+                }
+                continue;
+            }
+            data[i] = expected[i] = original(i, hole);""")
+edit(check, "set_blit_params(list, 0, 0, w, h, slot.matrix.Get(), gpu_at(kBlitSrv));",
+            "set_blit_params(list, 0, direct ? 5u : 0u, w, h, slot.matrix.Get(), gpu_at(kBlitSrv));")
+edit(check, "Mirrored edges OK:", "Direct rotation HUD and mask OK. Mirrored edges OK:")
