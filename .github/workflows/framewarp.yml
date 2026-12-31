@@ -1,7 +1,7 @@
 name: Universal FrameWarp
 on:
   push:
-    branches: [test/framewarp-mfg-phase1, feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth, fix/framewarp-near-border]
+    branches: [test/stalker2-delayed-pitch, test/framewarp-mfg-phase1, feat/universal-framewarp-mfg, feat/universal-framewarp-mfg-smooth, fix/framewarp-near-border]
     paths: ['framewarp/**', '.github/workflows/framewarp.yml']
   workflow_dispatch:
 permissions:
