@@ -1,3 +1,4 @@
+#include "src/capture_log.h"
 #include "src/fg_lead.h"
 #include <cassert>
 #include <thread>
@@ -13,6 +14,26 @@
 #include "src/sl_tag_policy.h"
 #include "src/s2_ahead.h"
 int main() {
+    {
+        auto& m=fw_capture::messages;
+        assert(!m.active());
+        m.append(1,3,"idle");
+        assert(m.count==0);
+        m.begin(100);
+        assert(m.active());
+        m.append(99,3,"previous");
+        m.append(101,3,"current");
+        assert(m.count==1 && m.lines[0].tick==101);
+        for (unsigned i=1;i<=m.capacity;i++) m.append(102,3,"bounded");
+        assert(m.count==m.capacity && m.dropped.load()==1);
+        m.stop();
+        assert(!m.active());
+        m.begin(500);
+        m.append(501,3,"second session");
+        m.stop();
+        m.append(502,3,"late");
+        assert(m.count==1 && m.dropped.load()==0 && m.session.load()==2);
+    }
     {
         using namespace r2w;
         struct V { float yaw=0,pitch=0,eye[3]{}; bool valid=true; PanSample pan{}; };

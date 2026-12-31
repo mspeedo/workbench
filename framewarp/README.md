@@ -8,7 +8,7 @@ Press **F8** while the game is in the foreground to toggle FrameWarp. This is th
 
 With HUD protection and Streamline capture enabled, the in-game FG path can preserve temporary UI color/alpha (tag 23) and alpha-only (tag 69) textures. It copies supported full-size textures on the supplied D3D12 direct command list while they are valid. The matching frame token selects the UI coverage for the group. Live tags valid through Present continue to use the original path. Unsupported or missing inputs leave the existing fallback logic in control.
 
-The observer also accepts an all-zero nested resource ID on recognized version 0 or 1 texture descriptors after validation. It never rewrites the game's Streamline arguments. Both compatibility paths are automatic. The log reports the first recovered descriptor and the first successful temporary UI snapshot separately.
+The observer also accepts an all-zero nested resource ID on recognized version 0 or 1 texture descriptors after validation. It never rewrites the game's Streamline arguments. Both compatibility paths are automatic. The manual diagnostic log can report descriptor recovery and temporary UI snapshots.
 
 ## Phase 1 test build
 
@@ -59,11 +59,13 @@ Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repos
 
 ## Present trace
 
-Use In the game's frames. Click **Record frame timing in 4s** and close the ReShade panel. Recording starts after four seconds. Pan slowly across a high contrast edge, then reverse. Wait six seconds before leaving the game. A timestamped `FrameWarp-*.csv` is saved beside the add-on. Capture ends early on focus loss, a change to Own presentation or after 4096 rows. `ReShade.log` reports the filename. The standard timing capture records no image, keyboard history, absolute cursor coordinates or automatic upload. The CSV contains relative mouse motion, camera orientation, `aim_clock`, `aim_ms`, `burst_pace`, and `mouse_hz`.
+In **In the game’s frames** mode, open **Advanced → Debug**, click **Record 60s diagnostic + GPU timings in 4s** and close the overlay. Use **Stop & save recording** to finish early. Recording ends after 60 seconds, 24,576 pictures, focus loss or a switch to Own presentation.
 
-**Record 60s diagnostic session in 4s** extends timing capture to 60 seconds or 24,576 rows. **Record 60s diagnostic + GPU timings in 4s** also issues four D3D12 timestamps and a resolve per submitted list. Both omit pixels. Start with standard diagnostics for pacing. Compare GPU captures under the same conditions. CSV formatting and saving run on the present thread after capture and can hitch.
+The add-on buffers diagnostic messages only during recording. It saves matching `FrameWarp-*.csv` and `FrameWarp-*.log` files beside the add-on after capture. The log uses milliseconds from the CSV origin and retains up to 512 messages of up to 1,023 bytes each. It reports messages dropped during contention or overflow. Startup messages are not retained. ReShade and other add-ons manage their own logs separately.
 
-- The optional GPU intervals cover common preparation, HUD composition including marker work, and remaining warp and blit commands. These intervals include any GPU bubbles or preemption. They exclude earlier native capture work and cannot isolate a single shader or measure input-to-display latency. Readback uses normal slot reuse with no extra fence wait. Missing GPU data, including the final in-flight slots, is −1.
+The timing CSV includes relative mouse motion, camera orientation and GPU timestamps. No pixel strips are recorded. Saving both files runs on the present thread after capture and can briefly interrupt the game.
+
+- The GPU intervals cover common preparation, HUD composition including marker work, and remaining warp and blit commands. These intervals include any GPU bubbles or preemption. They exclude earlier native capture work and cannot isolate a single shader or measure input-to-display latency. Readback uses normal slot reuse with no extra fence wait. Missing GPU data, including the final in-flight slots, is −1.
 - `slot_wait_ms` measures CPU wait for slot reuse (−1 on wait failure). `pace_wait_ms` covers the pacing loop including sleep and spin. `pace_overrun_ms` is the signed time from deadline to flush start. `flush_ms` times the ReShade flush (−1 if skipped).
 - On fresh rows, `aim_source` distinguishes covered history, current input, missing-history fallback and rejected rotation. `aim_ms` is the requested history time. `packet_ms` is the latest packet timestamp in the final snapshot and can predate capture.
 - `cp_menu_passthrough=1` marks a Cyberpunk menu frame left to the game. The add-on skips its command list, so submission and GPU timings are absent. Three consecutive advancing single-picture tokens with no new interpolation and an unchanged captured HUD allow early handover. This leaves the global FG inactivity timeout unchanged.
@@ -73,7 +75,7 @@ Each row starts at ReShade present. Times use the same local QPC origin in milli
 
 Angles are in radians. Mouse counts are relative to the start, sampled at the fresh read if available and otherwise at callback entry. For adjacent fresh rows with valid steps, estimated displayed yaw delta = `step_yaw + warp_yaw - previous warp_yaw`. Compare with the difference in `mouse_x` times `yaw_per_count`. Analogous for pitch.
 
-**Record timing + pixel strips in 4s** also captures a small patch of scenery directly on the game's command list (`before_green` and `after_green`, 128×16 samples each encoded as row-major hexadecimal bytes). Supported formats are RGB10A2, RGBA8, BGRA8 and RGBA16F.
+
 
 
 ## Cyberpunk 2077 enhancements
@@ -143,6 +145,6 @@ uses bits 1, 2, 4 and 8 for offsets −1, 0, −2 and +1. Only −1 is eligible.
 
 ### Supporting a new Cyberpunk executable
 
-Start with the CP2077 entries in ReShade.log. Check each candidate against the new executable, including function prototypes, object layouts, camera vtable targets and both ink tables. Add the verified fingerprint and addresses to `cp_profile.h` and register the profile in `lookup`. Reuse `abi251` only for compatible layouts. Verify reticle shader IDs separately if the game changes its shaders.
+Start with the camera status and any CP2077 entries in the manual diagnostic log. Check each candidate against the new executable, including function prototypes, object layouts, camera vtable targets and both ink tables. Add the verified fingerprint and addresses to `cp_profile.h` and register the profile in `lookup`. Reuse `abi251` only for compatible layouts. Verify reticle shader IDs separately if the game changes its shaders.
 
 On a recognized build the addon checks the expected addresses first. Only the four long camera and look signatures can relocate automatically, and only on a unique match without a detected entry jump. Vehicle and marker hooks require exact addresses. Validate fast turns with markers entering view, static HUD overlap, ADS, vehicle entry and exit, and switching FrameWarp back on with MFG running.

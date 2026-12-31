@@ -32,15 +32,16 @@ struct PresentRow {
 };
 struct PresentTrace {
     std::vector<PresentRow> rows;
-    unsigned max_rows=4096;
-    int64_t max_seconds=5;
-    bool visual=false,gpuTiming=false;
+    static constexpr unsigned max_rows=24576;
+    static constexpr int64_t max_seconds=60;
+    static constexpr bool visual=false, gpuTiming=true;
     std::vector<unsigned char> strips;
     int64_t start=0,x0=0,y0=0;
     unsigned n=0;
     reshade::api::swapchain* chain=nullptr;
     PresentRow* row=nullptr;
     void save() {
+        fw_capture::messages.stop();
         SYSTEMTIME tm{};
         GetLocalTime(&tm);
         wchar_t name[100];
@@ -101,8 +102,11 @@ struct PresentTrace {
             ok=!std::ferror(file);
             ok=std::fclose(file)==0 && ok;
         }
-        logf(Log::info,"Frame Warp trace: %u records, %s %s",n,ok?"saved":"write failed",utf8(path).c_str());
-        trace_state.store(ok?2:3);
+        const auto logpath=path.substr(0,path.size()-4)+L".log";
+        FILE* log_file=_wfopen(logpath.c_str(),L"wbx");
+        bool wrote_log=fw_capture::messages.write(log_file,qpc_freq());
+        if(log_file) wrote_log=std::fclose(log_file)==0 && wrote_log;
+        trace_state.store(!ok ? 3 : wrote_log ? 2 : 9);
         start=0;chain=nullptr;n=0;
         std::vector<PresentRow>().swap(rows);
         std::vector<unsigned char>().swap(strips);
@@ -111,19 +115,15 @@ struct PresentTrace {
     void begin(reshade::api::swapchain* sc,uint64_t frame,int64_t entry,bool foreground,int64_t x,int64_t y) {
         row=nullptr;
         const int request=trace_state.load();
-        if(!start && (request==4 || request==5 || request==6 || request==8)){
+        if(!start && request==8){
             if(!foreground || g_settings.present_mode){due=0;trace_state.store(0);return;}
             if(!due)due=entry+4*qpc_freq();
             if(entry<due)return;
             due=0;
             start=entry;chain=sc;x0=x;y0=y;n=0;
-            visual=(request==5);
-            gpuTiming=request==8;
-            max_rows=(request==6 || gpuTiming)?24576u:4096u;
-            max_seconds=(request==6 || gpuTiming)?60:5;
             rows.clear();
             rows.reserve(max_rows);
-            if(visual)strips.resize(4096*4096);
+            fw_capture::messages.begin(entry);
             trace_state.store(1);
         }
         if(start && (request==7 || entry-start>=max_seconds*qpc_freq() || n>=max_rows || !foreground || g_settings.present_mode)) {

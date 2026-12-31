@@ -162,3 +162,24 @@ patch(header,
     if (const auto* resource = tags[i].resource; resource && resource->native)
       batch[used++] = {resource->native, static_cast<uint32_t>(resource->state)};
   tagstates::RecordBatch(batch, used);'''))
+
+# The pinned MFG target is a single translation unit linked into the same
+# add-on. Gate arguments at their call sites, even inside its inline helpers.
+# Keep standalone test translation units independent of the FrameWarp sink.
+import re
+for source in mfg.rglob('*'):
+    if source.suffix not in ('.hpp', '.h', '.cpp', '.inl'):
+        continue
+    text=source.read_text(encoding="utf-8")
+    if 'reshade::log::message' not in text: continue
+    text, count=re.subn(r'(?:::)?reshade::log::message\s*\(', 'FW_MFG_MESSAGE(', text)
+    if not count: continue
+    fallback='''#ifndef FW_MFG_MESSAGE
+#define FW_MFG_MESSAGE(...) reshade::log::message(__VA_ARGS__)
+#endif
+'''
+    source.write_text(fallback+text,encoding="utf-8")
+addon.write_text('''extern "C" bool FWLoggingActive();
+extern "C" void FWLogMfg(int,const char*);
+#define FW_MFG_MESSAGE(level, ...) (::FWLoggingActive() ? ::FWLogMfg(static_cast<int>(level), __VA_ARGS__) : (void)0)
+''' + addon.read_text(encoding="utf-8"),encoding="utf-8")
