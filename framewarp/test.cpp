@@ -1,3 +1,4 @@
+#include "src/capture_log.h"
 #include "src/fg_lead.h"
 #include <cassert>
 #include <thread>
@@ -13,6 +14,83 @@
 #include "src/sl_tag_policy.h"
 #include "src/s2_ahead.h"
 int main() {
+    {
+        using namespace r2w;
+        auto lookup = [](uint32_t i, int64_t& x, int64_t& y, int64_t& t) {
+            x = 3; y = 40; t = 90;
+            return i == UINT32_MAX;
+        };
+        FreshMouse cur{100, 8, 60};
+        for (auto t : {0, 89, 100, 101}) {
+            previous_pitch_reference(cur, 0, t, 1000, lookup);
+            assert(!cur.pitch_marker && cur.y == 60);
+        }
+        previous_pitch_reference(cur, 1, 90, 1000, lookup);
+        assert(!cur.pitch_marker && cur.y == 60);
+        previous_pitch_reference(cur, 0, 90, 1000, lookup);
+        assert(cur.pitch_marker == 90 && cur.y == 40 && cur.marker == 100 && cur.x == 8);
+        float yaw, pitch;
+        for (int i = 0; i < 4; ++i) {
+            assert(fresh_rotation(cur,100+i,1000,9,60+i,1,-1,yaw,pitch));
+            assert(yaw == 1 && pitch == -20-i);
+            assert(fresh_rotation_f(cur,100+i,1000,9.5,60.5+i,1,-1,yaw,pitch));
+            assert(yaw == 1.5f && pitch == -20.5f-i);
+        }
+        PanSample prev{}, next{};
+        prev.marker=90; prev.pitch_marker=80; prev.clock_valid=true; prev.marker_y=30;
+        next.marker=100; next.pitch_marker=90;
+        assert(same_pitch_reference(next,prev,true) && same_pitch_reference(next,next,false));
+        reconcile_marker_bias(next,prev,true,true,0,40,0,-.01f,true,.001f,-.001f,4);
+        assert(next.bias_y==0);
+        next.pitch_marker=0;
+        assert(!same_pitch_reference(next,prev,true) && !same_pitch_reference(prev,next,false));
+    }
+    {
+        auto& m=fw_capture::messages;
+        assert(!m.active());
+        m.append(1,3,"idle");
+        assert(m.count==0);
+        m.begin(100);
+        assert(m.active());
+        m.append(99,3,"previous");
+        m.append(101,3,"current");
+        assert(m.count==1 && m.lines[0].tick==101);
+        for (unsigned i=1;i<=m.capacity;i++) m.append(102,3,"bounded");
+        assert(m.count==m.capacity && m.dropped.load()==1);
+        m.stop();
+        assert(!m.active());
+        m.begin(500);
+        m.append(501,3,"second session");
+        m.stop();
+        m.append(502,3,"late");
+        assert(m.count==1 && m.dropped.load()==0 && m.session.load()==2);
+    }
+    {
+        using namespace r2w;
+        struct V { float yaw=0,pitch=0,eye[3]{}; bool valid=true; PanSample pan{}; };
+        V normal{-.000549f,.000738f,{.02f,0,0}};
+        V initial{.007651f,-.003731f};
+        initial.pan.clock_valid=true;
+        float last=0;
+        for (int ms=0;ms<=155;++ms) {
+            float w=idle_camera_share(100000,100000+1000*ms,1000000);
+            assert(w>=last && w<=1 && (ms>60 || w==0) && (ms<140 || w==1));
+            V v=initial;
+            handoff_to_camera(v,normal,w);
+            assert(std::fabs(v.eye[0]-.02f*w)<1.e-7f);
+            if (ms>=140) assert(std::fabs(v.yaw-normal.yaw)+std::fabs(v.pitch-normal.pitch)<1.e-8f);
+            if (ms==100) {
+                PanSample next{};
+                resume_fresh_bias(next,v.pan,false,0,.015f);
+                assert(next.bias_x==0 && next.bias_y==0);
+                resume_fresh_bias(next,v.pan,true,0,.015f);
+                assert(std::fabs(initial.yaw+next.bias_x+.001f-(v.yaw+.001f))<1.e-8f);
+                assert(std::fabs(initial.pitch+next.bias_y-v.pitch)<1.e-8f);
+            }
+            last=w;
+        }
+        assert(!idle_camera_share(101,100,1000) && !idle_camera_share(0,200,1000));
+    }
     static_assert(r2w::s2ahead::finish_group(21883,21884,2,0,true,0));
     static_assert(r2w::s2ahead::finish_group(21883,21884,3,1,true,0));
     static_assert(r2w::s2ahead::finish_group(21883,21884,4,2,true,0));

@@ -3,7 +3,7 @@
 struct PresentRow {
     unsigned wmActive=0,wmStage=0,wmFlags=0,wmSource=0,wmRegions=0,wmBoxes=0,wmAvailable=0;
     const char* wmResult="inactive";
-    bool wmOwnerChanged=false,cpMenu=false;
+    bool wmOwnerChanged=false,cpMenu=false,pitchDelayed=false;
     const char* aimSource="none";
     unsigned wmToken=0,colorToken=0,maskToken=0,retainedBoxes=0;
     uint64_t hudSerial=0,hudPrevious=0,hudEpoch=0;
@@ -32,15 +32,16 @@ struct PresentRow {
 };
 struct PresentTrace {
     std::vector<PresentRow> rows;
-    unsigned max_rows=4096;
-    int64_t max_seconds=5;
-    bool visual=false,gpuTiming=false;
+    static constexpr unsigned max_rows=24576;
+    static constexpr int64_t max_seconds=60;
+    static constexpr bool visual=false, gpuTiming=true;
     std::vector<unsigned char> strips;
     int64_t start=0,x0=0,y0=0;
     unsigned n=0;
     reshade::api::swapchain* chain=nullptr;
     PresentRow* row=nullptr;
     void save() {
+        fw_capture::messages.stop();
         SYSTEMTIME tm{};
         GetLocalTime(&tm);
         wchar_t name[100];
@@ -53,7 +54,7 @@ struct PresentTrace {
         if(file) {
             std::fputs("frame,entry_ms,sample_ms,submit_ms,finish_ms,marker_ms,fg,indexed,sl_index,slot,size,reported,generated,buffer,match,timed,warped,route,fresh,late_latch,hud,fresh_enabled,clean_mode,burst_pace,mouse_x,mouse_y,yaw_per_count,pitch_per_count,raw_yaw,raw_pitch,warp_yaw,warp_pitch,step_yaw,step_pitch,left_yaw,left_pitch,adjust_yaw,adjust_pitch,vfov,pose_ok,fwd_x,fwd_y,fwd_z,right_x,right_y,right_z,base_pitch,count_hr,last_present_id,stats_hr,displayed_id,present_refresh,sync_refresh,sync_ms,subpixel,translation,orbit,aim_clock,aim_ms,mouse_hz,before_green,after_green,wm_active,wm_stage,wm_flags,wm_source,wm_regions,wm_boxes,wm_available,cp_warp_scale,cp_hud_suppressed,cp_hud_only,"
                 "wm_result,wm_token,color_token,mask_token,wm_retained_boxes,wm_list,hud_serial,hud_previous,hud_epoch,hud_ready,hud_exact,hud_hold,hud_misses,hud_composed,hud_fallback,"
-                "aim_source,packet_ms,pace_wait_ms,deadline_ms,pace_overrun_ms,flush_ms,slot_wait_ms,gpu_common_ms,gpu_compose_ms,gpu_warp_blit_ms,wm_owner_changed,cp_menu_passthrough\n",file);
+                "aim_source,packet_ms,pace_wait_ms,deadline_ms,pace_overrun_ms,flush_ms,slot_wait_ms,gpu_common_ms,gpu_compose_ms,gpu_warp_blit_ms,wm_owner_changed,cp_menu_passthrough,pitch_delayed\n",file);
             const auto time=[&](int64_t tick){return tick?qpc_ms(tick-start):-99999.;};
             for(unsigned i=0;i<n;++i) {
                 const auto& r=rows[i];
@@ -91,18 +92,21 @@ struct PresentTrace {
                     r.wmToken,r.colorToken,r.maskToken,r.retainedBoxes,int(r.markerList),
                     (unsigned long long)r.hudSerial,(unsigned long long)r.hudPrevious,(unsigned long long)r.hudEpoch,
                     int(r.hudReady),int(r.exact),int(r.held),r.hudMisses,int(r.composed),int(r.hudFallback));
-                std::fprintf(file,",%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d\n",
+                std::fprintf(file,",%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d,%d\n",
                     r.aimSource,time(r.packet),r.paceStart?qpc_ms(r.flushStart-r.paceStart):0.,
                     time(r.deadline),r.deadline?qpc_ms(r.flushStart-r.deadline):-99999.,
                     r.flushEnd?qpc_ms(r.flushEnd-r.flushStart):-1.,
                     r.fenceStart?(r.fenceEnd?qpc_ms(r.fenceEnd-r.fenceStart):-1.):0.,
-                    r.gpu[0],r.gpu[1],r.gpu[2],int(r.wmOwnerChanged),int(r.cpMenu));
+                    r.gpu[0],r.gpu[1],r.gpu[2],int(r.wmOwnerChanged),int(r.cpMenu),int(r.pitchDelayed));
             }
             ok=!std::ferror(file);
             ok=std::fclose(file)==0 && ok;
         }
-        logf(Log::info,"Frame Warp trace: %u records, %s %s",n,ok?"saved":"write failed",utf8(path).c_str());
-        trace_state.store(ok?2:3);
+        const auto logpath=path.substr(0,path.size()-4)+L".log";
+        FILE* log_file=_wfopen(logpath.c_str(),L"wbx");
+        bool wrote_log=fw_capture::messages.write(log_file,qpc_freq());
+        if(log_file) wrote_log=std::fclose(log_file)==0 && wrote_log;
+        trace_state.store(!ok ? 3 : wrote_log ? 2 : 9);
         start=0;chain=nullptr;n=0;
         std::vector<PresentRow>().swap(rows);
         std::vector<unsigned char>().swap(strips);
@@ -111,19 +115,15 @@ struct PresentTrace {
     void begin(reshade::api::swapchain* sc,uint64_t frame,int64_t entry,bool foreground,int64_t x,int64_t y) {
         row=nullptr;
         const int request=trace_state.load();
-        if(!start && (request==4 || request==5 || request==6 || request==8)){
+        if(!start && request==8){
             if(!foreground || g_settings.present_mode){due=0;trace_state.store(0);return;}
             if(!due)due=entry+4*qpc_freq();
             if(entry<due)return;
             due=0;
             start=entry;chain=sc;x0=x;y0=y;n=0;
-            visual=(request==5);
-            gpuTiming=request==8;
-            max_rows=(request==6 || gpuTiming)?24576u:4096u;
-            max_seconds=(request==6 || gpuTiming)?60:5;
             rows.clear();
             rows.reserve(max_rows);
-            if(visual)strips.resize(4096*4096);
+            fw_capture::messages.begin(entry);
             trace_state.store(1);
         }
         if(start && (request==7 || entry-start>=max_seconds*qpc_freq() || n>=max_rows || !foreground || g_settings.present_mode)) {

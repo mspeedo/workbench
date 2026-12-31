@@ -200,23 +200,21 @@ edit("main.cpp",
         if (!s.present_mode) {
             ImGui::Separator();
             const int traceStatus=g_warp.capture_state();
-            ImGui::BeginDisabled(traceStatus==1 || traceStatus>=4);
-            if(ImGui::Button("Record frame timing in 4s"))g_warp.request_capture(0);
-            if(ImGui::Button("Record timing + pixel strips in 4s"))g_warp.request_capture(1);
-            if(ImGui::Button("Record 60s diagnostic session in 4s"))g_warp.request_capture(2);
-            if(ImGui::Button("Record 60s diagnostic + GPU timings in 4s"))g_warp.request_capture(3);
-            ImGui::TextDisabled("GPU timing adds timestamp queries during capture only.");
-            ImGui::EndDisabled();
-            if(traceStatus==1) {
-                if(ImGui::Button("Stop & save recording"))g_warp.stop_capture();
+            if (traceStatus==1) {
+                if(ImGui::Button("Stop & save recording")) g_warp.stop_capture();
+            } else {
+                ImGui::BeginDisabled(traceStatus==7 || traceStatus==8);
+                if(ImGui::Button("Record 60s diagnostic + GPU timings in 4s")) g_warp.request_capture();
+                ImGui::EndDisabled();
             }
-            ImGui::TextWrapped("Timing/pixel captures record 5s; diagnostic session records up to 60s (24576 frames) to FrameWarp-*.csv.");
+            ImGui::TextWrapped("Records up to 60 seconds or 24,576 pictures. Saves a timing CSV and diagnostic log beside the add-on.");
             switch(g_warp.capture_state()) {
-            case 4: case 5: case 6: case 8: ImGui::TextDisabled("Close the overlay. Capture starts shortly.");break;
+            case 8: ImGui::TextDisabled("Close the overlay. Capture starts shortly.");break;
             case 1: ImGui::TextDisabled("Recording frame timing...");break;
             case 7: ImGui::TextDisabled("Saving capture...");break;
-            case 2: ImGui::TextDisabled("Capture saved. See ReShade.log for the filename.");break;
-            case 3: ImGui::TextWrapped("Could not save capture. Check folder permissions and ReShade.log.");break;
+            case 2: ImGui::TextDisabled("Saved FrameWarp-*.csv and .log beside the add-on.");break;
+            case 9: ImGui::TextDisabled("Timing CSV saved. Could not write diagnostic log.");break;
+            case 3: ImGui::TextWrapped("Could not save timing CSV. Check folder permissions.");break;
             }
         }''')
 
@@ -494,7 +492,7 @@ warp("// Warp in the game's frames: the frame",
      "static std::atomic<int> trace_state{0};\nstruct PresentTrace {" + trace_code + "\n// Warp in the game's frames: the frame")
 warp("void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {", """void Warp::trace_finish(reshade::api::swapchain* sc) { present_trace.finish(sc); }
 int Warp::capture_state() const { return trace_state.load(); }
-void Warp::request_capture(int mode){trace_state.store(mode==3?8:mode==2?6:(mode==1?5:4));}
+void Warp::request_capture(){trace_state.store(8);}
 void Warp::stop_capture(){if(trace_state.load()==1)trace_state.store(7);}
 
 void Warp::on_present(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
@@ -621,12 +619,18 @@ warp("        in.route = select_route(cam, h, frame, now, game_aim_elapsed(cam, 
      "        in.route = target.fresh.marker ? WarpRoute::live : select_route(cam, h, frame, now, game_aim_elapsed(cam, target, now), [&] {")
 
 warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", """        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;
+        // Preserve the regular route's already computed pose for an idle handoff.
+        const float idle_share=fg && target.fresh.marker
+            ? idle_camera_share(g_input.last_event_qpc(),now,qpc_freq()) : 0.f;
+        View regular;
+        if (idle_share>0.f) regular=limit_game_view(c,v,fg,phase);
         if (fg && target.fresh.marker) {
             float yaw, pitch;
             if (fresh_rotation(target.fresh, now, qpc_freq(), x, y, c.yaw_per_count, c.pitch_per_count, yaw, pitch)) {
                 v.pan = {now, x, y, target.fresh.marker, target.fresh_place,
                          target.fresh.to_marker_yaw, target.fresh.to_marker_pitch};
                 if(diag)diag->aimSource="current";
+                v.pan.pitch_marker = target.fresh.pitch_marker;
                 v.pan.raw_x = yaw;
                 v.pan.raw_y = pitch;
                 if (target.aim_clock && target.interval > 0) {
@@ -657,6 +661,9 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                                               target.fresh.group_yaw, target.fresh.group_pitch,
                                               target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,
                                               target.fresh_size);
+                        resume_fresh_bias(v.pan,prev,cont,idle_share,target.fresh.max_bias_y);
+                        // Drop both reconciled and resumed pitch bias across a reference change.
+                        if (cont && !same_pitch_reference(v.pan, prev, first)) v.pan.bias_y = 0.f;
                         double mx = double(x), my = double(y);
                         bool covered = false;
                         if (v.pan.aim_time < now) {
@@ -717,16 +724,22 @@ warp("        return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target
                 }
                 add_orbit(c, 0, 0, v.yaw, v.pitch, v.eye);
             }
+            if (idle_share>0.f) handoff_to_camera(v,regular,idle_share);
             return v;
         }
         return limit_game_view(c, lead ? v : limit_frame_turn(c, v, target.reach), fg, phase);""")
 
-warp("""        int64_t x, y;
+warp("""    } else if (warped) {
+        int64_t x, y;
         g_input.read(x, y);
         submitted = observe && bench.mode>=6 ? View{0,0,{},true,true} : game_view(qpc_now(), cam, target, x, y);""",
-     """        static thread_local BurstPacer burst_pacer;
+     """    }
+    // A clean matrix is already fixed. Its presentation still occupies an
+    // MFG slot and must advance the same clock as a live matrix.
+    {
+        static thread_local BurstPacer burst_pacer;
         static thread_local WakeMargin wake_margin;
-        if (g_fg.on && g_fg.by_index && g_settings.fg_burst_pace && !observe && timed && g_fg.cadence.size >= 2) {
+        if (warped && g_fg.on && g_fg.by_index && g_settings.fg_burst_pace && !observe && timed && g_fg.cadence.size >= 2) {
             const int64_t pace_period = target.interval > 0 ? target.interval :
                 (g_fg.current_ok && g_fg.prev_ok && g_fg.current.base.t > g_fg.prev.base.t
                     ? (g_fg.current.base.t - g_fg.prev.base.t) / g_fg.cadence.size : 0);
@@ -863,6 +876,7 @@ warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """  
         trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
         if (submitted.fresh) {
             const auto& a=submitted.pan;
+            trace->pitchDelayed=a.pitch_marker!=0;
             trace->sample=a.time;trace->x=a.x;trace->y=a.y;trace->marker=a.marker;
             trace->step_x=a.step_x;trace->step_y=a.step_y;
             trace->left_x=a.remaining_yaw;trace->left_y=a.remaining_pitch;
@@ -1291,7 +1305,7 @@ def remove_section(file,begin,end):
     code=Path("src",file).read_text(encoding="utf-8")
     start=code.index(begin)
     edit(file,code[start:code.index(end,start)],"")
-edit("warp.h","    int capture_state() const;","    int capture_state() const;\n    void request_capture(int mode);\n    void stop_capture();")
+edit("warp.h","    int capture_state() const;","    int capture_state() const;\n    void request_capture();\n    void stop_capture();")
 remove_section("warp.cpp","bool key_pressed(","// The mouse moves but")
 warp("off (press the toggle key, F8 by default)","off")
 remove_section("main.cpp","    static bool trace_down", "    hud::on_present(")
@@ -1326,6 +1340,33 @@ exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
 
 exec(compile(insert("stream_tags.py"), "stream_tags.py", "exec"))
 exec(compile(insert("scope_mask.py"), "scope_mask.py", "exec"))
+edit("hooks.cpp",
+    """bool frame_ref(uint32_t index, int64_t& acc_x, int64_t& acc_y, int64_t& qpc) {
+    for (const FrameRef& r : g_refs) {
+        const uint64_t f = r.frame.load(std::memory_order_acquire);
+        if (!f || uint32_t(f) != index) continue;
+        const int64_t t = r.qpc.load(std::memory_order_relaxed);
+        if (ms_since(t) > 500.0) return false;
+        acc_x = r.x.load(std::memory_order_relaxed);
+        acc_y = r.y.load(std::memory_order_relaxed);
+        qpc = t;
+        return r.frame.load(std::memory_order_acquire) == f;  // not rewritten meanwhile
+    }
+    return false;
+}""",
+    """bool frame_ref(uint32_t index, int64_t& acc_x, int64_t& acc_y, int64_t& qpc) {
+    // Match the marker writer. Truncating a frame ID to 32 bits preserves its low six bits.
+    const FrameRef& r = g_refs[index % 64];
+    const uint64_t f = r.frame.load(std::memory_order_acquire);
+    if (!f || uint32_t(f) != index) return false;
+    const int64_t t = r.qpc.load(std::memory_order_relaxed);
+    if (ms_since(t) > 500.0) return false;
+    acc_x = r.x.load(std::memory_order_relaxed);
+    acc_y = r.y.load(std::memory_order_relaxed);
+    qpc = t;
+    return r.frame.load(std::memory_order_acquire) == f;  // not rewritten meanwhile
+}""")
+
 # Retain established vertical axis across ambiguous orientations (steep pitch >45 deg or
 # small roll when facing along Y/Z) on the Streamline constants path, and require sustained
 # evidence before switching. Also allow S.T.A.L.K.E.R. 2 enhancements to force Z-up directly.
@@ -1341,3 +1382,5 @@ edit("hooks.cpp",
 cp_after("warp.cpp","void Warp::on_destroy_swapchain(reshade::api::swapchain*) {",
          "    streamline_axis.reset();")
 exec(compile(insert("stalker2.py"), "stalker2.py", "exec"))
+
+exec(compile(insert("diagnostics.py"), "diagnostics.py", "exec"))
