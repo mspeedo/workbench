@@ -65,11 +65,15 @@ warp("void Warp::on_sl_tag(const SlTag& t) {", """void Warp::pair_legacy_tags(ui
 }
 
 void Warp::on_sl_tag(const SlTag& t) {""")
+# Preserve the non-FG picker's original treatment of unnumbered textures.
+warp("        if (by_index && e.has_index && e.index == index) {",
+     "        if (by_index && e.has_index && !e.legacy_batch && e.index == index) {")
+warp("        if (!e.res || !e.has_index || (scene_tag && e.scene_tag != scene_tag)) continue;",
+     """        if (!e.res || !e.has_index || (scene_tag && e.scene_tag != scene_tag)) continue;
+        if (e.legacy_batch && !sl_tag::usable_in_group(e.legacy_batch, place, e.present, g_presents.load(std::memory_order_relaxed))) continue;""")
 warp("            if (match < 0 || e.qpc > ring.e[match].qpc) match = k;  // (tagged again: the newest)",
 """            // Explicit tokens win even when a legacy texture was tagged later.
-            if (e.legacy_batch && (place != 0 || e.present != g_presents.load(std::memory_order_relaxed))) continue;
-            if (match < 0 || (ring.e[match].legacy_batch && !e.legacy_batch) ||
-                (bool(e.legacy_batch) == bool(ring.e[match].legacy_batch) && e.qpc > ring.e[match].qpc)) match = k;""")
+            if (match < 0 || sl_tag::prefer_tag(e.legacy_batch, e.qpc, ring.e[match].legacy_batch, ring.e[match].qpc)) match = k;""")
 edit("hooks.cpp", """uint32_t viewport_id(const void* viewport) {
     uint32_t v = 0;""", """thread_local sl_tag::LegacyBatch pending_tags;
 std::atomic<uint64_t> next_batch{0};

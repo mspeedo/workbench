@@ -16,6 +16,14 @@
 int main() {
     {
         using namespace r2w::sl_tag;
+        assert(usable_in_group(0, 3, 10, 11));
+        assert(usable_in_group(1, 0, 10, 10));
+        assert(!usable_in_group(1, 0, 10, 11));
+        assert(!usable_in_group(1, 1, 10, 10));
+        assert(prefer_tag(0, 12, 1, 20));
+        assert(!prefer_tag(1, 20, 0, 12));
+        assert(prefer_tag(0, 20, 0, 12));
+        assert(!prefer_tag(2, 12, 1, 20));
         MainViewport vp;
         assert(vp.accept(0, 100, 1000));
         assert(!vp.accept(1, 200, 1000));

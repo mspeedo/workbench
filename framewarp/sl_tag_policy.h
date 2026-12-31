@@ -79,6 +79,14 @@ struct LegacyBatch {
     }
 };
 
+inline bool usable_in_group(uint64_t batch, unsigned place, uint64_t tagged, uint64_t current) {
+    return !batch || (!place && tagged == current);
+}
+
+inline bool prefer_tag(uint64_t batch, int64_t stamp, uint64_t selected, int64_t other) {
+    return bool(batch) != bool(selected) ? !batch : stamp > other;
+}
+
 struct MainViewport {
     uint32_t current = ~0u, candidate = ~0u;
     int64_t last = 0, first = 0;
