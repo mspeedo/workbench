@@ -1288,6 +1288,23 @@ int main() {
             const double v_dec = r2w::s2ahead::adaptive_velocity(5.0, 20.0, 0.004, 0.0005, 0.001, conf);
             assert(std::fabs(conf - 0.25) < 1e-9 && std::fabs(v_dec - 1250.0 * 0.25) < 1e-6);
 
+            // S2 braking integrates 20 -> 10 counts once, in either direction.
+            using r2w::s2ahead::adaptive_velocity;
+            for (double sign : {-1.0, 1.0}) {
+                const double samples[3]={30*sign,20*sign,0};
+                const double v=adaptive_velocity(10*sign,20*sign,.004,.0005,.001,conf,true);
+                assert(v==2500*sign && conf==.5);
+                r2w::braking::Axis axis{};
+                const double limited=axis.limit(v,samples,.004,.001,.0005,.02,0,0,10000,1000000);
+                assert(std::fabs(limited*.02-sign*50.0/9.0)<1e-9);
+            }
+            assert(adaptive_velocity(10,20,.004,.0005,.001,conf,false)==1250);
+            assert(adaptive_velocity(10,20,.004,.0005,.008,conf,true)==1250);
+            assert(adaptive_velocity(10,20,.004,.0035,.001,conf,true)==1250 && conf==.25);
+            assert(adaptive_velocity(-10,20,.004,.0005,.001,conf,true)==0);
+            assert(adaptive_velocity(9,10,.004,.0005,.001,conf,true)==
+                   adaptive_velocity(9,10,.004,.0005,.001,conf,false));
+
             // Correction-capacity-aware cap tightens when confidence is low.
             r2w::s2ahead::Tracker tr{};
             const double corr = 2.45 * r2w::s2ahead::rad;

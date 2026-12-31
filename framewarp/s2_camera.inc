@@ -46,9 +46,9 @@ void read_mouse_vel(int64_t now, int64_t hz, double share, bool yaw_only, int64_
     const double short_sec = double(short_ticks) / double(hz);
     const double age_sec = double(now - ev) / double(hz);
     const double pkt_sec = samples.packet_ticks / double(hz);
-    vx = s2ahead::adaptive_velocity(samples.x[0] - samples.x[1], samples.x[1] - samples.x[2], short_sec, age_sec, pkt_sec, conf_x);
+    vx = s2ahead::adaptive_velocity(samples.x[0] - samples.x[1], samples.x[1] - samples.x[2], short_sec, age_sec, pkt_sec, conf_x, enabled);
     if (!yaw_only)
-        vy = s2ahead::adaptive_velocity(samples.y[0] - samples.y[1], samples.y[1] - samples.y[2], short_sec, age_sec, pkt_sec, conf_y);
+        vy = s2ahead::adaptive_velocity(samples.y[0] - samples.y[1], samples.y[1] - samples.y[2], short_sec, age_sec, pkt_sec, conf_y, enabled);
     if (enabled) {
         const double horizon = tracker.reach * share;
         vx = tracker.brake_x.limit(vx, samples.x, short_sec, pkt_sec, age_sec, horizon,

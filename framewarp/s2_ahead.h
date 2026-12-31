@@ -158,7 +158,7 @@ struct Tracker {
 // Adaptive velocity & prediction confidence from two adjacent short windows and packet age.
 // Preserves full velocity on constant-speed turns; drops rapidly on stops, deceleration, and reversals.
 inline double adaptive_velocity(double d_recent,double d_prev,double short_sec,
-                                double age_sec,double pkt_sec,double& confidence) {
+                                double age_sec,double pkt_sec,double& confidence,bool braking_enabled=false) {
     confidence=0.0;
     if (!(short_sec>0.0) || !std::isfinite(d_recent) || !std::isfinite(d_prev) ||
         !std::isfinite(age_sec) || age_sec<0.0) return 0.0;
@@ -183,6 +183,14 @@ inline double adaptive_velocity(double d_recent,double d_prev,double short_sec,
         if (ar<ap) {
             vel=v_recent;
             motion_conf=std::clamp(ar/ap,0.0,1.0);
+            // Keep the angular cap conservative, but let Axis::limit integrate
+            // this slowdown once. Sparse packets and jitter keep the old estimate.
+            const double prior=std::abs(d_prev);
+            if (braking_enabled && pkt_sec>0 && pkt_sec<=short_sec &&
+                braking::significant_loss(prior,prior-std::abs(d_recent))) {
+                confidence=age_conf*motion_conf;
+                return v_recent*age_conf;
+            }
         } else if (ar>ap*1.5) {
             motion_conf=std::clamp(ap/ar+0.35,0.45,1.0);
         }

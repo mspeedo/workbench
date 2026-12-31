@@ -6,6 +6,10 @@
 namespace r2w::braking {
 // All state is per game camera and axis. History is expressed in mouse counts,
 // so a zoom change only changes how many counts fit in the warp budget.
+inline bool significant_loss(double prior, double loss) {
+    return prior >= 4 && loss > std::max(1.5, .15 * prior);
+}
+
 struct Axis {
     double brake = 0.0; // counts/s^2
     int64_t stamp = 0;
@@ -39,7 +43,7 @@ struct Axis {
         const double span = ends_at_now ? std::max(0.0, 1.0 - age / window) : 1.0;
         const double loss = reversed ? p : p * span - n;
         double decel = 0;
-        if (p >= 4 && loss > std::max(1.5, .15 * p)) {
+        if (significant_loss(p, loss)) {
             decel = (loss - 1.0) / (window * window);
             brake = std::max(brake, decel);
         }
