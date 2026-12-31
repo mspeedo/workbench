@@ -170,16 +170,20 @@ import re
 for source in mfg.rglob('*'):
     if source.suffix not in ('.hpp', '.h', '.cpp', '.inl'):
         continue
-    text=source.read_text(encoding="utf-8")
+    text=source.read_text(encoding="utf-8-sig")
     if 'reshade::log::message' not in text: continue
     text, count=re.subn(r'(?:::)?reshade::log::message\s*\(', 'FW_MFG_MESSAGE(', text)
     if not count: continue
     fallback='''#ifndef FW_MFG_MESSAGE
-#define FW_MFG_MESSAGE(...) reshade::log::message(__VA_ARGS__)
+#define FW_MFG_MESSAGE reshade::log::message
 #endif
 '''
-    source.write_text(fallback+text,encoding="utf-8")
+    source.write_text(fallback+text,encoding="utf-8-sig")
 addon.write_text('''extern "C" bool FWLoggingActive();
 extern "C" void FWLogMfg(int,const char*);
-#define FW_MFG_MESSAGE(level, ...) (::FWLoggingActive() ? ::FWLogMfg(static_cast<int>(level), __VA_ARGS__) : (void)0)
-''' + addon.read_text(encoding="utf-8"),encoding="utf-8")
+template<class Level> inline void FWCaptureMfg(Level level,const char* text) {
+    ::FWLogMfg(static_cast<int>(level),text);
+}
+// Object-like macro preserves conditional compilation inside arguments.
+#define FW_MFG_MESSAGE !::FWLoggingActive() ? (void)0 : ::FWCaptureMfg
+''' + addon.read_text(encoding="utf-8-sig"),encoding="utf-8-sig")
