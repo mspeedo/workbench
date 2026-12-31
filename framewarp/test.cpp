@@ -1115,7 +1115,74 @@ int main() {
             assert(std::fabs(lead_lo.yaw) < std::fabs(lead_hi.yaw));
         }
     }
+    // Restoration is transactional even when the owner returns on the same tick.
+    {
+        using namespace r2w::s2ahead;
+        PvrPending p{7,0,10000,30.,31.,{rad,0},{rad,0},true};
+        double yaw=30.;
+        auto read=[&](double& v){ v=yaw; return true; };
+        auto write=[&](double v){ yaw=v; return true; };
+        assert(!p.restore(7,11000,1000000,read,write));
+        assert(yaw==30. && !p.has_applied && !p.lead.yaw && !p.pcm);
+        p={7,0,10000,30.,35.,{5*rad,0},{5*rad,0},true};
+        yaw=35.;
+        assert(!p.restore(8,11000,1000000,read,write) && p.has_applied);
+        assert(!p.restore(7,11000,1000000,[](double&){return false;},write));
+        assert(!p.restore(7,11000,1000000,read,[](double){return false;}));
+        assert(p.has_applied && yaw==35.);
+        auto reset=p;
+        assert(p.restore(7,12000,1000000,read,write) && !p.has_applied && yaw==30.);
+        yaw=100.;
+        assert(!reset.restore(7,11000,1000000,read,write));
+        assert(!reset.has_applied && !reset.lead.yaw && !reset.pcm && yaw==100.);
+        double confidence=0;
+        assert(adaptive_velocity(32,32,.004,.008,.008,confidence)==8000.);
+        assert(adaptive_velocity(32,32,.004,.013,.008,confidence)==0.);
+    }
+    {
+        r2w::StreamlineAxis axis;
+        const float steep[]={0,-.8660254f,.5f};
+        const float pole[]={1,0,0}, clearZ[]={.99619f,.08716f,0}, clearY[]={0,0,1};
+        axis.update(pole,steep,0);
+        assert(axis.update(clearZ,steep,0)==2);
+        for(int i=0;i<7;++i) assert(axis.update(clearY,steep,0)==2);
+        assert(axis.update(clearY,steep,0)==1);
+        axis.reset();
+        assert(axis.update(clearZ,steep,0)==2);
+        assert(axis.update(pole,steep,2)==2);
+    }
+    {
+        r2w::s2frames::Owners owners;
+        owners.enable(true);
+        assert(!owners.owns(0));
+        owners.present(false,false,0);
+        const auto laser=owners.capture(), sight=owners.capture();
+        assert(laser && laser==sight);
+        owners.present(false,false,0);
+        assert(owners.lookup(false,0)==laser && !owners.owns(laser));
+        owners.present(false,true,0);
+        assert(!owners.capture() && !owners.lookup(false,0));
+        owners.present(true,true,99);
+        owners.begin(100);
+        const auto older=owners.capture();
+        owners.begin(100);
+        assert(older && owners.owns(older));
+        owners.begin(101);
+        const auto newer=owners.capture();
+        owners.begin(100); // late constants must not relabel an already open list
+        assert(newer && newer!=older && !owners.owns(older) && owners.owns(newer));
+        owners.present(true,true,100);
+        assert(owners.lookup(true,100)==older && owners.owns(newer));
+        owners.present(true,true,101);
+        assert(owners.lookup(true,101-1)==older && owners.lookup(true,101)==newer);
+        assert(!owners.capture() && !owners.lookup(true,102));
+        owners.reset();
+        assert(!owners.lookup(true,101));
+        owners.present(true,true,0xfffffffeu);
+        owners.begin(0xffffffffu);
+        owners.begin(0);
+        assert(owners.lookup(true,0) && owners.lookup(true,0xffffffffu));
+        owners.enable(false);
+        assert(!owners.capture() && !owners.lookup(true,0));
+    }
 }
-
-
-

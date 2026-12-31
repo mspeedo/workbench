@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <mutex>
 #include <cmath>
 #include <cstdint>
 
@@ -318,9 +319,11 @@ struct UpAxisTracker {
     int axis = 0;       // 0 = uninitialized, 1 = Y-up, 2 = Z-up
     int pending = 0;    // candidate opposite axis accumulating sustained evidence
     unsigned votes = 0;
+    bool provisional = false;
 
     int update(const float right[3], const float up[3], int forced_axis = 0) {
         if (forced_axis == 1 || forced_axis == 2) {
+            provisional = false;
             axis = forced_axis;
             pending = 0;
             votes = 0;
@@ -329,37 +332,39 @@ struct UpAxisTracker {
         const float ry = std::fabs(right[1]), rz = std::fabs(right[2]);
         const float diff = std::fabs(ry - rz);
         const int cand = (rz < ry) ? 2 : 1;
-        if (axis == 0) {
-            if (diff >= 0.08f) axis = cand;
-            else axis = (std::fabs(up[2]) > std::fabs(up[1])) ? 2 : 1;
-            pending = 0;
-            votes = 0;
-            return axis;
-        }
-        if (diff < 0.08f) {
-            pending = 0;
-            votes = 0;
-            return axis;
-        }
-        if (cand == axis) {
-            pending = 0;
-            votes = 0;
-            return axis;
-        }
-        if (diff >= 0.15f) {
-            if (pending == cand) {
-                if (++votes >= 8) {
-                    axis = cand;
-                    pending = 0;
-                    votes = 0;
-                }
-            } else {
-                pending = cand;
-                votes = 1;
+        if (axis == 0 || provisional) {
+            // At a pole the basis alone cannot distinguish steep pitch from
+            // roll. Don't require eight strong votes to undo a cold-start guess.
+            if (diff >= 0.08f) { axis=cand; provisional=false; }
+            else if (!axis) {
+                axis=diff>0.005f ? cand : (std::fabs(up[2]) > std::fabs(up[1]) ? 2 : 1);
+                provisional=true;
             }
+            pending=0; votes=0;
+            return axis;
+        }
+        if (cand==axis || diff<0.15f) {
+            pending=0; votes=0;
+        } else {
+            if (pending!=cand) { pending=cand; votes=0; }
+            if (++votes>=8) { axis=cand; pending=0; votes=0; }
         }
         return axis;
     }
 };
 
-}  // namespace r2w
+class StreamlineAxis {
+    std::mutex guard;
+    UpAxisTracker tracker{};
+public:
+    int update(const float* right,const float* up,int forced) {
+        std::lock_guard<std::mutex> lock(guard);
+        return tracker.update(right,up,forced);
+    }
+    void reset() {
+        std::lock_guard<std::mutex> lock(guard);
+        tracker={};
+    }
+};
+inline StreamlineAxis streamline_axis;
+} // namespace r2w

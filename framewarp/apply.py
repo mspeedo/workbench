@@ -1335,8 +1335,9 @@ edit("hooks.cpp",
 edit("hooks.cpp",
      "        // The world's up axis is the one the camera's right vector has (almost) none of.\n"
      "        const int axis = std::fabs(right[2]) < std::fabs(right[1]) ? 2 : 1;",
-     "        static UpAxisTracker s_sl_up_axis;\n"
      "        const int forced_axis = s2ahead::force_z_up.load(std::memory_order_relaxed) ? 2 : 0;\n"
-     "        const int axis = s_sl_up_axis.update(right, up, forced_axis);")
+     "        const int axis = streamline_axis.update(right, up, forced_axis);")
 
+cp_after("warp.cpp","void Warp::on_destroy_swapchain(reshade::api::swapchain*) {",
+         "    streamline_axis.reset();")
 exec(compile(insert("stalker2.py"), "stalker2.py", "exec"))

@@ -55,26 +55,17 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     // 1. Safely undo any previously applied yaw lead before UE processes new mouse input.
     //    Validates owner, staleness, and incoming rotation (handling 360° wrap and external resets).
     //    Pitch is intentionally untouched: S.T.A.L.K.E.R. 2 applies ControlRotation.Pitch 1 frame late.
+    bool allow_prediction=true;
     if (a::pvr_has_applied.load(std::memory_order_relaxed) && out_rot) {
         std::lock_guard<std::mutex> l(a::guard);
-        double yaw = std::numeric_limits<double>::quiet_NaN();
-        if (a::pvr.pcm == id) {
-            double read_yaw = 0;
-            if (safe_read(out_rot + 1, &read_yaw, sizeof(read_yaw))) yaw = read_yaw;
-        }
-        double restored = yaw;
-        bool clear_pending = false;
-        if (a::pvr.plan_restore(id, now, hz, yaw, restored, clear_pending)) {
-            write_rot1(out_rot + 1, restored);
-        }
-        if (clear_pending) {
-            a::pvr.applied = {};
-            a::pvr.has_applied = false;
-            a::pvr_has_applied.store(false, std::memory_order_relaxed);
-        }
+        allow_prediction=a::pvr.restore(id,now,hz,
+            [&](double& yaw){ return safe_read(out_rot+1,&yaw,sizeof(yaw)); },
+            [&](double yaw){ return write_rot1(out_rot+1,yaw); });
+        a::pvr_has_applied.store(a::pvr.has_applied,std::memory_order_relaxed);
     }
 
     original_pvr(pcm, dt, out_rot, out_delta);
+    if (!allow_prediction) return;
 
     // 2. Apply predicted yaw lead to OutViewRotation.Yaw before SetControlRotation / FaceRotation.
     if (!s2cam::armed.load(std::memory_order_relaxed) || !out_rot || !pcm) return;
@@ -88,7 +79,7 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     std::lock_guard<std::mutex> l(a::guard);
     if (!a::percent.load()) return;
     // Never let an unrelated camera manager clobber an active pending restoration for the main camera.
-    if (a::pvr.has_applied && a::pvr.pcm != id) return;
+    if (a::pvr.has_applied) return;
     // Deduplicate repeat calls within the same UE tick (<2 ms) without depending on Reflex marker timing.
     if (a::pvr.pcm == id && apply_now >= a::pvr.stamp && apply_now - a::pvr.stamp < hz / 500) {
         if (a::pvr.lead.yaw != 0) {

@@ -7,6 +7,7 @@
 
 Path("src/s2_reticle.inc").write_text(insert("s2_reticle.inc"), encoding="utf-8")
 Path("src/s2_camera.h").write_text(insert("s2_camera.h"), encoding="utf-8")
+Path("src/s2_frames.h").write_text(insert("s2_frames.h"), encoding="utf-8")
 Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"), encoding="utf-8")
 
 # 1. Persistent settings in settings.h / settings.cpp.
@@ -21,61 +22,12 @@ edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
     f("Stalker2DrawAheadPercent", s.s2_ahead_percent);
     if (s.s2_ahead_percent < 1 || s.s2_ahead_percent > 150) s.s2_ahead_percent = 100;''')
 
-# 2. Extend cp_holo.h with genericMode, genericNits, transmittance, and pickLatest().
+# 2. Extend cp_holo.h with genericMode, genericNits, transmittance and frame ownership.
 edit("cp_holo.h", "    bool submitted=false, additive=false;",
      "    bool submitted=false, additive=false, transmittance=false;")
 cp_after("cp_holo.h",
          "inline std::atomic<bool> enabled{false};",
          "inline std::atomic<bool> genericMode{false};\ninline std::atomic<int> genericNits{400};")
-cp_after("cp_holo.h",
-'''inline void pick(uint32_t index,Ref (&layers)[2]){
-    // Snapshot both planes under one lock, including on generated frames.
-    std::lock_guard<std::mutex> l(lock);
-    for(unsigned plane=0;plane<2;++plane){
-        layers[plane].reset();
-        for(const auto& r:pool[plane]){
-            if(r && r->index==index && r->submitted && ms_since(r->stamp)<120.){
-                layers[plane]=r;
-                break;
-            }
-        }
-    }
-}''',
-'''inline void pickCoherent(uint32_t token,bool by_index,Ref (&layers)[2]){
-    std::lock_guard<std::mutex> l(lock);
-    layers[0].reset(); layers[1].reset();
-    if(by_index){
-        for(unsigned plane=0;plane<2;++plane){
-            for(const auto& r:pool[plane]){
-                if(r && r->index==token && r->submitted && ms_since(r->stamp)<120.){
-                    layers[plane]=r;
-                    break;
-                }
-            }
-        }
-        return;
-    }
-    // Non-indexed fallback: select the single newest submitted source-frame index
-    // within 25 ms and only return planes sharing that exact same index.
-    uint32_t best_index=0;
-    int64_t best_stamp=0;
-    for(unsigned plane=0;plane<2;++plane){
-        for(const auto& r:pool[plane]){
-            if(r && r->submitted && ms_since(r->stamp)<25. && r->stamp>best_stamp){
-                best_stamp=r->stamp;
-                best_index=r->index;
-            }
-        }
-    }
-    if(!best_stamp) return;
-    for(unsigned plane=0;plane<2;++plane){
-        for(const auto& r:pool[plane]){
-            if(r && r->submitted && r->index==best_index && ms_since(r->stamp)<25.){
-                if(!layers[plane] || r->stamp>layers[plane]->stamp) layers[plane]=r;
-            }
-        }
-    }
-}''')
 edit("cp_holo.h",
 '''inline Ref appendLayer(unsigned plane,uint32_t index,uint64_t list,unsigned w,unsigned h,bool additive=false){
     std::lock_guard<std::mutex> l(lock);
@@ -143,8 +95,11 @@ edit("warp.cpp",
     const bool sightAvailable=sightOn && ((f.cp_active && p.by_index) || sightGeneric) && !big_ui && ensureSightPipeline(bbd.Format);
     if(sightAvailable){
         const uint32_t token=p.present_index-(p.generated?1u:0u);
-        if(sightGeneric) cp_holo::pickCoherent(token,p.by_index,s.holo);
-        else cp_holo::pick(token,s.holo);
+        if(sightGeneric) {
+            const auto owner=s2ahead::render_frames.lookup(p.by_index,token);
+            if(owner) cp_holo::pick(owner,s.holo);
+            else { s.holo[0].reset(); s.holo[1].reset(); }
+        } else cp_holo::pick(token,s.holo);
         for(unsigned i=0;i<2;++i){
             auto& layer=s.holo[i];
             if(!layer)continue;
@@ -182,9 +137,9 @@ edit("hooks.cpp", "void poll() {", insert("s2_camera.inc") + "\nvoid poll() {\n 
 cp_after("hooks.cpp", "        r.frame.store(frame, std::memory_order_release);",
          "        s2ahead::marker.store(frame, std::memory_order_release);")
 edit("hooks.cpp", "    } else if (type == kPresentStart) {",
-     "    } else if (type == 2) {\n        s2ahead::render_marker.store(frame, std::memory_order_release);\n    } else if (type == kPresentStart) {")
+     "    } else if (type == 2) {\n        s2ahead::render_frames.begin(uint32_t(frame));\n    } else if (type == kPresentStart) {")
 edit("hooks.cpp", "    camera::on_constants(c);\n\n    static std::atomic<int> logged{0};",
-'''    if (c.has_index) s2ahead::render_marker.store(c.index, std::memory_order_release);
+'''    if (c.has_index) s2ahead::render_frames.begin(c.index);
     const bool s2_predict = s2ahead::percent.load(std::memory_order_relaxed) || c.qpc < s2ahead::drain.load();
     if (s2_predict && c.has_index && c.orientation_ok && std::isfinite(proj[0]) && std::abs(proj[0]) > 0.05f) {
         constexpr double degrees = 57.29577951308232;
@@ -243,7 +198,7 @@ cp_after("warp.cpp", "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.
         const auto when = qpc_now();
         const double tan_y = std::tan(double(cam.vfov) * 0.5);
         const double tan_x = tan_y * double(cam.aspect);
-        const auto lim = fresh_turn_limits(g_settings.fg_rotation_limit, true);
+        const auto lim = fresh_turn_limits(target.rotation_limit, target.rotation_only);
         const double corr_yaw = std::min<double>(double(cam.max_angle), double(lim.yaw) * 2.0 * tan_x / (1.0 + tan_x * tan_x));
         std::lock_guard<std::mutex> lock(s2ahead::guard);
         s2ahead::tracker.presented(when, qpc_ms(when - p.cam.cp_handed_qpc) * .001,
@@ -259,6 +214,11 @@ warp("        const bool first = !cadence.have_index || g_fg.index != cadence.in
             g_fg.index = cadence.index;
             first = false;
         }''')
+
+cp_after("warp.cpp","    track_fg();",
+         "    s2ahead::render_frames.present(g_fg.by_index,g_fg.on,g_fg.index);")
+cp_after("warp.cpp","    streamline_axis.reset();",
+         "    s2ahead::render_frames.reset();")
 
 # 6. Wire events, tick, and UI in main.cpp.
 cp_after("main.cpp", '#include "cp_holo.inc"', '#include "s2_reticle.inc"')

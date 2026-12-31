@@ -28,7 +28,6 @@ static bool is_stalker2() {
 
 static bool installed = false;
 static std::atomic<bool> g_protect{false};
-static std::atomic<uint32_t> g_next_token{1};
 
 static inline bool active() {
     return !t_own_commands && g_protect.load(std::memory_order_relaxed);
@@ -78,6 +77,7 @@ static CmdState& cmd_state(command_list* cmd) {
     if (st.mode != mode) {
         st = {};
         st.mode = mode;
+        st.token = s2ahead::render_frames.capture();
     }
     return st;
 }
@@ -161,6 +161,7 @@ static void on_reset_cmd(command_list* cmd) {
     const unsigned mode = st.mode;
     st = {};
     st.mode = mode;
+    st.token = s2ahead::render_frames.capture();
 }
 
 static void on_destroy_cmd(command_list* cmd) {
@@ -229,10 +230,8 @@ static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
         if (it == g_psos.end()) return false;
         pm = it->second;
     }
-    if (!cs.token) {
-        const uint32_t rt_tok = uint32_t(s2ahead::render_marker.load(std::memory_order_acquire));
-        cs.token = rt_tok ? rt_tok : g_next_token.fetch_add(1, std::memory_order_relaxed);
-    }
+    // Do not relabel an older recording with a newer worker's marker.
+    if (!s2ahead::render_frames.owns(cs.token)) return false;
     return redirect_draw(cmd, cs, pm, cs.token, verts, instances, first, base, first_instance, indexed);
 }
 
@@ -249,7 +248,10 @@ static void tick() {
     const bool on = g_settings.s2_enhancements && g_settings.s2_reticle &&
         g_settings.enabled && !g_settings.present_mode;
     const bool prev = g_protect.exchange(on, std::memory_order_release);
-    if (prev != on) g_cmd_epoch.fetch_add(1, std::memory_order_relaxed);
+    if (prev != on) {
+        s2ahead::render_frames.enable(on);
+        g_cmd_epoch.fetch_add(1, std::memory_order_relaxed);
+    }
     const int nits = std::clamp(g_settings.s2_reticle_nits, 0, 2000);
     cp_holo::genericNits.store(nits, std::memory_order_relaxed);
     if (cp_holo::genericMode.load(std::memory_order_relaxed) != on ||
@@ -265,6 +267,7 @@ static void events(bool add) {
     if (!installed) return;
     if (!add) {
         g_protect.store(false, std::memory_order_release);
+        s2ahead::render_frames.enable(false);
         cp_holo::genericMode.store(false, std::memory_order_release);
         cp_holo::enabled.store(false, std::memory_order_release);
     }

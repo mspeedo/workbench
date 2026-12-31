@@ -2,6 +2,7 @@
 #include "s2_camera.h"
 #include "cp_engine_math.h"
 #include <limits>
+#include "s2_frames.h"
 #include <mutex>
 
 namespace r2w::s2ahead {
@@ -159,8 +160,10 @@ inline double adaptive_velocity(double d_recent,double d_prev,double short_sec,
     if (!(short_sec>0.0) || !std::isfinite(d_recent) || !std::isfinite(d_prev) ||
         !std::isfinite(age_sec) || age_sec<0.0) return 0.0;
     const double pkt=std::clamp(pkt_sec>0.0 ? pkt_sec : 0.001,0.0005,0.008);
-    const double grace=1.5*pkt;
-    const double decay_span=std::max(0.004,2.0*pkt);
+    // Allow a packet interval plus scheduling jitter. A slow mouse should
+    // not extrapolate for two more packet intervals after a missed sample.
+    const double grace=pkt+std::min(0.5*pkt,0.0005);
+    constexpr double decay_span=0.004;
     double age_conf=1.0;
     if (age_sec>grace) {
         age_conf=std::max(0.0,1.0-(age_sec-grace)/decay_span);
@@ -217,18 +220,39 @@ struct PvrPending {
             return false;
         }
         const double drift=std::abs(std::remainder(incoming_yaw-pred_yaw,360.0));
+        // A small prediction can put BOTH the original and the predicted
+        // angles inside the recoil tolerance. Only undo the nearer prediction.
+        const double original_drift=std::abs(std::remainder(incoming_yaw-orig_yaw,360.0));
         const double tol=stale ? 0.05 : 2.0;
         clear_pending=true;
-        if (drift<=tol) {
+        if (drift<=tol && drift<original_drift) {
             restored_yaw=incoming_yaw-applied.yaw/rad;
             return true;
         }
         return false;
     }
+
+    // Called with guard held. A rejected reset must never re-enter the
+    // sub-2ms repeat path. A transient access failure keeps the owner intact.
+    template<class Read, class Write>
+    bool restore(uintptr_t id,int64_t now,int64_t hz,Read read,Write write) {
+        if (!has_applied) return true;
+        double incoming=0, restored=0;
+        if (id==pcm && (!read(incoming) || !std::isfinite(incoming))) return false;
+        bool clear=false;
+        if (plan_restore(id,now,hz,incoming,restored,clear)) {
+            if (!write(restored)) return false;
+            applied={};
+            has_applied=false;
+            return true;
+        }
+        if (clear) *this={};
+        return false;
+    }
 };
 inline std::atomic<int> percent{0};
 inline std::atomic<uint64_t> marker{0};
-inline std::atomic<uint64_t> render_marker{0};
+inline s2frames::Owners render_frames;
 inline std::atomic<int64_t> drain{0};
 inline std::atomic<bool> pvr_has_applied{false};
 inline std::atomic<bool> force_z_up{false};
@@ -240,6 +264,7 @@ inline void configure(int value,int64_t now,int64_t hz) {
     if (value==percent.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> l(guard);
     tracker.active=0; tracker.streak=0; tracker.reach=0; tracker.max_corr_yaw=0;
+    pvr.lead={}; // preserve applied until the owner returns, but never replay across toggles
     observed_token.store(0,std::memory_order_relaxed);
     if (!value) drain.store(now+hz/8); // still compensate frames already handed to UE
     percent.store(value);
