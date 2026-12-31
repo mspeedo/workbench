@@ -630,6 +630,7 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                 v.pan = {now, x, y, target.fresh.marker, target.fresh_place,
                          target.fresh.to_marker_yaw, target.fresh.to_marker_pitch};
                 if(diag)diag->aimSource="current";
+                v.pan.pitch_marker = target.fresh.pitch_marker;
                 v.pan.raw_x = yaw;
                 v.pan.raw_y = pitch;
                 if (target.aim_clock && target.interval > 0) {
@@ -661,6 +662,8 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                                               target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,
                                               target.fresh_size);
                         resume_fresh_bias(v.pan,prev,cont,idle_share,target.fresh.max_bias_y);
+                        // Drop both reconciled and resumed pitch bias across a reference change.
+                        if (cont && !same_pitch_reference(v.pan, prev, first)) v.pan.bias_y = 0.f;
                         double mx = double(x), my = double(y);
                         bool covered = false;
                         if (v.pan.aim_time < now) {
@@ -873,6 +876,7 @@ warp("    if (warped) g_lw.routes.submitted(in.route, frame, qpc_now());", """  
         trace->late=warped && !clean && !submitted.fresh && !(observe && bench.mode>=6);
         if (submitted.fresh) {
             const auto& a=submitted.pan;
+            trace->pitchDelayed=a.pitch_marker!=0;
             trace->sample=a.time;trace->x=a.x;trace->y=a.y;trace->marker=a.marker;
             trace->step_x=a.step_x;trace->step_y=a.step_y;
             trace->left_x=a.remaining_yaw;trace->left_y=a.remaining_pitch;

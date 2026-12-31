@@ -12,12 +12,13 @@ Path("src/s2_ahead.h").write_text(insert("s2_ahead.h"), encoding="utf-8")
 
 # 1. Persistent settings in settings.h / settings.cpp.
 edit("settings.h", "    int cp_reticle_nits = 300;",
-     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_draw_ahead = false;\n    int s2_ahead_percent = 100;")
+     "    int cp_reticle_nits = 300;\n    bool s2_enhancements = false;\n    bool s2_reticle = false;\n    int s2_reticle_nits = 400;\n    bool s2_pitch_delay = false;\n    bool s2_draw_ahead = false;\n    int s2_ahead_percent = 100;")
 edit("settings.cpp", '    f("CyberpunkReticleNits", s.cp_reticle_nits);',
      '''    f("CyberpunkReticleNits", s.cp_reticle_nits);
     f("Stalker2Enhancements", s.s2_enhancements);
     f("Stalker2Reticle", s.s2_reticle);
     f("Stalker2ReticleNits", s.s2_reticle_nits);
+    f("Stalker2PitchDelay", s.s2_pitch_delay);
     f("Stalker2DrawAhead", s.s2_draw_ahead);
     f("Stalker2DrawAheadPercent", s.s2_ahead_percent);
     if (s.s2_ahead_percent < 1 || s.s2_ahead_percent > 150) s.s2_ahead_percent = 100;''')
@@ -178,6 +179,15 @@ cp_after("warp.cpp", "    options.smooth_picture = phase && c.character_mask;",
          "    options.unlead_s2 = true;")
 warp("                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,\n                                              target.fresh_size);",
      "                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,\n                                              target.fresh_size, target.fresh.max_bias_y);")
+warp("                target.previous = last_fresh;",
+     """                // game_target already validated camera continuity and cadence.
+                if (g_settings.s2_pitch_delay && g_settings.s2_enhancements &&
+                    s2ahead::force_z_up.load(std::memory_order_relaxed) &&
+                    g_fg.on && g_fg.by_index && g_fg.cadence.size >= 2 &&
+                    g_fg.prev_ok && g_fg.prev.base.ok && !g_fg.prev.base.ngx)
+                    previous_pitch_reference(target.fresh, p.present_index, g_fg.prev.base.t,
+                                             qpc_freq(), hooks::frame_ref);
+                target.previous = last_fresh;""")
 warp("                target.fresh = ref;",
      "                ref.max_bias_y = (p.cam.s2_prediction && s2cam::pvr_active.load(std::memory_order_relaxed)) ? 0.035f : 0.015f;\n                target.fresh = ref;")
 warp("        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&",
@@ -309,6 +319,8 @@ edit("main.cpp",
                 if (s2_preset_qpc && ms_since(s2_preset_qpc) < 8000.0) {
                     ImGui::TextColored(kGood, "Recommended S.T.A.L.K.E.R. 2 settings applied and saved.");
                 }
+                changed(ImGui::Checkbox("Compensate one-frame vertical camera delay", &s.s2_pitch_delay));
+                ImGui::SetItemTooltip("Uses the previous real frame's mouse Y reference with live input. Requires in-game FG and Fresh Mouse Sampling. Fast turns may reveal more of the screen edges.");
                 changed(ImGui::Checkbox("Draw Ahead##Stalker2", &s.s2_draw_ahead));
                 ImGui::SetItemTooltip("Predicts mouse rotation before UE5 renders so camera and weapon rotate together, shrinking warp angles and edge disocclusion. Requires Reflex markers and Follow game camera.");
                 if (s.s2_draw_ahead) {

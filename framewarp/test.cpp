@@ -15,6 +15,37 @@
 #include "src/s2_ahead.h"
 int main() {
     {
+        using namespace r2w;
+        auto lookup = [](uint32_t i, int64_t& x, int64_t& y, int64_t& t) {
+            x = 3; y = 40; t = 90;
+            return i == UINT32_MAX;
+        };
+        FreshMouse cur{100, 8, 60};
+        for (auto t : {0, 89, 100, 101}) {
+            previous_pitch_reference(cur, 0, t, 1000, lookup);
+            assert(!cur.pitch_marker && cur.y == 60);
+        }
+        previous_pitch_reference(cur, 1, 90, 1000, lookup);
+        assert(!cur.pitch_marker && cur.y == 60);
+        previous_pitch_reference(cur, 0, 90, 1000, lookup);
+        assert(cur.pitch_marker == 90 && cur.y == 40 && cur.marker == 100 && cur.x == 8);
+        float yaw, pitch;
+        for (int i = 0; i < 4; ++i) {
+            assert(fresh_rotation(cur,100+i,1000,9,60+i,1,-1,yaw,pitch));
+            assert(yaw == 1 && pitch == -20-i);
+            assert(fresh_rotation_f(cur,100+i,1000,9.5,60.5+i,1,-1,yaw,pitch));
+            assert(yaw == 1.5f && pitch == -20.5f-i);
+        }
+        PanSample prev{}, next{};
+        prev.marker=90; prev.pitch_marker=80; prev.clock_valid=true; prev.marker_y=30;
+        next.marker=100; next.pitch_marker=90;
+        assert(same_pitch_reference(next,prev,true) && same_pitch_reference(next,next,false));
+        reconcile_marker_bias(next,prev,true,true,0,40,0,-.01f,true,.001f,-.001f,4);
+        assert(next.bias_y==0);
+        next.pitch_marker=0;
+        assert(!same_pitch_reference(next,prev,true) && !same_pitch_reference(prev,next,false));
+    }
+    {
         auto& m=fw_capture::messages;
         assert(!m.active());
         m.append(1,3,"idle");

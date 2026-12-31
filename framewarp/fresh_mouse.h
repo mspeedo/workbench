@@ -12,10 +12,23 @@ struct FreshMouse {
     float group_yaw = 0, group_pitch = 0;
     float max_bias_y = 0.015f;
     bool has_group_delta = false;
+    int64_t pitch_marker = 0; // zero uses the current marker on both axes
 };
 
 inline bool fresh_marker_valid(int64_t marker, int64_t camera, int64_t now, int64_t hz) {
     return marker > 0 && marker == camera && now >= marker && now - marker <= hz / 10;
+}
+
+// Only change the cumulative Y origin. The latest input and aim clock stay live.
+template<class Lookup>
+inline void previous_pitch_reference(FreshMouse& ref, uint32_t index, int64_t previous,
+                                     int64_t hz, Lookup lookup) {
+    if (previous <= 0 || previous >= ref.marker || ref.marker - previous > hz / 10) return;
+    int64_t x = 0, y = 0, stamp = 0;
+    if (lookup(index - 1u, x, y, stamp) && stamp == previous) {
+        ref.y = y;
+        ref.pitch_marker = stamp;
+    }
 }
 
 // The first term brings the interpolated picture up to the rendered camera.
@@ -76,7 +89,13 @@ struct PanSample {
     float bias_x = 0.f, bias_y = 0.f;
     bool clock_valid = false;
     float released_x = 0.f, released_y = 0.f;
+    int64_t pitch_marker = 0;
 };
+
+inline bool same_pitch_reference(const PanSample& cur, const PanSample& prev, bool first) {
+    if (!cur.pitch_marker || !prev.pitch_marker) return cur.pitch_marker == prev.pitch_marker;
+    return cur.pitch_marker == (first ? prev.marker : prev.pitch_marker);
+}
 
 // Blend the two bounded views of this same picture, including orbit and
 // translation. Don't recursively damp the current mouse input.
@@ -214,7 +233,8 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
             return soft_clamp(bias - eps, max_bias, 0.70f);
         };
         bx = update_axis(bx, group_yaw, marker_x - prev.marker_x, sx, 0.015f);
-        by = update_axis(by, group_pitch, marker_y - prev.marker_y, sy, max_bias_y);
+        if (same_pitch_reference(cur, prev, first))
+            by = update_axis(by, group_pitch, marker_y - prev.marker_y, sy, max_bias_y);
     }
     // Gentle exponential bleed toward zero (~16-picture time constant, independent of MFG N).
     const float decay = std::pow(0.94f, 4.f / float(size));
