@@ -9,6 +9,7 @@ struct FreshMouse {
     int64_t marker = 0, x = 0, y = 0;
     float to_marker_yaw = 0, to_marker_pitch = 0;
     float group_yaw = 0, group_pitch = 0;
+    float max_bias_y = 0.015f;
     bool has_group_delta = false;
 };
 
@@ -310,5 +311,55 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
     p.last_submit = target;
     return target;
 }
+
+// Tracks the world vertical axis (1 = Y-up, 2 = Z-up) across frames without flipping
+// during steep pitches (>45 deg) or small camera roll when looking along Y or Z.
+struct UpAxisTracker {
+    int axis = 0;       // 0 = uninitialized, 1 = Y-up, 2 = Z-up
+    int pending = 0;    // candidate opposite axis accumulating sustained evidence
+    unsigned votes = 0;
+
+    int update(const float right[3], const float up[3], int forced_axis = 0) {
+        if (forced_axis == 1 || forced_axis == 2) {
+            axis = forced_axis;
+            pending = 0;
+            votes = 0;
+            return axis;
+        }
+        const float ry = std::fabs(right[1]), rz = std::fabs(right[2]);
+        const float diff = std::fabs(ry - rz);
+        const int cand = (rz < ry) ? 2 : 1;
+        if (axis == 0) {
+            if (diff >= 0.08f) axis = cand;
+            else axis = (std::fabs(up[2]) > std::fabs(up[1])) ? 2 : 1;
+            pending = 0;
+            votes = 0;
+            return axis;
+        }
+        if (diff < 0.08f) {
+            pending = 0;
+            votes = 0;
+            return axis;
+        }
+        if (cand == axis) {
+            pending = 0;
+            votes = 0;
+            return axis;
+        }
+        if (diff >= 0.15f) {
+            if (pending == cand) {
+                if (++votes >= 8) {
+                    axis = cand;
+                    pending = 0;
+                    votes = 0;
+                }
+            } else {
+                pending = cand;
+                votes = 1;
+            }
+        }
+        return axis;
+    }
+};
 
 }  // namespace r2w

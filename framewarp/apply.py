@@ -1326,15 +1326,17 @@ exec(compile(insert("cp_marker.py"), "cp_marker.py", "exec"))
 
 exec(compile(insert("stream_tags.py"), "stream_tags.py", "exec"))
 exec(compile(insert("scope_mask.py"), "scope_mask.py", "exec"))
-# Break near-zero right[1]/right[2] ties with `up` on the Streamline constants path too
-# (matching NGX) so small camera roll when facing along Y or Z doesn't flip up_axis and
-# trigger false camera cuts (frozen unwarped frames).
+# Retain established vertical axis across ambiguous orientations (steep pitch >45 deg or
+# small roll when facing along Y/Z) on the Streamline constants path, and require sustained
+# evidence before switching. Also allow S.T.A.L.K.E.R. 2 enhancements to force Z-up directly.
+edit("hooks.cpp",
+     '#include "warp.h"',
+     '#include "warp.h"\n#include "fresh_mouse.h"')
 edit("hooks.cpp",
      "        // The world's up axis is the one the camera's right vector has (almost) none of.\n"
      "        const int axis = std::fabs(right[2]) < std::fabs(right[1]) ? 2 : 1;",
-     "        // Break near-zero right[1]/right[2] ties with `up` (matching the NGX path) so small\n"
-     "        // camera roll while looking along Y or Z never swaps vertical axes or triggers false cuts.\n"
-     "        const float ry = std::fabs(right[1]), rz = std::fabs(right[2]);\n"
-     "        const int axis = std::fabs(ry - rz) < 0.08f ? (std::fabs(up[2]) > std::fabs(up[1]) ? 2 : 1) : (rz < ry ? 2 : 1);")
+     "        static UpAxisTracker s_sl_up_axis;\n"
+     "        const int forced_axis = s2ahead::force_z_up.load(std::memory_order_relaxed) ? 2 : 0;\n"
+     "        const int axis = s_sl_up_axis.update(right, up, forced_axis);")
 
 exec(compile(insert("stalker2.py"), "stalker2.py", "exec"))

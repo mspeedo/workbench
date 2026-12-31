@@ -229,7 +229,10 @@ static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
         if (it == g_psos.end()) return false;
         pm = it->second;
     }
-    if (!cs.token) cs.token = g_next_token.fetch_add(1, std::memory_order_relaxed);
+    if (!cs.token) {
+        const uint32_t rt_tok = uint32_t(s2ahead::render_marker.load(std::memory_order_acquire));
+        cs.token = rt_tok ? rt_tok : g_next_token.fetch_add(1, std::memory_order_relaxed);
+    }
     return redirect_draw(cmd, cs, pm, cs.token, verts, instances, first, base, first_instance, indexed);
 }
 
@@ -243,12 +246,12 @@ static bool on_draw_indexed(command_list* cmd, uint32_t idx, uint32_t inst, uint
 
 static void tick() {
     if (!installed) return;
-    const bool want = g_settings.s2_enhancements && g_settings.s2_reticle;
-    const bool prev = g_protect.exchange(want, std::memory_order_release);
-    if (prev != want) g_cmd_epoch.fetch_add(1, std::memory_order_relaxed);
+    const bool on = g_settings.s2_enhancements && g_settings.s2_reticle &&
+        g_settings.enabled && !g_settings.present_mode;
+    const bool prev = g_protect.exchange(on, std::memory_order_release);
+    if (prev != on) g_cmd_epoch.fetch_add(1, std::memory_order_relaxed);
     const int nits = std::clamp(g_settings.s2_reticle_nits, 0, 2000);
     cp_holo::genericNits.store(nits, std::memory_order_relaxed);
-    const bool on = want && g_settings.enabled && !g_settings.present_mode;
     if (cp_holo::genericMode.load(std::memory_order_relaxed) != on ||
         cp_holo::enabled.load(std::memory_order_relaxed) != on) {
         cp_holo::heartbeat = 0;

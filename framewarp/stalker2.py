@@ -41,12 +41,36 @@ cp_after("cp_holo.h",
         }
     }
 }''',
-'''inline void pickLatest(Ref (&layers)[2]){
+'''inline void pickCoherent(uint32_t token,bool by_index,Ref (&layers)[2]){
     std::lock_guard<std::mutex> l(lock);
+    layers[0].reset(); layers[1].reset();
+    if(by_index){
+        for(unsigned plane=0;plane<2;++plane){
+            for(const auto& r:pool[plane]){
+                if(r && r->index==token && r->submitted && ms_since(r->stamp)<120.){
+                    layers[plane]=r;
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    // Non-indexed fallback: select the single newest submitted source-frame index
+    // within 25 ms and only return planes sharing that exact same index.
+    uint32_t best_index=0;
+    int64_t best_stamp=0;
     for(unsigned plane=0;plane<2;++plane){
-        layers[plane].reset();
         for(const auto& r:pool[plane]){
-            if(r && r->submitted && ms_since(r->stamp)<60.){
+            if(r && r->submitted && ms_since(r->stamp)<25. && r->stamp>best_stamp){
+                best_stamp=r->stamp;
+                best_index=r->index;
+            }
+        }
+    }
+    if(!best_stamp) return;
+    for(unsigned plane=0;plane<2;++plane){
+        for(const auto& r:pool[plane]){
+            if(r && r->submitted && r->index==best_index && ms_since(r->stamp)<25.){
                 if(!layers[plane] || r->stamp>layers[plane]->stamp) layers[plane]=r;
             }
         }
@@ -118,8 +142,9 @@ edit("warp.cpp",
     const bool sightGeneric=cp_holo::genericMode.load(std::memory_order_relaxed) && !f.cp_active;
     const bool sightAvailable=sightOn && ((f.cp_active && p.by_index) || sightGeneric) && !big_ui && ensureSightPipeline(bbd.Format);
     if(sightAvailable){
-        if(sightGeneric) cp_holo::pickLatest(s.holo);
-        else cp_holo::pick(p.present_index-(p.generated?1u:0u),s.holo);
+        const uint32_t token=p.present_index-(p.generated?1u:0u);
+        if(sightGeneric) cp_holo::pickCoherent(token,p.by_index,s.holo);
+        else cp_holo::pick(token,s.holo);
         for(unsigned i=0;i<2;++i){
             auto& layer=s.holo[i];
             if(!layer)continue;
@@ -156,8 +181,11 @@ for unit in ("main.cpp", "warp.cpp", "hooks.cpp"):
 edit("hooks.cpp", "void poll() {", insert("s2_camera.inc") + "\nvoid poll() {\n    camera_probe::poll_camera();")
 cp_after("hooks.cpp", "        r.frame.store(frame, std::memory_order_release);",
          "        s2ahead::marker.store(frame, std::memory_order_release);")
+edit("hooks.cpp", "    } else if (type == kPresentStart) {",
+     "    } else if (type == 2) {\n        s2ahead::render_marker.store(frame, std::memory_order_release);\n    } else if (type == kPresentStart) {")
 edit("hooks.cpp", "    camera::on_constants(c);\n\n    static std::atomic<int> logged{0};",
-'''    const bool s2_predict = s2ahead::percent.load(std::memory_order_relaxed) || c.qpc < s2ahead::drain.load();
+'''    if (c.has_index) s2ahead::render_marker.store(c.index, std::memory_order_release);
+    const bool s2_predict = s2ahead::percent.load(std::memory_order_relaxed) || c.qpc < s2ahead::drain.load();
     if (s2_predict && c.has_index && c.orientation_ok && std::isfinite(proj[0]) && std::abs(proj[0]) > 0.05f) {
         constexpr double degrees = 57.29577951308232;
         const double yaw = degrees * std::atan2(double(c.fwd[1]), double(c.fwd[0]));
@@ -194,7 +222,9 @@ cp_after("camera.cpp", "    r.pitch = s.pitch - base.pitch;",
 cp_after("warp.cpp", "    options.smooth_picture = phase && c.character_mask;",
          "    options.unlead_s2 = true;")
 warp("                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,\n                                              target.fresh_size);",
-     "                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,\n                                              target.fresh_size, s2cam::pvr_active.load(std::memory_order_relaxed) ? 0.035f : 0.015f);")
+     "                                              target.fresh.has_group_delta, c.yaw_per_count, c.pitch_per_count,\n                                              target.fresh_size, target.fresh.max_bias_y);")
+warp("                target.fresh = ref;",
+     "                ref.max_bias_y = (p.cam.s2_prediction && s2cam::pvr_active.load(std::memory_order_relaxed)) ? 0.035f : 0.015f;\n                target.fresh = ref;")
 warp("        if (g_settings.fg_fresh_mouse && target.follow && !cam.direct && cam.extra_yaw == 0 &&",
      "        if (g_settings.fg_fresh_mouse && !p.cam.s2_held && target.follow && !cam.direct && cam.extra_yaw == 0 &&")
 edit("warp.cpp",
@@ -211,9 +241,13 @@ cp_after("warp.cpp", "    if (warped) cp_engine::note_warp_active(qpc_now(), (p.
         p.cam.s2_prediction && !p.cam.ngx && (!g_fg.on || g_fg.cadence.original()) &&
         cam.orbit == 0 && (!g_settings.sens_auto || camera::measured().yaw_ok)) {
         const auto when = qpc_now();
+        const double tan_y = std::tan(double(cam.vfov) * 0.5);
+        const double tan_x = tan_y * double(cam.aspect);
+        const auto lim = fresh_turn_limits(g_settings.fg_rotation_limit, true);
+        const double corr_yaw = std::min<double>(double(cam.max_angle), double(lim.yaw) * 2.0 * tan_x / (1.0 + tan_x * tan_x));
         std::lock_guard<std::mutex> lock(s2ahead::guard);
         s2ahead::tracker.presented(when, qpc_ms(when - p.cam.cp_handed_qpc) * .001,
-                                   cam.yaw_per_count, cam.pitch_per_count);
+                                   cam.yaw_per_count, cam.pitch_per_count, corr_yaw);
     }''')
 warp("        const uint32_t batch = first && g_settings.fg_support ? camera::batch_size(g_fg.index, qpc_now()) : 0;", "")
 warp("        const bool first = !cadence.have_index || g_fg.index != cadence.index;",
@@ -232,7 +266,10 @@ cp_after("main.cpp", "            cp_sight::events(true);", "            s2_reti
 cp_after("main.cpp", "            cp_sight::events(false);", "            s2_reticle::events(false);")
 cp_after("main.cpp", "    cp_sight::tick();", "    s2_reticle::tick();")
 cp_after("main.cpp", "    f8_down = down;",
-'''    const bool s2_ahead = g_settings.enabled && s2_reticle::is_stalker2() && g_settings.s2_enhancements &&
+'''    const bool s2_zup = g_settings.enabled && s2_reticle::is_stalker2() && g_settings.s2_enhancements;
+    if (s2_zup != s2ahead::force_z_up.load(std::memory_order_relaxed))
+        s2ahead::force_z_up.store(s2_zup, std::memory_order_relaxed);
+    const bool s2_ahead = s2_zup &&
         g_settings.s2_draw_ahead && !g_settings.present_mode && game_in_foreground() && g_settings.use_markers &&
         g_settings.follow_game_camera && !g_settings.test_yaw && !g_settings.debug_view;
     s2ahead::configure(s2_ahead ? g_settings.s2_ahead_percent : 0, qpc_now(), qpc_freq());

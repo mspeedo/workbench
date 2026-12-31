@@ -1,6 +1,7 @@
 #pragma once
 #include "s2_camera.h"
 #include "cp_engine_math.h"
+#include <limits>
 #include <mutex>
 
 namespace r2w::s2ahead {
@@ -60,7 +61,7 @@ struct Tracker {
     uint32_t last=0;
     unsigned streak=0, turns=0, misses=0;
     int64_t active=0, last_pose=0;
-    double reach=0, sx=0, sy=0;
+    double reach=0, sx=0, sy=0, max_corr_yaw=0;
     s2cam::View previous{};
     Gain zx{},zy{};
     double widest=0, zoom=0;
@@ -85,11 +86,12 @@ struct Tracker {
         }
         h.zoom_x=zx.value; h.zoom_y=zy.value;
     }
-    void presented(int64_t now,double elapsed,double x,double y) {
+    void presented(int64_t now,double elapsed,double x,double y,double corr_yaw_rad=0) {
         if (elapsed>=0.001 && elapsed<=0.060 && std::isfinite(x) && std::isfinite(y)) {
             if (!reach) reach=elapsed;
             else if (elapsed<=1.8*reach) reach+=0.15*(elapsed-reach);
             sx=x; sy=y; active=now;
+            if (corr_yaw_rad>0 && std::isfinite(corr_yaw_rad)) max_corr_yaw=corr_yaw_rad;
         }
     }
     bool can_predict(int64_t now,int64_t hz,double pitch) const {
@@ -109,7 +111,7 @@ struct Tracker {
         for (int i=0;i<3;++i) if (std::abs(v.xyz[i]-previous.xyz[i])>300) return false;
         return true;
     }
-    Lead predict(double share,double pitch,double dx,double dy,double vx,double vy) const {
+    Lead predict(double share,double pitch,double dx,double dy,double vx,double vy,double confidence=1.0) const {
         Lead p;
         if (!(share>0 && share<=1.5) || std::abs(dx)>500 || std::abs(dy)>500 ||
             !std::isfinite(vx) || !std::isfinite(vy) || std::abs(pitch)>79) return p;
@@ -117,7 +119,12 @@ struct Tracker {
             vx,vy,sx,sy,0,0,pitch*rad,p.yaw,p.pitch);
         const double magnitude=std::hypot(p.yaw,p.pitch);
         if (!std::isfinite(magnitude)) return {};
-        if (magnitude>15*rad) { p.yaw*=15*rad/magnitude; p.pitch*=15*rad/magnitude; }
+        double cap=15*rad;
+        if (max_corr_yaw>0 && std::isfinite(max_corr_yaw)) {
+            const double c=std::clamp(confidence,0.0,1.0);
+            cap=std::min(cap,max_corr_yaw*(1.0+3.5*c));
+        }
+        if (magnitude>cap) { p.yaw*=cap/magnitude; p.pitch*=cap/magnitude; }
         const double max_up=(84.0-pitch)*rad, max_dn=(-84.0-pitch)*rad;
         p.pitch=std::clamp(p.pitch,max_dn,max_up);
         return p;
@@ -144,17 +151,87 @@ struct Tracker {
         return &h;
     }
 };
+// Adaptive velocity & prediction confidence from two adjacent short windows and packet age.
+// Preserves full velocity on constant-speed turns; drops rapidly on stops, deceleration, and reversals.
+inline double adaptive_velocity(double d_recent,double d_prev,double short_sec,
+                                double age_sec,double pkt_sec,double& confidence) {
+    confidence=0.0;
+    if (!(short_sec>0.0) || !std::isfinite(d_recent) || !std::isfinite(d_prev) ||
+        !std::isfinite(age_sec) || age_sec<0.0) return 0.0;
+    const double pkt=std::clamp(pkt_sec>0.0 ? pkt_sec : 0.001,0.0005,0.008);
+    const double grace=1.5*pkt;
+    const double decay_span=std::max(0.004,2.0*pkt);
+    double age_conf=1.0;
+    if (age_sec>grace) {
+        age_conf=std::max(0.0,1.0-(age_sec-grace)/decay_span);
+        if (age_conf<=0.0) return 0.0;
+    }
+    if (std::abs(d_recent+d_prev)<2.0 || std::abs(d_recent)<1.0) return 0.0;
+    if (d_recent*d_prev<0.0 && std::abs(d_prev)>=1.0) return 0.0;
+    const double v_recent=d_recent/short_sec;
+    const double v_prev=d_prev/short_sec;
+    double vel=0.5*(v_recent+v_prev);
+    double motion_conf=1.0;
+    const double ar=std::abs(v_recent), ap=std::abs(v_prev);
+    if (ap>1e-6) {
+        if (ar<ap) {
+            vel=v_recent;
+            motion_conf=std::clamp(ar/ap,0.0,1.0);
+        } else if (ar>ap*1.5) {
+            motion_conf=std::clamp(ap/ar+0.35,0.45,1.0);
+        }
+    } else {
+        vel=v_recent;
+        motion_conf=0.5;
+    }
+    confidence=age_conf*motion_conf;
+    return vel*confidence;
+}
 struct PvrPending {
     uintptr_t pcm=0;
     uint32_t token=0;
-    int64_t stamp=0, mx=0, my=0;
+    int64_t stamp=0;
+    double orig_yaw=0.0, pred_yaw=0.0;
     Lead lead{};
     Lead applied{};
+    bool has_applied=false;
+
+    // Plan safe restoration of OutViewRotation.Yaw before original_pvr runs.
+    // Returns true if restored_yaw should be written; sets clear_pending when pending
+    // state should be cleared. Preserves pending state across unrelated camera manager calls.
+    bool plan_restore(uintptr_t id,int64_t now,int64_t hz,double incoming_yaw,
+                      double& restored_yaw,bool& clear_pending) const {
+        restored_yaw=incoming_yaw;
+        clear_pending=false;
+        if (!has_applied || applied.yaw==0.0) {
+            clear_pending=true;
+            return false;
+        }
+        const bool stale=!hz || now<stamp || (now-stamp)>hz/2;
+        if (id!=pcm) {
+            if (stale) clear_pending=true;
+            return false;
+        }
+        if (!std::isfinite(incoming_yaw)) {
+            clear_pending=true;
+            return false;
+        }
+        const double drift=std::abs(std::remainder(incoming_yaw-pred_yaw,360.0));
+        const double tol=stale ? 0.05 : 2.0;
+        clear_pending=true;
+        if (drift<=tol) {
+            restored_yaw=incoming_yaw-applied.yaw/rad;
+            return true;
+        }
+        return false;
+    }
 };
 inline std::atomic<int> percent{0};
 inline std::atomic<uint64_t> marker{0};
+inline std::atomic<uint64_t> render_marker{0};
 inline std::atomic<int64_t> drain{0};
 inline std::atomic<bool> pvr_has_applied{false};
+inline std::atomic<bool> force_z_up{false};
 inline std::atomic<uint32_t> observed_token{0};
 inline std::mutex guard;
 inline Tracker tracker;
@@ -162,7 +239,7 @@ inline PvrPending pvr;
 inline void configure(int value,int64_t now,int64_t hz) {
     if (value==percent.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> l(guard);
-    tracker.active=0; tracker.streak=0; tracker.reach=0;
+    tracker.active=0; tracker.streak=0; tracker.reach=0; tracker.max_corr_yaw=0;
     observed_token.store(0,std::memory_order_relaxed);
     if (!value) drain.store(now+hz/8); // still compensate frames already handed to UE
     percent.store(value);

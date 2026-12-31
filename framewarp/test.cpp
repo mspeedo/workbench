@@ -988,6 +988,133 @@ int main() {
         enc.observe(enc.epoch, 8, true);  // out-of-range variant invalidates cache
         assert(enc.begin(4, true) == 255);
     }
+
+    // Peer-review regression tests (Findings 1, 2, 3, 4).
+    {
+        // Finding 1: UpAxisTracker must not flip Z-up -> Y-up at 60 deg pitch across headings 85..95 deg.
+        r2w::UpAxisTracker uat{};
+        constexpr double kD2R = 3.14159265358979323846 / 180.0;
+        const double pitch = 60.0 * kD2R;
+        for (int hdeg : {85, 86, 88, 90, 92, 94, 95}) {
+            const double h = hdeg * kD2R;
+            // Z-up camera: fwd=(cos(p)*cos(h), cos(p)*sin(h), sin(p)), right=(sin(h), -cos(h), 0)
+            const float right[3] = {float(std::sin(h)), float(-std::cos(h)), 0.0f};
+            const float up[3] = {float(-std::sin(pitch) * std::cos(h)),
+                                 float(-std::sin(pitch) * std::sin(h)),
+                                 float(std::cos(pitch))};
+            assert(uat.update(right, up) == 2);
+        }
+        // Small roll while facing North must also retain Z-up.
+        {
+            const float right[3] = {-1.0f, 0.007f, -0.008f};
+            const float up[3] = {0.0f, -0.12f, 0.992f};
+            assert(uat.update(right, up) == 2);
+        }
+        // Y-up camera at 60 deg pitch retains Y-up across ambiguous heading.
+        {
+            r2w::UpAxisTracker yup{};
+            const float r_clear[3] = {0.7f, 0.0f, 0.714f};
+            const float u_clear[3] = {0.0f, 0.5f, -0.866f};
+            assert(yup.update(r_clear, u_clear) == 1);
+            const float r_ambig[3] = {1.0f, 0.0f, 0.02f};
+            assert(yup.update(r_ambig, u_clear) == 1);
+        }
+        // Forced Z-up (S.T.A.L.K.E.R. 2 enhancements active) locks Z-up even on frame 0 at 60 deg pitch.
+        {
+            r2w::UpAxisTracker s2u{};
+            const float r_north[3] = {1.0f, 0.0f, 0.0f};
+            const float u_steep[3] = {0.0f, -0.866f, 0.5f};
+            assert(s2u.update(r_north, u_steep, 2) == 2);
+        }
+
+        // Finding 2: PvrPending::plan_restore handles resets, unrelated camera managers, and 360-deg wrap.
+        {
+            constexpr int64_t hz = 10000000;
+            r2w::s2ahead::PvrPending p{};
+            p.pcm = 0x1000;
+            p.stamp = hz;
+            p.orig_yaw = 30.0;
+            p.pred_yaw = 35.0;
+            p.applied = {5.0 * r2w::s2ahead::rad, 0.0};
+            p.has_applied = true;
+
+            // External reset to 100 deg: must NOT subtract 5 deg (must not return 95 deg).
+            double out_yaw = 0.0;
+            bool clear = false;
+            assert(!p.plan_restore(0x1000, hz + hz / 60, hz, 100.0, out_yaw, clear));
+            assert(clear && out_yaw == 100.0);
+
+            // Unrelated camera manager: must NOT clear owner's pending restoration while fresh.
+            assert(!p.plan_restore(0x2000, hz + hz / 500, hz, 10.0, out_yaw, clear));
+            assert(!clear);
+            // Owner arrives next with predicted 35 deg (plus 0.3 deg recoil): restores to 30.3 deg.
+            assert(p.plan_restore(0x1000, hz + hz / 60, hz, 35.3, out_yaw, clear));
+            assert(clear && std::fabs(out_yaw - 30.3) < 1e-9);
+
+            // 360-degree wrap: orig=358, lead=+5 -> pred=363, UE wraps incoming to 3.0 -> restores to -2.0.
+            p.orig_yaw = 358.0;
+            p.pred_yaw = 363.0;
+            assert(p.plan_restore(0x1000, hz + hz / 60, hz, 3.0, out_yaw, clear));
+            assert(clear && std::fabs(std::remainder(out_yaw - 358.0, 360.0)) < 1e-9);
+        }
+
+        // Finding 3: Per-picture max_bias_y defaults to 0.015f and only elevates when explicitly passed.
+        {
+            r2w::FreshMouse fm{};
+            assert(std::fabs(fm.max_bias_y - 0.015f) < 1e-9f);
+            r2w::PanSample cur{};
+            cur.clock_valid = true;
+            cur.marker = 1000;
+            const float sy = -0.0007f;
+            for (int i = 0; i < 20; ++i) {
+                r2w::PanSample nxt{};
+                nxt.clock_valid = true;
+                nxt.marker = cur.marker + 1000;
+                r2w::reconcile_marker_bias(nxt, cur, true, true, 0, cur.marker_y + 10, 0.f, 0.f, true, 0.0009f, sy, 4, fm.max_bias_y);
+                assert(std::fabs(nxt.bias_y) <= 0.015f);
+                cur = nxt;
+            }
+            r2w::PanSample s2cur{};
+            s2cur.clock_valid = true;
+            s2cur.marker = 1000;
+            for (int i = 0; i < 20; ++i) {
+                r2w::PanSample nxt{};
+                nxt.clock_valid = true;
+                nxt.marker = s2cur.marker + 1000;
+                r2w::reconcile_marker_bias(nxt, s2cur, true, true, 0, s2cur.marker_y + 10, 0.f, 0.f, true, 0.0009f, sy, 4, 0.035f);
+                assert(std::fabs(nxt.bias_y) <= 0.035f);
+                s2cur = nxt;
+            }
+            assert(std::fabs(s2cur.bias_y) > 0.020f);
+        }
+
+        // Finding 4: Adaptive velocity & correction-capacity-aware Draw Ahead cap.
+        {
+            double conf = 0.0;
+            // Constant-speed turn: confidence = 1.0, full velocity preserved.
+            const double v_steady = r2w::s2ahead::adaptive_velocity(10.0, 10.0, 0.004, 0.0005, 0.001, conf);
+            assert(std::fabs(conf - 1.0) < 1e-9 && std::fabs(v_steady - 2500.0) < 1e-6);
+            // Sudden stop (6 ms packet age at 1000 Hz): velocity drops to 0.
+            const double v_stop = r2w::s2ahead::adaptive_velocity(10.0, 10.0, 0.004, 0.006, 0.001, conf);
+            assert(conf == 0.0 && v_stop == 0.0);
+            // Direction reversal: velocity drops to 0 immediately.
+            const double v_rev = r2w::s2ahead::adaptive_velocity(-4.0, 12.0, 0.004, 0.0005, 0.001, conf);
+            assert(conf == 0.0 && v_rev == 0.0);
+            // Deceleration: confidence scales down (5/20 = 0.25) and velocity shrinks rapidly.
+            const double v_dec = r2w::s2ahead::adaptive_velocity(5.0, 20.0, 0.004, 0.0005, 0.001, conf);
+            assert(std::fabs(conf - 0.25) < 1e-9 && std::fabs(v_dec - 1250.0 * 0.25) < 1e-6);
+
+            // Correction-capacity-aware cap tightens when confidence is low.
+            r2w::s2ahead::Tracker tr{};
+            const double corr = 2.45 * r2w::s2ahead::rad;
+            tr.presented(1000000, 0.025, 0.001, -0.001, corr);
+            const auto lead_hi = tr.predict(1.0, 0.0, 0.0, 0.0, 15000.0, 0.0, 1.0);
+            const auto lead_lo = tr.predict(1.0, 0.0, 0.0, 0.0, 15000.0, 0.0, 0.2);
+            assert(std::fabs(lead_hi.yaw) <= corr * 4.5 + 1e-6);
+            assert(std::fabs(lead_lo.yaw) <= corr * 1.7 + 1e-6);
+            assert(std::fabs(lead_lo.yaw) < std::fabs(lead_hi.yaw));
+        }
+    }
 }
 
 

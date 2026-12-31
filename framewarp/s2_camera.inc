@@ -31,35 +31,47 @@ bool return_rotation(void* out, const s2cam::View& v, s2ahead::Lead lead) {
     return write_rot2(static_cast<unsigned char*>(out) + offsetof(s2cam::View, pitch), rotation);
 }
 
-void read_mouse_vel(int64_t now, int64_t hz, int64_t& x, int64_t& y, double& vx, double& vy) {
-    x = 0; y = 0; vx = 0; vy = 0;
+void read_mouse_vel(int64_t now, int64_t hz, int64_t& x, int64_t& y,
+                    double& vx, double& vy, double& conf_x, double& conf_y) {
+    x = 0; y = 0; vx = 0; vy = 0; conf_x = 0; conf_y = 0;
     const auto ev = g_input.read(x, y);
-    const int64_t win = std::max<int64_t>(1, hz * 8 / 1000);
-    const auto hold = std::max<int64_t>(hz * 12 / 1000, int64_t(camera::mouse_packet_period_qpc() * 2.0));
-    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    if (ev > 0 && ev <= now && now - ev <= hold &&
-        camera::mouse_at_f(ev, x1, y1) && camera::mouse_at_f(ev - win, x0, y0)) {
-        const double dx = x1 - x0, dy = y1 - y0;
-        if (std::abs(dx) >= 2.0) vx = dx * double(hz) / win;
-        if (std::abs(dy) >= 2.0) vy = dy * double(hz) / win;
-    }
+    if (ev <= 0 || ev > now || hz <= 0) return;
+    const int64_t short_ticks = std::max<int64_t>(1, hz * 4 / 1000);
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    if (!camera::mouse_at_f(ev, x2, y2) ||
+        !camera::mouse_at_f(ev - short_ticks, x1, y1) ||
+        !camera::mouse_at_f(ev - 2 * short_ticks, x0, y0)) return;
+    const double short_sec = double(short_ticks) / double(hz);
+    const double age_sec = double(now - ev) / double(hz);
+    const double pkt_sec = camera::mouse_packet_period_qpc() / double(hz);
+    vx = s2ahead::adaptive_velocity(x2 - x1, x1 - x0, short_sec, age_sec, pkt_sec, conf_x);
+    vy = s2ahead::adaptive_velocity(y2 - y1, y1 - y0, short_sec, age_sec, pkt_sec, conf_y);
 }
 
 void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     namespace a = s2ahead;
     const auto id = reinterpret_cast<uintptr_t>(pcm);
-    // 1. Always undo any previously applied yaw lead before UE processes new mouse input.
-    //    Pitch is intentionally untouched here: S.T.A.L.K.E.R. 2 applies ControlRotation.Pitch
-    //    to the camera rig one frame late (via AnimInstance), so FrameWarp handles pitch directly.
+    const int64_t hz = qpc_freq(), now = qpc_now();
+    // 1. Safely undo any previously applied yaw lead before UE processes new mouse input.
+    //    Validates owner, staleness, and incoming rotation (handling 360° wrap and external resets).
+    //    Pitch is intentionally untouched: S.T.A.L.K.E.R. 2 applies ControlRotation.Pitch 1 frame late.
     if (a::pvr_has_applied.load(std::memory_order_relaxed) && out_rot) {
         std::lock_guard<std::mutex> l(a::guard);
-        if (a::pvr.applied.yaw != 0) {
-            double yaw = 0;
-            if (a::pvr.pcm == id && safe_read(out_rot + 1, &yaw, sizeof(yaw)) && std::isfinite(yaw))
-                write_rot1(out_rot + 1, yaw - a::pvr.applied.yaw / a::rad);
-            a::pvr.applied = {};
+        double yaw = std::numeric_limits<double>::quiet_NaN();
+        if (a::pvr.pcm == id) {
+            double read_yaw = 0;
+            if (safe_read(out_rot + 1, &read_yaw, sizeof(read_yaw))) yaw = read_yaw;
         }
-        a::pvr_has_applied.store(false, std::memory_order_relaxed);
+        double restored = yaw;
+        bool clear_pending = false;
+        if (a::pvr.plan_restore(id, now, hz, yaw, restored, clear_pending)) {
+            write_rot1(out_rot + 1, restored);
+        }
+        if (clear_pending) {
+            a::pvr.applied = {};
+            a::pvr.has_applied = false;
+            a::pvr_has_applied.store(false, std::memory_order_relaxed);
+        }
     }
 
     original_pvr(pcm, dt, out_rot, out_delta);
@@ -71,15 +83,21 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     double rot[3]{};
     if (!safe_read(out_rot, rot, sizeof(rot)) || !std::isfinite(rot[0]) || !std::isfinite(rot[1])) return;
     const double raw_pitch = std::remainder(rot[0], 360.0);
-    const int64_t hz = qpc_freq(), now = qpc_now();
+    const int64_t apply_now = qpc_now();
 
     std::lock_guard<std::mutex> l(a::guard);
     if (!a::percent.load()) return;
+    // Never let an unrelated camera manager clobber an active pending restoration for the main camera.
+    if (a::pvr.has_applied && a::pvr.pcm != id) return;
     // Deduplicate repeat calls within the same UE tick (<2 ms) without depending on Reflex marker timing.
-    if (a::pvr.pcm == id && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 500) {
+    if (a::pvr.pcm == id && apply_now >= a::pvr.stamp && apply_now - a::pvr.stamp < hz / 500) {
         if (a::pvr.lead.yaw != 0) {
-            if (write_rot1(out_rot + 1, rot[1] + a::pvr.lead.yaw / a::rad)) {
+            const double pred_yaw = rot[1] + a::pvr.lead.yaw / a::rad;
+            if (write_rot1(out_rot + 1, pred_yaw)) {
+                a::pvr.orig_yaw = rot[1];
+                a::pvr.pred_yaw = pred_yaw;
                 a::pvr.applied = a::pvr.lead;
+                a::pvr.has_applied = true;
                 a::pvr_has_applied.store(true, std::memory_order_relaxed);
             }
         }
@@ -87,19 +105,22 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
     }
 
     a::Lead lead{};
-    if (a::tracker.can_predict(now, hz, raw_pitch) && camera::follows_mouse() == 1) {
+    if (a::tracker.can_predict(apply_now, hz, raw_pitch) && camera::follows_mouse() == 1) {
         int64_t x = 0, y = 0;
-        double vx = 0, vy = 0;
-        read_mouse_vel(now, hz, x, y, vx, vy);
+        double vx = 0, vy = 0, cx = 0, cy = 0;
+        read_mouse_vel(apply_now, hz, x, y, vx, vy, cx, cy);
         // original_pvr already applied this tick's OutDeltaRot; do not double-count unread counts.
         // Yaw-only in ProcessViewRotation (pitch is 1-frame lagged in S.T.A.L.K.E.R. 2's AnimBP).
-        lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, 0.0);
+        lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, 0.0, cx);
         lead.pitch = 0.0;
     }
-    a::pvr = {id, 0, now, 0, 0, lead, {}};
+    a::pvr = {id, 0, apply_now, rot[1], rot[1], lead, {}, false};
     if (lead.yaw != 0) {
-        if (write_rot1(out_rot + 1, rot[1] + lead.yaw / a::rad)) {
+        const double pred_yaw = rot[1] + lead.yaw / a::rad;
+        if (write_rot1(out_rot + 1, pred_yaw)) {
+            a::pvr.pred_yaw = pred_yaw;
             a::pvr.applied = lead;
+            a::pvr.has_applied = true;
             a::pvr_has_applied.store(true, std::memory_order_relaxed);
         } else {
             a::pvr.lead = {};
@@ -132,7 +153,8 @@ void observe_pvr_view(void* component, const s2cam::Sample& s) {
 
     // Always report the exact lead currently sitting in UE5's ControlRotation (a::pvr.applied),
     // regardless of whether ProcessViewRotation ran before or after SIMULATION_START.
-    const a::Lead lead = (now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10) ? a::pvr.applied : a::Lead{};
+    const a::Lead lead = (a::pvr.has_applied && now >= a::pvr.stamp && now - a::pvr.stamp < hz / 10)
+        ? a::pvr.applied : a::Lead{};
     s2cam::View raw = s.pose;
     if (lead.yaw != 0 || lead.pitch != 0) {
         raw.pitch -= lead.pitch / a::rad;
@@ -174,9 +196,10 @@ void predict_view(void* component, void* out, const s2cam::Sample& s) {
     h.held = tracker.held(h);
     if (!tracker.eligible(h, hz) || camera::follows_mouse() != 1) return;
     int64_t x = 0, y = 0;
-    double vx = 0, vy = 0;
-    read_mouse_vel(now, hz, x, y, vx, vy);
-    h.lead = tracker.predict(amount * .01, s.pose.pitch, double(x) - double(mx), double(y) - double(my), vx, vy);
+    double vx = 0, vy = 0, cx = 0, cy = 0;
+    read_mouse_vel(now, hz, x, y, vx, vy, cx, cy);
+    h.lead = tracker.predict(amount * .01, s.pose.pitch, double(x) - double(mx), double(y) - double(my),
+                             vx, vy, std::max(cx, cy));
     if (h.turned() && !return_rotation(out, s.pose, h.lead)) h.lead = {};
 }
 
