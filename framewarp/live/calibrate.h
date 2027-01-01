@@ -4,6 +4,19 @@
 #include <cmath>
 
 namespace fw_engine {
+// Zoom and other camera motion can make both estimates poor. Keep the
+// learned delay until the alternative wins with the same confidence.
+constexpr uint32_t select_delay(const Profile& p, uint32_t delayed, float error_now, float error_old) {
+    const float candidate=delayed ? error_now : error_old;
+    const float current=delayed ? error_old : error_now;
+    return candidate<p.max_error && candidate<p.separation*current ? 1u-delayed : delayed;
+}
+
+static_assert(select_delay(generic,1,.598f,.301f)==1); // Both estimates poor during zoom.
+static_assert(select_delay(generic,1,.08f,.09f)==1);   // Too close to distinguish.
+static_assert(select_delay(generic,1,.01f,.60f)==0);
+static_assert(select_delay(generic,0,.60f,.01f)==1);
+
 // Compare camera displacement against two hypotheses in radians. Constant
 // speed and quiet axes contain no timing information. Bound any single vote.
 inline void observe_axis(FWAxis& a, const Profile& p, float input, float camera, bool adjacent) {
@@ -22,8 +35,7 @@ inline void observe_axis(FWAxis& a, const Profile& p, float input, float camera,
     a.error_now+=gain*(error(input)-a.error_now);
     a.error_old+=gain*(error(prior)-a.error_old);
     if (a.votes<p.minimum) return;
-    if (a.error_old<p.max_error && a.error_old<p.separation*a.error_now) a.delayed=1;
-    else if (a.error_old>p.max_error*1.5f || a.error_old>.65f*a.error_now) a.delayed=0;
+    a.delayed=select_delay(p,a.delayed,a.error_now,a.error_old);
 }
 
 // A token alone can repeat across swapchains, pauses and 32-bit wrap.
