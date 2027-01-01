@@ -16,7 +16,7 @@ def blit_source():
     a=src.index("constexpr const char* kBlit =")
     return src[a:src.index(')hlsl";',a)+7]
 plain=blit_source()
-edit("shaders.h","float3 srgb_to_linear(float3 c)",insert("cp_holo.hlsl")+"\nfloat3 srgb_to_linear(float3 c)")
+edit("shaders.h","float3 srgb_to_linear(float3 c)","// FW_SIGHT_BEGIN\n"+insert("cp_holo.hlsl")+"\n// FW_SIGHT_END\nfloat3 srgb_to_linear(float3 c)")
 edit("shaders.h","    float4 c = warped.Load(p);\n    c.rgb = edge_smear(p.xy, c.rgb);",
      """    float4 c=0;
     [branch] if(convert==4u) c=prior_or_scene.Load(p);
@@ -89,7 +89,7 @@ cp_after("../tools/check_shaders.cpp","    ComPtr<ID3D12RootSignature> cs_rs, gf
 warp("bool begin_frame(Prep& p, WarpStatus& st) {", '#include "cp_sight_pso.inc"\n#include "cp_pack.inc"\n\nbool begin_frame(Prep& p, WarpStatus& st) {')
 # Prepare compact premultiplied reticle tiles ahead of Latewarp.
 Path("src/cp_pack.inc").write_text(insert("cp_pack.inc"),encoding="utf-8")
-edit("shaders.h","constexpr const char* kCPScene =", 'constexpr const char* kSightPack = R2W_CS_RS R"hlsl(\n'+insert("cp_pack.hlsl")+'\n)hlsl";\nconstexpr const char* kCPScene =')
+edit("shaders.h","constexpr const char* kCPScene =", 'constexpr const char* kSightPack = R2W_CS_RS R"hlsl(\n// FW_PACK_BEGIN\n'+insert("cp_pack.hlsl")+'\n)hlsl";\nconstexpr const char* kCPScene =')
 edit("../tools/check_shaders.cpp","    ComPtr<ID3DBlob> cp_scene;", '''    ComPtr<ID3DBlob> cp_scene,sight_pack;
     ok &= compile(kSightPack, "sight_pack", "main", "cs_5_1", sight_pack);''')
 edit("../tools/check_shaders.cpp","ID3DBlob* cs[] = {cp_scene.Get(),","ID3DBlob* cs[] = {sight_pack.Get(), cp_scene.Get(),")

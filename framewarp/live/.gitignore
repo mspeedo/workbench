@@ -3,3 +3,4 @@ pins.py
 pins.h
 token.txt
 actions-token.txt
+embedded.h

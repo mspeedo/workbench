@@ -31,7 +31,8 @@ void sight_over(inout float3 picture, int3 p, float2 uv) {
             const bool lineAdd=((mask_flags>>19)&1u)!=0u;
             const bool glassAdd=(mask_flags>>31)!=0u;
             const float aCov=lineAdd?0.0:saturate(outline.a);
-            const float bCov=glassAdd?0.0:saturate(glass.a);
+            const bool glassTrans=(mask_flags & 4u)!=0u;
+            const float bCov=glassAdd?0.0:(glassTrans?(1.0-saturate(glass.a)):saturate(glass.a));
             const float a=1.0-aCov;
             const float3x3 wide=float3x3(0.627404,0.329283,0.043313,
                 0.069097,0.919540,0.011363,0.016391,0.088013,0.895596);

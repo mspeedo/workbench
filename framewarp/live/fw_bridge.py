@@ -89,7 +89,7 @@ from pins import HOST, WORKFLOW_HASH
 
 SOURCE = "mspeedo/workbench"
 SOURCE_ID = 1415604848
-BRANCH = "test/framewarp-phase6-universal"
+BRANCH = "test/framewarp-phase7-adapters"
 FLOW = ".github/workflows/framewarp-live.yml"
 ENGINE = "FrameWarp-Engine-x64"
 LIMIT = 2**20

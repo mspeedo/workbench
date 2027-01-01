@@ -1,6 +1,7 @@
 #pragma once
 #include "host.h"
 #include "record.h"
+#include "shader_text.h"
 #include <string>
 
 namespace fw_live {
@@ -19,6 +20,28 @@ inline const char* executable() {
     }();
     return name.c_str();
 }
+// Only call under a Lease. Thread-local copies contain no DLL pointers.
+inline const FWAdapter& rules(const Lease& lease,uint32_t profile) {
+    struct Cache { uint64_t gen=0; uint32_t profile=0; FWAdapter value{}; };
+    static thread_local Cache cache;
+    if (cache.gen!=engine_generation || cache.profile!=profile) {
+        FWAdapter a{};
+        lease->adapter(executable(),profile,&a);
+        if (!fw_rules::valid(a)) fw_engine::adapter("",FW_GENERIC,&a);
+        cache={engine_generation,profile,a};
+    }
+    return cache.value;
+}
+inline const FWAdapter& rules(const Lease& lease) {
+    static thread_local uint64_t gen=0;
+    static thread_local uint32_t profile=0;
+    if (gen!=engine_generation) {
+        profile=lease->identify(executable());
+        gen=engine_generation;
+    }
+    return rules(lease,profile);
+}
+inline std::atomic<int> shader_status{0};
 inline std::atomic<uint64_t> swap_epoch{1};
 inline std::atomic<unsigned> timing_status{0};
 struct Timing {

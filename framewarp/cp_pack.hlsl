@@ -29,7 +29,7 @@ void main(uint3 id:SV_DispatchThreadID, uint3 tile:SV_GroupID, uint lane:SV_Grou
             [branch] if(all(outlineSize==dims))a=outlineTex.Load(int3(id.xy,0));
             else a=scaledAt(outlineTex,id.xy,outlineSize);
         }
-        [branch] if(flags & 32u)b=scaledAt(glassTex,id.xy,glassSize);
+        [branch] if(flags & 32u){b=scaledAt(glassTex,id.xy,glassSize);if((flags & 4u)!=0u)b.a=1.0-saturate(b.a);}
     }
     if(any(a)||any(b))InterlockedOr(occupied,1u);
     GroupMemoryBarrierWithGroupSync();

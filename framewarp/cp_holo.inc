@@ -8,7 +8,12 @@ using U=uint64_t;
 static bool installed=false;
 
 static std::mutex meta_lock;
-struct PipelineInfo { Optic optic; bool additive; };
+struct PipelineInfo { U hash; Optic optic; bool additive; };
+static FWAdapter rules{};
+static uint64_t rule_generation=0;
+static std::atomic<bool> allow_scaled{true};
+static_assert(unsigned(Optic::None)==6);
+
 static std::unordered_map<U,PipelineInfo> pipes;
 // Cheap negative lookup. Bits are never cleared on destroy so collisions or
 // handle reuse can only cause a metadata check, never a false shader match.
@@ -34,18 +39,18 @@ static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subob
         if(s.type==pipeline_subobject_type::pixel_shader)ps=hash_bytes(sh->code,sh->code_size);
         if(s.type==pipeline_subobject_type::blend_state)blend=static_cast<const blend_desc*>(s.data);
     }
-    const auto optic=classify(ps);
-    if(optic==Optic::None)return;
+    if (!ps) return;
     const bool additive=blend && blend->blend_enable[0] &&
         blend->color_blend_op[0]==blend_op::add && blend->dest_color_blend_factor[0]==blend_factor::one;
     std::lock_guard<std::mutex> l(meta_lock);
-    pipes[pipe.handle]={optic,additive};
+    const auto optic=Optic(fw_rules::optic(rules,ps));
+    pipes[pipe.handle]={ps,optic,additive};
+    if(optic==Optic::None)return;
     const auto b=bucket(pipe.handle);
     candidateBits[b>>6].fetch_or(U(1)<<(b&63));
 }
 static void destroy(device*,pipeline p){
-    const auto b=bucket(p.handle);
-    if(!(candidateBits[b>>6].load()&(U(1)<<(b&63))))return;
+    if(!installed)return;
     std::lock_guard<std::mutex> l(meta_lock);
     pipes.erase(p.handle);
 }
@@ -58,6 +63,8 @@ static bool redirect(reshade::api::command_list* cmd,const Group& group,const At
     if(!cp_holo::live() || !g_settings.cp_hud || !g_settings.enabled || g_settings.present_mode)
         return false;
 
+    if(group.optic==Optic::LineDiscard && !allow_scaled.load(std::memory_order_relaxed) &&
+       ((U(group.w)<<32)|group.h)!=cp_holo::outputSize.load())return false;
     if(!saved.count || !shaderTarget(group,saved.samples,cp_holo::outputSize.load()))return false;
     for(unsigned i=0;i<saved.count;++i) if(!saved.colors[i].ptr)return false;
     auto* dev=reinterpret_cast<ID3D12Device*>(cmd->get_device()->get_native());
@@ -198,6 +205,24 @@ static void events(bool add){
 }
 static void tick(){
     if(!installed)return;
+    fw_live::Lease api;
+    if (rule_generation!=fw_live::engine_generation) {
+        const auto next=fw_live::rules(api,FW_CYBERPUNK);
+        std::lock_guard<std::mutex> guard(meta_lock);
+        rule_generation=fw_live::engine_generation;
+        if (std::memcmp(next.optics,rules.optics,sizeof(rules.optics)) || next.allow_scaled!=rules.allow_scaled) {
+            rules=next;
+            allow_scaled.store(rules.allow_scaled!=0);
+            for (auto& bits:candidateBits) bits.store(0);
+            for (auto& entry:pipes) {
+                entry.second.optic=Optic(fw_rules::optic(rules,entry.second.hash));
+                if(entry.second.optic==Optic::None)continue;
+                const auto b=bucket(entry.first);
+                candidateBits[b>>6].fetch_or(U(1)<<(b&63));
+            }
+            ++modeEpoch;
+        }
+    }
     const bool on=g_settings.cp_hud && g_settings.cp_reticle && g_settings.enabled && !g_settings.present_mode;
     if(cp_holo::enabled.load()!=on){
         cp_holo::heartbeat=0;

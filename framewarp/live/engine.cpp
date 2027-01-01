@@ -22,6 +22,12 @@ extern "C" EXPORT int32_t FrameWarpQuery(uint32_t abi, uint32_t bytes, FWApi* ou
     out->lead = [](int64_t,int64_t,int32_t,int32_t)->int64_t { return 1; };
 #elif defined(FW_TEST_B)
     out->version = 2;
+    out->adapter=[](const char* exe,uint32_t profile,FWAdapter* a) {
+        fw_engine::adapter(exe,profile,a);
+        a->depth_scale=2;
+        a->optics[1]=999;
+    };
+    out->rig.markers[0]=999;
     out->horizon = [](int64_t,float,int64_t,int64_t now) { return now; };
 #endif
     return 1;

@@ -1,10 +1,14 @@
 # Universal FrameWarp + MFG
 
-Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. For this Phase 6 build, remove the old `reflex2warp.addon64` from ReShade discovery with the game closed. Install `FrameWarpHost.addon64` and `FrameWarpEngine.dll` together. See LIVE.md for optional development features. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
+Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. For this Phase 7 build, remove the old `reflex2warp.addon64` from ReShade discovery with the game closed. Install `FrameWarpHost.addon64` and `FrameWarpEngine.dll` together. See LIVE.md for optional development features. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
-## Phase 6 test build
+## Phase 7 game adapters
+
+This test build requires the ABI 4 host and DLL. Replace both with the game closed, plus the bridge if used. Existing gameplay toggles are unchanged. Open **Development** to check the active commit, reload, restore or check the reticle shader status. Keep generic pipeline capture off in Cyberpunk and STALKER 2. See LIVE.md for adapter development and compatibility.
+
+## Phase 6 timing and replay
 
 Use **In the game’s frames**, Fresh mouse sampling, Follow game camera and Reflex markers. The new **Automatic per-axis delay** switch defaults off. The add-on still measures timing, so you can record a baseline without changing mouse compensation. Alternate short horizontal and vertical turns with stops and direction changes. Check the profile, MFG source and X/Y evidence counters under Fresh mouse sampling. Evidence counts informative real frames, capped at 255 for display.
 

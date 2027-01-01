@@ -1251,16 +1251,18 @@ cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
                     ImGui::TextWrapped("Restart the game to enable Reticle fix.");
                 if(!s.cp_reticle && cp_sight::installed)
                     ImGui::TextWrapped("Reticle fix is off. Restart to unload its draw callbacks.");""")
-cp_after("settings.h","void load_settings();","bool reticle_at_startup();")
-edit("settings.cpp","static void read_settings_file() {", """bool reticle_at_startup() {
+cp_after("settings.h","void load_settings();","bool reticle_at_startup();\nbool live_capture_at_startup();")
+edit("settings.cpp","static void read_settings_file() {", """static bool startup_flag(const wchar_t* key,int fallback) {
     // Read just the saved switch before ReShade starts dispatching events.
     std::wstring path=ini_path();
     if(!exists(path)){
         const auto listed=listed_module_folder(self_module());
         if(!listed.empty())path=listed+L"Reflex2Warp.ini";
     }
-    return GetPrivateProfileIntW(L"Reflex2Warp",L"CyberpunkReticleFix",1,path.c_str())!=0;
+    return GetPrivateProfileIntW(L"Reflex2Warp",key,fallback,path.c_str())!=0;
 }
+bool reticle_at_startup() {return startup_flag(L"CyberpunkReticleFix",1);}
+bool live_capture_at_startup() {return startup_flag(L"LivePipelineCapture",0);}
 
 static void read_settings_file() {""")
 exec(compile(insert("cp_holo.py"), "cp_holo.py", "exec"))

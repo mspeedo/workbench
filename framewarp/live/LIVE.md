@@ -1,14 +1,32 @@
-# FrameWarp live development, Phase 6, ABI 3
+# FrameWarp live development, Phase 7, ABI 4
 
 Use only offline in single-player games that permit add-ons. Exit once, back up your installation and remove the old reflex2warp.addon64 from ReShade discovery. Install FrameWarpHost.addon64 and FrameWarpEngine.dll together in a writable add-on folder. Keep your production INI and existing dependencies. Follow START-HERE.md for gameplay settings only. Do not load both hosts.
 
 The host attempts a local load on first D3D12 startup. Check Development in the ReShade add-on settings for the active version and commit. Built-in means the host is using its compiled fallback. To test another trusted build replace FrameWarpEngine.dll beside the host, then click Reload engine. Restore previous engine swaps the two resident versions for this session. Replace the disk file too if you want to keep that version next launch. A native DLL runs with the game's privileges. ABI validation does not authenticate code or contain crashes.
 
-Use a matching full installation before loading ABI 3 engines. The bridge pins test/framewarp-phase6-universal. Timing profiles in live/profiles.h and the shared classifier in live/calibrate.h reload with the engine. A successful swap or restore resets calibration at the next in-band picture. Record each build separately for exact replay. Engine-only runs publish an updated replay executable separately.
+Use a matching full installation before loading ABI 4 engines. The bridge pins test/framewarp-phase7-adapters. Timing profiles in live/profiles.h and the shared classifier in live/calibrate.h reload with the engine. A successful swap or restore resets calibration at the next in-band picture. Record each build separately for exact replay. Engine-only runs publish an updated replay executable separately.
 
 Reload covers FG lead, horizon, camera turn scale, mouse rotation, subpixel interpolation, smoothing, marker bias, radial limiting, burst deadlines, HUD coverage, blit shader parameters, Cyberpunk weapon and hand projection, and the trace deadline overrun calculation. CPU state including pan history and burst timing stays in the host. The engine is synchronous, reentrant and stateless. Never keep borrowed pointers, start threads, register callbacks, allocate shared objects or submit GPU work from the DLL. Change the ABI version for incompatible contracts and restart with a matching host.
 
-Hooks, input acquisition, device and swapchain, D3D12 command recording, fence retirement, shader bytecode, game hooks and presentation remain host code and require restart. The worker stages a unique DLL, validates the table and smoke-tests it before taking the exclusive gate. Older readers finish before publication. GPU commands reference only host-owned resources, so reload adds no GPU wait. Engine-only builds publish a DLL for an installed compatible host. Use a full build for first install.
+Hooks, input acquisition, device and swapchain, D3D12 command recording, fence retirement, general renderer shaders, native game hooks and presentation remain host code and require restart. The worker stages a unique DLL, validates the table and smoke-tests it before taking the exclusive gate. Older readers finish before publication. GPU commands reference only host-owned resources, so reload adds no GPU wait. Engine-only builds publish a DLL for an installed compatible host. Use a full build for first install.
+
+## Reloadable game adapters
+
+Install the Phase 7 host, DLL and optional bridge together once. Existing Phase 6 hosts reject these DLLs. Use Development → Reload engine and Restore previous engine for local tests. The bridge is optional. No extra adapter DLL is required.
+
+- The engine receives scalar observations. The host owns the original callbacks, game structures, root signatures and D3D12 objects. Native memory layouts, hooking a new game function and changing the resource layout require a matching host.
+- `live/adapters.h` provides rules for shader classification, blend type, output size, weapon depth/dilation, HUD mask reuse, camera up axis and reticle brightness. `live/rig.h` supplies Cyberpunk bone and weapon names as hashes. Changing those hashes invalidates rig caches on the next active bounds calculation. Keep the nine player slots in order.
+- `live/prediction.h` and `live/forecast.h` compute camera lead from mouse windows. The host retains braking history and owns the previous STALKER yaw undo. Do not retain input pointers.
+- `cp_holo.hlsl` and `cp_pack.hlsl` travel in the engine DLL. The first active reticle frame after a source change compiles a replacement pair. This can hitch once. Keep the root signatures, registers, packed tile format, entry points and thread group size. The host discards failed replacements and reports status in Development. Check ReShade.log for compiler errors. The last compatible shader pair may remain active even though other adapter logic has changed. Restore the previous engine to roll back the entire experiment.
+- The host retains pipeline metadata for reclassification. Cyberpunk capture must be installed at startup. STALKER 2 retains its existing FP16 post-upscale rules. Both use host-side draw filters. No engine function runs per draw.
+
+### Another game
+
+To cache blended shader IDs for another game, enable **Generic pipeline capture** in Development and restart once, or set `LivePipelineCapture=1` under `[Reflex2Warp]` before launching. This option defaults off. No generic draws are redirected until a matching DLL supplies both an explicit shader list and a blend mask. These are capture rules for the existing FP16, depth-attached overlay path. They do not automatically find a game's HUD.
+
+In `adapter()`, match the exact lowercase executable basename and set `translucent[]` to the required 64-bit FNV-1a pixel shader hashes. Set `blend_mask` using bit values 1 for additive, 2 for alpha and 4 for transmittance. Set `exact_size=1` to require output dimensions. Other render-target formats, missing coverage, unowned frames and depth-writing draws stay native. Keep generic games under FW_GENERIC. Disabling capture stops new redirects. Restart to unload the callbacks.
+
+For validation, compare unchanged settings before and after reload, then restore during gameplay. Check slow pans, ADS, stop/reverse, weapon edges, idle handoff, reticle position and brightness in both 4× and 6×. For shader edits, confirm **Reticle shaders** reads **Ready** after an eligible frame.
 
 ## Private deployment
 
@@ -32,7 +50,7 @@ Send one request at a time with an increasing positive sequence number. Replace 
 {"session":"SESSION","seq":3,"op":"restore"}
 ```
 
-Wait for framewarp/live/sessions/SESSION/SEQ.json and compare active, version, previous, initialization and result. Malformed or replayed requests produce rejected.json. Both deploy and restore require local update permission. Only engine source changes in live/engine.cpp, live/engine.h, live/weapon.h, live/profiles.h, live/calibrate.h, fresh_mouse.h and fg_lead.h qualify for incremental builds. All other tracked FrameWarp or workflow changes conservatively require the matching full install. A new successful push is required after a failed run. No automatic updates, camera control or capture jobs are enabled by this channel.
+Wait for framewarp/live/sessions/SESSION/SEQ.json and compare active, version, previous, initialization and result. Malformed or replayed requests produce rejected.json. Both deploy and restore require local update permission. Only engine source changes in live/engine.cpp, live/engine.h, live/weapon.h, live/profiles.h, live/calibrate.h, live/adapters.h, live/rig.h, live/prediction.h, live/forecast.h, cp_holo.hlsl, cp_pack.hlsl, fresh_mouse.h and fg_lead.h qualify for incremental builds. All other tracked FrameWarp or workflow changes conservatively require the matching full install. A new successful push is required after a failed run. No automatic updates, camera control or capture jobs are enabled by this channel.
 
 ## Verification
 
@@ -41,6 +59,7 @@ Run `framewarp\live\build.cmd` from the repository root in an x64 MSVC developer
 For a separate Linux comparison, run the following from the repository root with production commit 7dbfda0 available locally.
 
 ```sh
+python3 framewarp/live/embed.py
 tmp=$(mktemp -d)
 git show 7dbfda0bbfdd351b0693b9f94229c84493e0593f:framewarp/fresh_mouse.h > "$tmp/baseline.h"
 g++ -std=c++17 -O2 -fPIC -shared framewarp/live/engine.cpp -o "$tmp/engine.so"

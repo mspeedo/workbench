@@ -1,7 +1,7 @@
 name: FrameWarp live development
 on:
   push:
-    branches: [test/framewarp-phase6-universal]
+    branches: [test/framewarp-phase7-adapters]
     paths: ['framewarp/**', '.github/workflows/framewarp-live.yml']
   workflow_dispatch:
 permissions:
@@ -62,7 +62,7 @@ jobs:
           if ($env:BEFORE -eq (git rev-parse HEAD^)) {
             $paths = git diff --name-only HEAD^ HEAD
             if ($LASTEXITCODE) { exit 1 }
-            if (!($paths | Where-Object { $_ -notmatch '^framewarp/(live/(engine[.](h|cpp)|(weapon|calibrate|profiles)[.]h)|fresh_mouse[.]h|fg_lead[.]h)$' })) {
+            if (!($paths | Where-Object { $_ -notmatch '^framewarp/(live/(engine[.](h|cpp)|(weapon|calibrate|profiles|prediction|forecast|rig|adapters)[.]h)|cp_(holo|pack)[.]hlsl|fresh_mouse[.]h|fg_lead[.]h)$' })) {
               $full = 'false'
             }
           }

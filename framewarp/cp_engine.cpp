@@ -10,7 +10,7 @@
 #include "camera.h"
 #include "braking.h"
 #include "common.h"
-#include "live/host.h"
+#include "live/runtime.h"
 #include "hooks.h"
 #include "input_client.h"
 #include "settings.h"
@@ -469,31 +469,29 @@ void* hk_set_frame_camera(void* frame, void* camera) {
         double unread_y = has_look_mouse ? double(cur_iy - look_y) : 0.0;
         if (std::fabs(unread_x) > 500.0 || std::fabs(unread_y) > 500.0) unread_x = unread_y = 0.0;
 
-        double vel_x = 0.0, vel_y = 0.0;
-        const int64_t hz = qpc_freq();
-        const int64_t win_ticks = std::max<int64_t>(1, hz * 5 / 1000);
-        camera::MouseWindow samples;
-        if (last_ev > 0 && now_qpc >= last_ev &&
-            camera::mouse_window(now_qpc, win_ticks, braking_enabled, samples)) {
-            const int64_t hold_ticks = std::max(win_ticks, int64_t(std::llround(samples.packet_ticks * 1.5)));
-            if (now_qpc - last_ev <= hold_ticks) {
-                const double win_sec = double(win_ticks) / double(hz);
-                vel_x = (samples.x[0] - samples.x[1]) / win_sec;
-                vel_y = (samples.y[0] - samples.y[1]) / win_sec;
-                if (braking_enabled) {
-                    const double period = samples.packet_ticks / hz;
-                    const double age = double(now_qpc - last_ev) / hz;
-                    const double horizon = share * reach_sec;
-                    vel_x = brake_x.limit(vel_x, samples.x, win_sec, period, age, horizon,
-                        sens_yaw_deg * kDeg2Rad, g_undo_x.load(std::memory_order_relaxed), now_qpc, hz, true);
-                    vel_y = brake_y.limit(vel_y, samples.y, win_sec, period, age, horizon,
-                        sens_pitch_deg * kDeg2Rad, g_undo_y.load(std::memory_order_relaxed), now_qpc, hz, true);
-                }
-            }
+        FWCamera c{};
+        c.profile=FW_CYBERPUNK;
+        c.brake=braking_enabled;
+        c.share=share; c.reach=reach_sec; c.pitch_rad=pitch;
+        c.scale[0]=double(sens_yaw_deg)*kDeg2Rad; c.scale[1]=double(sens_pitch_deg)*kDeg2Rad;
+        c.unread[0]=unread_x; c.unread[1]=unread_y;
+        c.stick[0]=stick_yaw_rate; c.stick[1]=stick_pitch_rate;
+        c.event_time=now_qpc; c.frequency=qpc_freq();
+        const int64_t win_ticks=std::max<int64_t>(1,c.frequency*5/1000);
+        camera::MouseWindow samples{};
+        if (last_ev>0 && now_qpc>=last_ev &&
+            camera::mouse_window(now_qpc,win_ticks,braking_enabled,samples) &&
+            now_qpc-last_ev<=std::max(win_ticks,int64_t(std::llround(samples.packet_ticks*1.5)))) {
+            c.sampled=1;
+            c.period=samples.packet_ticks/c.frequency;
+            c.window=double(win_ticks)/c.frequency;
+            c.age=double(now_qpc-last_ev)/c.frequency;
+            std::memcpy(c.samples[0],samples.x,sizeof(samples.x));
+            std::memcpy(c.samples[1],samples.y,sizeof(samples.y));
+            c.correction[0]=g_undo_x.load(std::memory_order_relaxed);
+            c.correction[1]=g_undo_y.load(std::memory_order_relaxed);
         }
-        compute_draw_ahead_lead(share, reach_sec, unread_x, unread_y, vel_x, vel_y,
-                                double(sens_yaw_deg) * kDeg2Rad, double(sens_pitch_deg) * kDeg2Rad,
-                                stick_yaw_rate, stick_pitch_rate, pitch, lead_yaw, lead_pitch);
+        fw_live::forecast(c,brake_x,brake_y,lead_yaw,lead_pitch);
     }
 
     if (!braking_enabled || !share || !warp_active || !look_active || !level || !sens_ok)

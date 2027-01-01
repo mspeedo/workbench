@@ -4,7 +4,9 @@ from pathlib import Path
 
 WORKFLOW = ".github/workflows/framewarp-live.yml"
 ENGINE = {"framewarp/"+p for p in ("fresh_mouse.h", "fg_lead.h", "live/engine.h",
-                                   "live/engine.cpp", "live/weapon.h", "live/profiles.h", "live/calibrate.h")}
+                                   "live/engine.cpp", "live/weapon.h", "live/profiles.h", "live/calibrate.h",
+                                   "live/prediction.h", "live/forecast.h", "live/rig.h",
+                                   "live/adapters.h", "cp_holo.hlsl", "cp_pack.hlsl")}
 def git(*args):
     return subprocess.check_output(["git",*args])
 

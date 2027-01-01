@@ -3,7 +3,7 @@
 
 // Windows x64, default calling convention. All records borrowed for one call.
 // Increment FW_ABI on any change to layout, semantics or function signatures.
-#define FW_ABI 3u
+#define FW_ABI 4u
 #ifdef __cplusplus
 #define FW_INIT(x) = x
 extern "C" {
@@ -12,6 +12,7 @@ extern "C" {
 #endif
 #pragma pack(push, 8)
 #include "identity.h"
+#include "adapter_abi.h"
 typedef struct FWFreshMouse {
     int64_t marker FW_INIT(0), x FW_INIT(0), y FW_INIT(0);
     float to_marker_yaw FW_INIT(0), to_marker_pitch FW_INIT(0);
@@ -79,6 +80,12 @@ typedef struct FWApi {
     double (*overrun_ms)(int64_t, int64_t, int64_t);
     uint32_t (*identify)(const char*);
     void (*step)(FWHistory*,const FWObservation*,FWDecision*);
+    void (*adapter)(const char*,uint32_t,FWAdapter*);
+    void (*predict)(const FWCamera*,FWLead*);
+    void (*resources)(const FWAdapter*,const FWResources*,FWSelection*);
+    const char* sight_body;
+    const char* pack_body;
+    FWRigRules rig;
 } FWApi;
 typedef int32_t (*FWQuery)(uint32_t, uint32_t, FWApi*);
 #pragma pack(pop)

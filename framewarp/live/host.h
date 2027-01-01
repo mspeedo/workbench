@@ -1,5 +1,6 @@
 #pragma once
 #include "engine.h"
+#include "filters.h"
 #include "verify.h"
 #include <windows.h>
 #include <atomic>
@@ -31,15 +32,43 @@ public:
     const FWApi* operator->() const { return &active.api; }
 };
 
+inline void forecast(const FWCamera& c,r2w::braking::Axis& x,r2w::braking::Axis& y,double& yaw,double& pitch) {
+    FWLead p{0,0,{x.brake,y.brake},{x.stamp,y.stamp}};
+    Lease{}->predict(&c,&p);
+    const auto valid=[](double v) { return std::isfinite(v) && std::abs(v)<=.51; };
+    if (!valid(p.yaw) || !valid(p.pitch) || !(p.decel[0]>=0) || !(p.decel[1]>=0) ||
+        !std::isfinite(p.decel[0]) || !std::isfinite(p.decel[1])) {
+        yaw=pitch=0;
+        x=y={};
+        return;
+    }
+    x={p.decel[0],p.stamp[0]}; y={p.decel[1],p.stamp[1]};
+    yaw=p.yaw;
+    pitch=c.yaw_only ? 0 : p.pitch;
+}
+
 inline bool compatible(const FWApi& a) {
     return a.abi == FW_ABI && a.bytes == sizeof(a) && a.version && a.commit[0] &&
         std::memchr(a.commit,0,sizeof(a.commit)) && a.mouse_bytes == sizeof(FWFreshMouse) &&
         a.pan_bytes == sizeof(FWPanSample) && a.pacer_bytes == sizeof(FWBurstPacer) &&
         a.lead && a.horizon && a.pace && a.rotate && a.interpolate && a.smooth && a.limit && a.turn_scale &&
+        a.adapter && a.predict && a.resources && a.sight_body && a.pack_body &&
         a.identify && a.step && a.weapon && a.hud && a.blit && a.overrun_ms;
 }
 
 inline bool probe(const FWApi& a) {
+    if (!*a.sight_body || !*a.pack_body || std::strlen(a.sight_body)>15000 ||
+        std::strlen(a.pack_body)>15000) return false;
+    for (uint32_t id:{FW_GENERIC,FW_STALKER,FW_CYBERPUNK}) {
+        FWAdapter r{};
+        a.adapter("",id,&r);
+        if (!fw_rules::valid(r)) return false;
+        FWCamera c{};
+        c.profile=id;
+        FWLead lead{};
+        a.predict(&c,&lead);
+        if (lead.yaw || lead.pitch) return false;
+    }
     FWHistory history{};
     FWObservation obs{1,1,1,0,4,FW_INDEXED|FW_REPORTED};
     FWDecision decision{};

@@ -31,32 +31,35 @@ bool return_rotation(void* out, const s2cam::View& v, s2ahead::Lead lead) {
     return write_rot2(static_cast<unsigned char*>(out) + offsetof(s2cam::View, pitch), rotation);
 }
 
-void read_mouse_vel(int64_t now, int64_t hz, double share, bool yaw_only, int64_t& x, int64_t& y,
-                    double& vx, double& vy, double& conf_x, double& conf_y) {
-    x = 0; y = 0; vx = 0; vy = 0; conf_x = 0; conf_y = 0;
-    // Both callers hold s2ahead::guard. PVR only predicts horizontal rotation.
-    auto& tracker = s2ahead::tracker;
-    const bool enabled = g_settings.s2_braking;
-    if (!enabled) tracker.brake_x = tracker.brake_y = {};
-    const auto ev = g_input.read(x, y);
-    if (ev <= 0 || ev > now || hz <= 0) return;
-    const int64_t short_ticks = std::max<int64_t>(1, hz * 4 / 1000);
-    camera::MouseWindow samples;
-    if (!camera::mouse_window(ev, short_ticks, true, samples)) return;
-    const double short_sec = double(short_ticks) / double(hz);
-    const double age_sec = double(now - ev) / double(hz);
-    const double pkt_sec = samples.packet_ticks / double(hz);
-    vx = s2ahead::adaptive_velocity(samples.x[0] - samples.x[1], samples.x[1] - samples.x[2], short_sec, age_sec, pkt_sec, conf_x, enabled);
-    if (!yaw_only)
-        vy = s2ahead::adaptive_velocity(samples.y[0] - samples.y[1], samples.y[1] - samples.y[2], short_sec, age_sec, pkt_sec, conf_y, enabled);
-    if (enabled) {
-        const double horizon = tracker.reach * share;
-        vx = tracker.brake_x.limit(vx, samples.x, short_sec, pkt_sec, age_sec, horizon,
-                                   tracker.sx, tracker.max_corr_yaw, ev, hz);
-        if (!yaw_only)
-            vy = tracker.brake_y.limit(vy, samples.y, short_sec, pkt_sec, age_sec, horizon,
-                                       tracker.sy, tracker.max_corr_pitch, ev, hz);
+s2ahead::Lead forecast_camera(int64_t now,int64_t hz,double share,double pitch,bool yaw_only,
+                              int64_t mx=0,int64_t my=0) {
+    // Both callers hold the tracker guard. Always undo prior yaw in the host.
+    auto& t=s2ahead::tracker;
+    FWCamera c{};
+    c.profile=FW_STALKER; c.brake=g_settings.s2_braking; c.yaw_only=yaw_only;
+    c.share=share; c.pitch_deg=pitch; c.reach=t.reach;
+    c.scale[0]=t.sx; c.scale[1]=t.sy;
+    c.correction[0]=t.max_corr_yaw; c.correction[1]=t.max_corr_pitch;
+    int64_t x=0,y=0;
+    const auto ev=g_input.read(x,y);
+    if (!yaw_only) {
+        c.unread[0]=double(x)-double(mx);
+        c.unread[1]=double(y)-double(my);
     }
+    const int64_t ticks=std::max<int64_t>(1,hz*4/1000);
+    camera::MouseWindow samples{};
+    if (ev>0 && ev<=now && hz>0 && camera::mouse_window(ev,ticks,true,samples)) {
+        c.sampled=1;
+        c.event_time=ev; c.frequency=hz;
+        c.window=double(ticks)/hz;
+        c.age=double(now-ev)/hz;
+        c.period=samples.packet_ticks/double(hz);
+        std::memcpy(c.samples[0],samples.x,sizeof(samples.x));
+        std::memcpy(c.samples[1],samples.y,sizeof(samples.y));
+    }
+    s2ahead::Lead result{};
+    fw_live::forecast(c,t.brake_x,t.brake_y,result.yaw,result.pitch);
+    return result;
 }
 
 void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
@@ -108,12 +111,8 @@ void hook_pvr(void* pcm, float dt, double* out_rot, double* out_delta) {
 
     a::Lead lead{};
     if (a::tracker.can_predict(apply_now, hz, raw_pitch) && camera::follows_mouse() == 1) {
-        int64_t x = 0, y = 0;
-        double vx = 0, vy = 0, cx = 0, cy = 0;
-        read_mouse_vel(apply_now, hz, amount * .01, true, x, y, vx, vy, cx, cy);
-        // original_pvr already applied this tick's OutDeltaRot; do not double-count unread counts.
-        // Yaw-only in ProcessViewRotation (pitch is 1-frame lagged in S.T.A.L.K.E.R. 2's AnimBP).
-        lead = a::tracker.predict(amount * .01, raw_pitch, 0.0, 0.0, vx, 0.0, cx);
+        // Original PVR already consumed OutDeltaRot. Do not add unread counts.
+        lead=forecast_camera(apply_now,hz,amount*.01,raw_pitch,true);
         lead.pitch = 0.0;
     }
     a::pvr = {id, 0, apply_now, rot[1], rot[1], lead, {}, false};
@@ -197,11 +196,7 @@ void predict_view(void* component, void* out, const s2cam::Sample& s) {
     h.my = my;
     h.held = tracker.held(h);
     if (!tracker.eligible(h, hz) || camera::follows_mouse() != 1) return;
-    int64_t x = 0, y = 0;
-    double vx = 0, vy = 0, cx = 0, cy = 0;
-    read_mouse_vel(now, hz, amount * .01, false, x, y, vx, vy, cx, cy);
-    h.lead = tracker.predict(amount * .01, s.pose.pitch, double(x) - double(mx), double(y) - double(my),
-                             vx, vy, std::max(cx, cy));
+    h.lead=forecast_camera(now,hz,amount*.01,s.pose.pitch,false,mx,my);
     if (h.turned() && !return_rotation(out, s.pose, h.lead)) h.lead = {};
 }
 

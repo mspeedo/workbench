@@ -59,14 +59,6 @@ edit("cp_holo.h",
      "    r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;r.additive=additive;",
      "    r.index=index;r.list=list;r.stamp=qpc_now();r.submitted=false;r.additive=additive;r.transmittance=transmittance;")
 
-# 3. Transmittance-alpha support in kSightPack and kSightBlit (bit 2 = 4u, unused in both shaders).
-edit("shaders.h",
-     "        [branch] if(flags & 32u)b=scaledAt(glassTex,id.xy,glassSize);",
-     "        [branch] if(flags & 32u){b=scaledAt(glassTex,id.xy,glassSize);if((flags & 4u)!=0u)b.a=1.0-saturate(b.a);}")
-edit("shaders.h",
-     "            const float bCov=glassAdd?0.0:saturate(glass.a);",
-     "            const bool glassTrans=(mask_flags & 4u)!=0u;\n            const float bCov=glassAdd?0.0:(glassTrans?(1.0-saturate(glass.a)):saturate(glass.a));")
-
 # 4. Allow warp.cpp to composite cp_holo layers in genericMode (e.g. S.T.A.L.K.E.R. 2).
 edit("warp.cpp",
 '''    unsigned sightFlags=0;

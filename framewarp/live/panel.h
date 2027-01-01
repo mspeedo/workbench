@@ -1,7 +1,8 @@
 #pragma once
 #include "remote.h"
+#include "runtime.h"
 namespace fw_live {
-inline bool panel(bool& enabled,bool& updates) {
+inline bool panel(bool& enabled,bool& updates,bool& capture) {
     if (!ImGui::CollapsingHeader("Development")) return false;
     {
         Lease read;
@@ -18,6 +19,12 @@ inline bool panel(bool& enabled,bool& updates) {
     ImGui::EndDisabled();
     bool dirty=ImGui::Checkbox("Enable remote development",&enabled);
     dirty |= ImGui::Checkbox("Allow verified engine updates",&updates);
+    bool capture_changed=false;
+    capture_changed=ImGui::Checkbox("Generic pipeline capture (restart required)",&capture);
+    ImGui::SetItemTooltip("Other games only. Cache blended pixel shader IDs for exact adapter matches. No effect on Cyberpunk or STALKER 2.");
+    const auto shader=shader_status.load();
+    ImGui::TextDisabled("Reticle shaders  %s",shader<0 ? "Rejected - previous pair or native" :
+                        shader ? "Ready" : "Inactive");
     ImGui::TextWrapped("Updates run native code from the pinned workbench workflow. Use only in offline single-player games.");
     int state=remote::connection.load();
     const char* labels[]={"Connecting","Online","Processing request","Retrying GitHub",
@@ -31,7 +38,7 @@ inline bool panel(bool& enabled,bool& updates) {
         }
     } else ImGui::TextDisabled("Bridge offline");
     if (dirty) remote::configure(enabled,updates);
-    ImGui::TextWrapped("Host, hooks, shaders and ABI changes require a game restart.");
-    return dirty;
+    ImGui::TextWrapped("New hooks, host layouts and ABI changes require a restart. Reticle HLSL reloads with the engine.");
+    return dirty || capture_changed;
 }
 }

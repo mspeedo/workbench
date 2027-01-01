@@ -2,6 +2,7 @@
 setlocal
 set "flags=/nologo /std:c++17 /EHsc /O2 /MT /DNOMINMAX /W3 /permissive-"
 if not defined GITHUB_SHA set "GITHUB_SHA=local"
+python framewarp/live/embed.py || exit /b 1
 mkdir live-tests || exit /b 1
 pushd live-tests
 set "src=..\framewarp\live"
@@ -14,6 +15,8 @@ cl %flags% /LD /DFW_TEST_BAD_ABI %src%\engine.cpp /Fe:bad.dll || exit /b 1
 cl %flags% /LD /DFW_TEST_BAD_INIT %src%\engine.cpp /Fe:missing.dll || exit /b 1
 cl %flags% %src%\test.cpp /Fe:reload.exe || exit /b 1
 reload.exe || exit /b 1
+cl %flags% %src%\test_adapters.cpp /Fe:adapters.exe || exit /b 1
+adapters.exe || exit /b 1
 cl %flags% %src%\test_phase6.cpp /Fe:phase6.exe || exit /b 1
 phase6.exe || exit /b 1
 cl %flags% %src%\replay.cpp /Fe:FrameWarpReplay.exe || exit /b 1

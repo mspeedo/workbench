@@ -3,6 +3,10 @@
 #include "../fg_lead.h"
 #include "weapon.h"
 #include "calibrate.h"
+#include "adapters.h"
+#include "prediction.h"
+#include "embedded.h"
+#include "rig.h"
 #include <type_traits>
 #include <cstring>
 
@@ -45,6 +49,12 @@ inline int32_t smooth(PanSample* out, const PanSample* old, uint32_t cont, uint3
 inline FWApi make_api(const char* commit) {
     FWApi a{FW_ABI,sizeof(FWApi),sizeof(FreshMouse),sizeof(PanSample),sizeof(BurstPacer),1};
     std::memcpy(a.commit,commit,std::min(std::strlen(commit),sizeof(a.commit)-1));
+    a.rig=rig_rules();
+    a.adapter=adapter;
+    a.predict=predict;
+    a.resources=select_resources;
+    a.sight_body=sight_body;
+    a.pack_body=pack_body;
     a.identify=identify;
     a.step=step;
     a.weapon = cp::bounds;

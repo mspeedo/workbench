@@ -3,45 +3,6 @@
 // adapted from dariulone/cyberpunk-vr-port (MIT) and RED4ext.SDK.
 namespace weapon {
 
-constexpr uint64_t kBoneCamCtrl = 0xFBD24A5F775921C8ull;     // Torso_fppCamera_Control_GRP
-constexpr uint64_t kBoneCamAim = 0x5666FFD42C359527ull;      // Torso_fppCamera_Aim_JNT
-constexpr uint64_t kBoneHead = 0x351C13D86108CCE3ull;        // Head
-constexpr uint64_t kBoneRightHand = 0x72C5E9C494E11400ull;   // RightHand
-constexpr uint64_t kBoneLeftHand = 0xA2816D69C30A21E1ull;    // LeftHand
-constexpr uint64_t kBoneRightFore = 0x928684C19BA3EC1Full;   // RightForeArm
-constexpr uint64_t kBoneLeftFore = 0xAF6C21B281382FF0ull;    // LeftForeArm
-constexpr uint64_t kBoneWeaponR = 0x21D7958F3E2BC499ull;     // WeaponRight
-constexpr uint64_t kBoneWeaponL = 0x8D4BA6407624A62Cull;     // WeaponLeft
-
-constexpr uint64_t kWeaponMarkers[26] = {
-    0x9CCA7FBEBF31F119ull,  // fx_muzzle
-    0x8AB3195B996C530Cull,  // muzzle
-    0x8ECE059AD360B651ull,  // barrel
-    0x05E1AD671457EA90ull,  // receiver
-    0xC73878FA36B6EAC3ull,  // magazine
-    0xFB53B37243DBDA2Dull,  // grip
-    0x4B53D6ABBC677791ull,  // blade
-    0xB0E98274F73D4429ull,  // WeaponRoot
-    0xC1074FFBE7EFE44Bull,  // scope
-    0x45214EAD76DC0CF5ull,  // stock
-    0xF034EE5C58A805C3ull,  // trigger
-    0xCD32DA9BC6B254C6ull,  // bolt
-    0xD4B1D26BA7ABC506ull,  // slide
-    0x4F51F7AE1EF2137Aull,  // gun_root
-    0x613EA1673CE5A16Eull,  // weapon_root
-    0xD14E91242BE79747ull,  // magazine_01
-    0x5E89A641A5686A4Dull,  // barrel_01
-    0xCF729AD2D11DE69Cull,  // jnt_barrel
-    0xCF9409EAC54DB57Dull,  // jnt_muzzle
-    0x55D0C9ACA9FA9CF5ull,  // jnt_receiver
-    0x641DE006238C2136ull,  // jnt_magazine
-    0xFF9776399BE06A6Cull,  // jnt_scope
-    0xD30ED0538FDF2D31ull,  // Barrel
-    0xC9A0EC6A8BA90DECull,  // Muzzle
-    0x752F979BA5E52E70ull,  // Receiver
-    0x7D61376257220DABull,  // Scope
-};
-
 using AnimPoseFn = void* (*)(void*, void*, void*, unsigned int);
 AnimPoseFn g_orig_anim_pose = nullptr;
 std::atomic<bool> g_hooked{false};
@@ -123,6 +84,8 @@ struct LivePose {
 };
 
 std::mutex g_lock;
+FWRigRules cached_rules{};
+uint64_t rig_epoch=0, seen_engine=0; // guarded by g_lock
 std::atomic<uintptr_t> g_player_rig_addr{0};
 PlayerRig g_player_rig{};
 WeaponRigEntry g_weapon_cache[32]{};
@@ -136,7 +99,7 @@ float g_last_box[4]{0.0f, 0.0f, 1.0f, 1.0f};
 
 // Classify an unseen rig pointer inside SEH (no C++ destructors in frame).
 // Returns: 0 = ignore, 1 = player rig, 2 = weapon rig.
-int classify_rig_seh(const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* out_weapon) {
+int classify_rig_seh(const FWRigRules& rules,const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* out_weapon) {
     __try {
         const uint32_t n = *reinterpret_cast<const uint32_t*>(rig + abi::rigBoneCount);
         const uint64_t* names = *reinterpret_cast<const uint64_t* const*>(rig + abi::rigBoneNames);
@@ -147,15 +110,15 @@ int classify_rig_seh(const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* 
             int rh = -1, lh = -1, rf = -1, lf = -1, rw = -1, lw = -1;
             for (uint32_t i = 0; i < n; ++i) {
                 const uint64_t h = names[i];
-                if (h == kBoneCamCtrl) cam_ctrl = int(i);
-                else if (h == kBoneCamAim) cam_aim = int(i);
-                else if (h == kBoneHead) head = int(i);
-                else if (h == kBoneRightHand) rh = int(i);
-                else if (h == kBoneLeftHand) lh = int(i);
-                else if (h == kBoneRightFore) rf = int(i);
-                else if (h == kBoneLeftFore) lf = int(i);
-                else if (h == kBoneWeaponR) rw = int(i);
-                else if (h == kBoneWeaponL) lw = int(i);
+                if (h == rules.bones[0]) cam_ctrl = int(i);
+                else if (h == rules.bones[1]) cam_aim = int(i);
+                else if (h == rules.bones[2]) head = int(i);
+                else if (h == rules.bones[3]) rh = int(i);
+                else if (h == rules.bones[4]) lh = int(i);
+                else if (h == rules.bones[5]) rf = int(i);
+                else if (h == rules.bones[6]) lf = int(i);
+                else if (h == rules.bones[7]) rw = int(i);
+                else if (h == rules.bones[8]) lw = int(i);
             }
             const int cam = cam_ctrl >= 0 ? cam_ctrl : (cam_aim >= 0 ? cam_aim : head);
             if (cam >= 0 && rh >= 0 && (cam_ctrl >= 0 || cam_aim >= 0)) {
@@ -218,8 +181,8 @@ int classify_rig_seh(const uint8_t* rig, PlayerRig* out_player, WeaponRigEntry* 
             bool is_weap = false;
             for (uint32_t i = 0; i < n && !is_weap; ++i) {
                 const uint64_t h = names[i];
-                for (uint64_t m : kWeaponMarkers) {
-                    if (h == m) { is_weap = true; break; }
+                for (uint64_t m : rules.markers) {
+                    if (m && h == m) { is_weap = true; break; }
                 }
             }
             if (!is_weap) return 0;
@@ -372,23 +335,26 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
     // 1. Fast path: already-ignored NPC/prop rig (~1 ns).
     if (g_ignored[rig_slot(rig_addr)].load(std::memory_order_relaxed) == rig_addr) return res;
 
+    uint64_t epoch=0;
     // 2. Fast path: known player rig.
     if (rig_addr == g_player_rig_addr.load(std::memory_order_acquire)) {
         PlayerRig pr_copy{};
         {
             std::lock_guard<std::mutex> lk(g_lock);
             if (g_player_rig.rig_addr != rig_addr) return res;
+            epoch=rig_epoch;
             pr_copy = g_player_rig;
         }
         LivePose pose{};
         if (read_player_pose_seh(a2, a4, pr_copy, &pose)) {
             pose.qpc = qpc_now();
             std::lock_guard<std::mutex> lk(g_lock);
-            g_live_pose = pose;
+            if (epoch==rig_epoch && rig_addr==g_player_rig.rig_addr) g_live_pose = pose;
         }
         return res;
     }
 
+    FWRigRules rules;
     // 3. Check cached weapon rigs or classify newly seen rig.
     {
         std::lock_guard<std::mutex> lk(g_lock);
@@ -398,18 +364,23 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
                 return res;
             }
         }
+        rules=cached_rules;
+        epoch=rig_epoch;
     }
 
     PlayerRig pr{};
     WeaponRigEntry we{};
-    const int kind = classify_rig_seh(rig, &pr, &we);
+    const int kind = classify_rig_seh(rules,rig, &pr, &we);
     if (kind == 0) {
+        std::lock_guard<std::mutex> lk(g_lock);
+        if (epoch!=rig_epoch) return res;
         g_ignored[rig_slot(rig_addr)].store(rig_addr, std::memory_order_relaxed);
         return res;
     }
     if (kind == 1) {
         {
             std::lock_guard<std::mutex> lk(g_lock);
+            if (epoch!=rig_epoch) return res;
             g_player_rig = pr;
             g_player_rig_addr.store(rig_addr, std::memory_order_release);
         }
@@ -418,11 +389,12 @@ void* hk_anim_pose_apply(void* a1, void* a2, void* a3, unsigned int a4) {
         if (read_player_pose_seh(a2, a4, pr, &pose)) {
             pose.qpc = qpc_now();
             std::lock_guard<std::mutex> lk(g_lock);
-            g_live_pose = pose;
+            if (epoch==rig_epoch && rig_addr==g_player_rig.rig_addr) g_live_pose = pose;
         }
     } else if (kind == 2) {
         std::lock_guard<std::mutex> lk(g_lock);
         const int64_t now = qpc_now();
+        if (epoch!=rig_epoch) return res;
         we.last_seen_qpc = now;
         bool found = false;
         for (int i = 0; i < g_weapon_cache_count; ++i) {
@@ -461,22 +433,38 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         return false;
     }
 
+    fw_live::Lease engine;
+    const auto& policy=fw_live::rules(engine,FW_CYBERPUNK);
     LivePose pose{};
     WeaponRigEntry aw{};
     bool has_aw = false;
     {
         std::lock_guard<std::mutex> lk(g_lock);
+        // Invalidate both positive and negative entries only for a changed
+        // bone table. A concurrent old scan cannot repopulate the new cache.
+        if (seen_engine!=fw_live::engine_generation) {
+            seen_engine=fw_live::engine_generation;
+            if (std::memcmp(&cached_rules,&engine->rig,sizeof(cached_rules))) {
+                cached_rules=engine->rig;
+                ++rig_epoch;
+                for (auto& slot:g_ignored) slot.store(0,std::memory_order_relaxed);
+                g_player_rig_addr.store(0,std::memory_order_release);
+                g_player_rig={};
+                g_live_pose={};
+                g_weapon_cache_count=0;
+            }
+        }
         pose = g_live_pose;
         for (int i = 0; i < g_weapon_cache_count; ++i) {
             const auto& e = g_weapon_cache[i];
-            if (e.last_seen_qpc == 0 || ms_since(e.last_seen_qpc) > 1500.0) continue;
-            if (!has_aw || e.length > aw.length) {
+            if (!e.last_seen_qpc) continue;
+            if (fw_rules::prefer(policy,ms_since(e.last_seen_qpc),e.length,has_aw,aw.length)) {
                 aw = e;
                 has_aw = true;
             }
         }
     }
-    if (pose.qpc == 0 || ms_since(pose.qpc) > 250.0) {
+    if (pose.qpc == 0 || ms_since(pose.qpc) > policy.pose_age_ms) {
         if (pose.qpc != 0 && ms_since(pose.qpc) > 2000.0) {
             std::lock_guard<std::mutex> lk(g_lock);
             if (g_live_pose.qpc != 0 && ms_since(g_live_pose.qpc) > 2000.0) {
@@ -508,7 +496,7 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
     input.pitch=pitch_rad;
     input.max_limit=max_limit;
     FWBounds box{};
-    fw_live::Lease{}->weapon(&input,&box);
+    engine->weapon(&input,&box);
     g_last_weap_len.store(box.length,std::memory_order_relaxed);
     out_u0=box.u0; out_v0=box.v0; out_u1=box.u1; out_v1=box.v1;
     out_zmax=box.zmax;

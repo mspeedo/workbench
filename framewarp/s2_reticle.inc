@@ -1,7 +1,7 @@
 // S.T.A.L.K.E.R. 2 (UE5) ADS reticle & laser protection.
 // Redirects post-upscale separate-translucency draws (reticles, sniper stadia, laser beams)
 // into offscreen R16G16B16A16_FLOAT layers composited unwarped via cp_holo.
-// Registers ReShade events only inside Stalker2*.exe; zero per-frame work unless enabled.
+// Other games require explicit startup capture and a nonempty shader allowlist.
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -33,7 +33,13 @@ static inline bool active() {
     return !t_own_commands && g_protect.load(std::memory_order_relaxed);
 }
 
+static bool generic_capture=false;
+static FWAdapter rules{};
+static uint64_t rule_generation=0;
+static std::atomic<bool> exact_size{false};
 struct PsoMeta {
+    uint64_t hash=0;
+    bool accepted=false;
     bool blend_enable = false;
     uint8_t dst_bf = 0;
     uint8_t blend_op = 0;
@@ -41,6 +47,11 @@ struct PsoMeta {
     bool depth_write = true;
 };
 
+static bool accepts(const PsoMeta& m) {
+    const bool additive=m.blend_op==uint8_t(blend_op::add) && m.dst_bf==uint8_t(blend_factor::one);
+    const unsigned blend=additive ? 1u : m.src_abf==uint8_t(blend_factor::zero) ? 4u : 2u;
+    return fw_rules::translucent(rules,m.hash,blend,generic_capture);
+}
 static std::mutex g_pso_lock;
 static std::unordered_map<U, PsoMeta> g_psos;
 
@@ -85,12 +96,12 @@ static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
                              const pipeline_subobject* sub, pipeline pipe) {
     if (!installed || !pipe.handle || !dev || dev->get_api() != device_api::d3d12) return;
     PsoMeta m{};
-    bool has_ps = false;
+    const shader_desc* ps=nullptr;
     for (uint32_t i = 0; i < count; ++i) {
         const auto& s = sub[i];
         if (!s.data || !s.count) continue;
         if (s.type == pipeline_subobject_type::pixel_shader) {
-            has_ps = true;
+            ps=static_cast<const shader_desc*>(s.data);
         } else if (s.type == pipeline_subobject_type::blend_state) {
             const auto* b = static_cast<const blend_desc*>(s.data);
             m.blend_enable = b->blend_enable[0];
@@ -102,8 +113,10 @@ static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
             m.depth_write = ds->depth_write_mask;
         }
     }
-    if (!has_ps || !m.blend_enable || m.depth_write) return;
+    if (!ps || !m.blend_enable || m.depth_write) return;
+    m.hash=cp_sight::hash_bytes(ps->code,ps->code_size);
     std::lock_guard<std::mutex> lk(g_pso_lock);
+    m.accepted=accepts(m);
     g_psos[pipe.handle] = m;
 }
 
@@ -135,6 +148,7 @@ static void on_bind_rts(command_list* cmd, uint32_t n, const resource_view* rts,
     const uint32_t ow = uint32_t(out >> 32), oh = uint32_t(out & 0xFFFFFFFFu);
     if (rd.texture.width < ow || rd.texture.height < oh) return;
 
+    if (exact_size.load(std::memory_order_relaxed) && (rd.texture.width!=ow || rd.texture.height!=oh)) return;
     st.rt_count = n;
     for (uint32_t i = 0; i < n; ++i) st.colors[i].ptr = rts[i].handle;
     st.depth.ptr = ds.handle;
@@ -228,7 +242,7 @@ static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
     {
         std::lock_guard<std::mutex> lk(g_pso_lock);
         auto it = g_psos.find(cs.pipe);
-        if (it == g_psos.end()) return false;
+        if (it == g_psos.end() || !it->second.accepted) return false;
         pm = it->second;
     }
     // Do not relabel an older recording with a newer worker's marker.
@@ -246,7 +260,22 @@ static bool on_draw_indexed(command_list* cmd, uint32_t idx, uint32_t inst, uint
 
 static void tick() {
     if (!installed) return;
-    const bool on = g_settings.s2_enhancements && g_settings.s2_reticle &&
+    fw_live::Lease api;
+    if (rule_generation!=fw_live::engine_generation) {
+        const auto next=fw_live::rules(api,generic_capture ? FW_GENERIC : FW_STALKER);
+        std::lock_guard<std::mutex> guard(g_pso_lock);
+        rule_generation=fw_live::engine_generation;
+        if (next.blend_mask!=rules.blend_mask || next.exact_size!=rules.exact_size ||
+            std::memcmp(next.translucent,rules.translucent,sizeof(rules.translucent))) {
+            rules=next;
+            exact_size.store(rules.exact_size!=0);
+            for (auto& entry:g_psos) entry.second.accepted=accepts(entry.second);
+            ++g_cmd_epoch;
+        }
+    }
+    const bool requested=generic_capture ? g_settings.live_capture && fw_rules::has_hashes(rules) :
+                                              g_settings.s2_enhancements && g_settings.s2_reticle;
+    const bool on = requested && rules.blend_mask &&
         g_settings.enabled && !g_settings.present_mode;
     const bool prev = g_protect.exchange(on, std::memory_order_release);
     if (prev != on) {
@@ -264,7 +293,10 @@ static void tick() {
 }
 
 static void events(bool add) {
-    if (add) installed = is_stalker2();
+    if (add) {
+        generic_capture=!is_stalker2() && !cp_engine::is_cyberpunk() && live_capture_at_startup();
+        installed=is_stalker2() || generic_capture;
+    }
     if (!installed) return;
     if (!add) {
         g_protect.store(false, std::memory_order_release);
