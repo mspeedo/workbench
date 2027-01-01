@@ -35,6 +35,9 @@ static inline bool active() {
 
 static bool generic_capture=false;
 static FWAdapter rules{};
+// Evidence since the last rule change. A missing match is inconclusive while
+// the game is still loading pipelines or the player hasn't used a sight yet.
+static std::atomic<bool> seen_candidate{false};
 static uint64_t rule_generation=0;
 static std::atomic<bool> exact_size{false};
 struct PsoMeta {
@@ -112,6 +115,7 @@ static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
     m.hash=cp_sight::hash_bytes(ps->code,ps->code_size);
     std::lock_guard<std::mutex> lk(g_pso_lock);
     m.accepted=accepts(m);
+    if(m.accepted) seen_candidate.store(true,std::memory_order_relaxed);
     g_psos[pipe.handle] = m;
 }
 
@@ -263,8 +267,12 @@ static void tick() {
         if (next.blend_mask!=rules.blend_mask || next.exact_size!=rules.exact_size ||
             std::memcmp(next.translucent,rules.translucent,sizeof(rules.translucent))) {
             rules=next;
+            seen_candidate.store(false,std::memory_order_relaxed);
             exact_size.store(rules.exact_size!=0);
-            for (auto& entry:g_psos) entry.second.accepted=accepts(entry.second);
+            for (auto& entry:g_psos) {
+                entry.second.accepted=accepts(entry.second);
+                if (entry.second.accepted) seen_candidate.store(true,std::memory_order_relaxed);
+            }
             ++g_cmd_epoch;
         }
     }

@@ -600,7 +600,7 @@ void install_engine_hooks() {
     weapon::install(image);
 }
 
-std::atomic<bool> g_hooks_tried{false};
+std::atomic<bool> g_hooks_tried{false}, g_hooks_finished{false};
 std::mutex g_poll_lock;
 
 }  // namespace
@@ -720,6 +720,7 @@ void poll() {
     if (g_hooks_tried.load(std::memory_order_relaxed)) return;
     g_hooks_tried.store(true, std::memory_order_release);
     install_engine_hooks();
+    g_hooks_finished.store(true, std::memory_order_release);
 }
 
 void shutdown() { marker::enabled=false; weapon::g_enabled.store(false, std::memory_order_release); restore_vtable_slots(); }
@@ -815,10 +816,11 @@ Status status() {
     Status st;
     st.is_cyberpunk = is_cyberpunk();
     st.native_build = st.is_cyberpunk && engine_image().build;
+    st.hooks_checked = g_hooks_finished.load(std::memory_order_acquire);
     st.frame_cam_hooked = g_frame_cam_hooked.load(std::memory_order_relaxed);
     st.look_hooked = g_look_hooked.load(std::memory_order_relaxed);
     st.planes_hooked = g_planes_hooked.load(std::memory_order_relaxed);
-    st.gun_update_found = g_camera_update != nullptr;
+    st.gun_update_found = st.hooks_checked && g_camera_update != nullptr;
     st.native_cam_ready = g_native_ready.load(std::memory_order_relaxed);
     st.cam_mode = kCamModeNames[unsigned(g_active_mode.load(std::memory_order_relaxed)) & 3u];
     st.reach_ms = float(g_reach_us.load(std::memory_order_relaxed) * 1e-3);

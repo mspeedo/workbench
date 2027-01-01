@@ -10,6 +10,9 @@ static bool installed=false;
 static std::mutex meta_lock;
 struct PipelineInfo { U hash; Optic optic; bool additive; };
 static FWAdapter rules{};
+// Evidence since the last rule change. A missing match is inconclusive while
+// the game is still loading pipelines or the player hasn't used a sight yet.
+static std::atomic<bool> seen_candidate{false};
 static uint64_t rule_generation=0;
 static std::atomic<bool> allow_scaled{true};
 static_assert(unsigned(Optic::None)==6);
@@ -46,6 +49,7 @@ static void init(device* dev,pipeline_layout,uint32_t count,const pipeline_subob
     const auto optic=Optic(fw_rules::optic(rules,ps));
     pipes[pipe.handle]={ps,optic,additive};
     if(optic==Optic::None)return;
+    seen_candidate.store(true,std::memory_order_relaxed);
     const auto b=bucket(pipe.handle);
     candidateBits[b>>6].fetch_or(U(1)<<(b&63));
 }
@@ -212,11 +216,13 @@ static void tick(){
         rule_generation=fw_live::engine_generation;
         if (std::memcmp(next.optics,rules.optics,sizeof(rules.optics)) || next.allow_scaled!=rules.allow_scaled) {
             rules=next;
+            seen_candidate.store(false,std::memory_order_relaxed);
             allow_scaled.store(rules.allow_scaled!=0);
             for (auto& bits:candidateBits) bits.store(0);
             for (auto& entry:pipes) {
                 entry.second.optic=Optic(fw_rules::optic(rules,entry.second.hash));
                 if(entry.second.optic==Optic::None)continue;
+                seen_candidate.store(true,std::memory_order_relaxed);
                 const auto b=bucket(entry.first);
                 candidateBits[b>>6].fetch_or(U(1)<<(b&63));
             }

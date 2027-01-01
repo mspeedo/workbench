@@ -49,8 +49,8 @@ def install():
             a=s.index(start)
             change(s[a:s.index(end,a)],new)
         if unit=='main.cpp':
-            mouse='                changed(ImGui::Checkbox("Mouse smoothing", &s.fg_aim_clock));'
-            change(mouse,(root/'timing_panel.inc').read_text(encoding="utf-8")+mouse)
+            change('                    // Timing controls',(root/'timing_panel.inc').read_text(encoding="utf-8").rstrip())
+            change('#include "rs.h"', '#include "rs.h"\n#include "live/feature_ui.h"')
             change('#include "rs.h"', '#include "rs.h"\n#include "live/runtime.h"')
             change('#include "rs.h"', '#include "rs.h"\n#include "live/panel.h"')
             change('    load_settings();','    load_settings();\n    fw_live::publish_braking(g_settings.s2_braking,g_settings.cp_braking);\n    fw_live::request(false);\n    if (g_settings.live_remote) fw_live::remote::configure(true,g_settings.live_updates);')

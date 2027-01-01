@@ -21,6 +21,8 @@ cl %flags% %src%\test_phase6.cpp /Fe:phase6.exe || exit /b 1
 phase6.exe || exit /b 1
 cl %flags% %src%\test_phase8.cpp /Fe:phase8.exe || exit /b 1
 phase8.exe || exit /b 1
+cl %flags% %src%\test_availability.cpp /Fe:availability.exe || exit /b 1
+availability.exe || exit /b 1
 cl %flags% %src%\replay.cpp /Fe:FrameWarpReplay.exe || exit /b 1
 FrameWarpReplay.exe phase6.csv || exit /b 1
 FrameWarpReplay.exe phase6.csv --cold-auto || exit /b 1

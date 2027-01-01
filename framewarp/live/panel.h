@@ -18,7 +18,11 @@ inline bool panel(bool& enabled,bool& updates,bool& capture) {
     if (ImGui::Button("Restore previous engine")) request(true);
     ImGui::EndDisabled();
     bool dirty=ImGui::Checkbox("Enable remote development",&enabled);
+    ImGui::Indent();
+    ImGui::BeginDisabled(!enabled);
     dirty |= ImGui::Checkbox("Allow verified engine updates",&updates);
+    ImGui::EndDisabled();
+    ImGui::Unindent();
     bool capture_changed=false;
     capture_changed=ImGui::Checkbox("Generic pipeline capture (restart required)",&capture);
     ImGui::SetItemTooltip("Other games only. Cache blended pixel shader IDs for exact adapter matches. No effect on Cyberpunk or STALKER 2.");

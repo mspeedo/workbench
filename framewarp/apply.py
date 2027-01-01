@@ -201,30 +201,7 @@ edit("main.cpp",
             }
         }''')
 
-edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', '''            changed(ImGui::Checkbox("Fresh mouse sampling (FG)", &s.fg_fresh_mouse));
-            if (s.fg_fresh_mouse) {
-                changed(ImGui::Checkbox("Mouse smoothing", &s.fg_aim_clock));
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Smooth small turns by interpolating mouse input between packets. Disable to use live mouse counts.");
-                if (s.fg_aim_clock) {
-                    changed(ImGui::SliderInt("Max smoothing delay", &s.fg_smoothing_ms, 1, 40, "%d ms", ImGuiSliderFlags_AlwaysClamp));
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Limits how far back smoothing samples mouse history, including on restart. Lower values can make bursts less smooth. Rendering and display delay are separate.");
-                }
-                changed(ImGui::Checkbox("Burst present pacing (FG)", &s.fg_burst_pace));
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Space burst-submitted FG pictures evenly across the frame interval (slot 0 submits immediately) to sample fresh 1000 Hz input right before each flip.");
-                changed(ImGui::Checkbox("Subpixel rotation", &s.fg_subpixel));
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Anti-ringed 5-tap Catmull-Rom subpixel filter for first-person turns, including with separated HUD. Eliminates pixel-grid crawl and bilinear sharpness pulsing.");
-                if (!s.follow_game_camera || !s.use_markers)
-                    ImGui::TextWrapped("Enable camera following and Reflex markers for fresh mouse input.");
-                else if (st.fresh_mouse_used)
-                    ImGui::TextDisabled("Fresh mouse active on the last picture");
-                else
-                    ImGui::TextWrapped("Standard timing in use. Fresh input needs mouse motion, calibrated sensitivity and a matched Reflex camera.");
-            }
-            if (ImGui::Button("Reset FG timing")) {
+edit("main.cpp", '            if (ImGui::Button("Reset FG timing")) {', insert("fresh_panel.inc") + '''            if (ImGui::Button("Reset FG timing")) {
                 s.fg_fresh_mouse = true;
                 s.fg_aim_clock = true;
                 s.fg_smoothing_ms = 20;
@@ -1232,25 +1209,6 @@ cp_after("main.cpp", "#include <cstdio>", '#include "cp_holo.inc"')
 cp_after("main.cpp", "            hud::register_events();", "            cp_sight::events(true);")
 cp_after("main.cpp", "            hud::unregister_events();", "            cp_sight::events(false);")
 cp_after("main.cpp", "    hud::on_present(g_warp.present_count());", "    cp_sight::tick();")
-cp_after("main.cpp", "            if (cs.is_cyberpunk) {", """
-                const bool hudChanged=ImGui::Checkbox("HUD fix", &s.cp_hud_fix);
-                if(hudChanged && s.cp_hud_fix) cp_engine::request_marker_reset();
-                changed(hudChanged);
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s","Separates Cyberpunk's native RGBA8 HUD before DLSS Frame Generation so DLSS-G runs on a 100%% HUD-free scene, then composites static HUD and 6-DoF world markers cleanly after Frame Warp.");
-                if(s.cp_hud_fix){
-                    changed(ImGui::SliderInt("HUD brightness", &s.cp_hud_nits, 80, 600, "%d nits", ImGuiSliderFlags_AlwaysClamp));
-                    if(ImGui::IsItemHovered()) ImGui::SetTooltip("HDR10 UI brightness (Paper White) for the separated native HUD.");
-                }
-                changed(ImGui::Checkbox("Reticle fix", &s.cp_reticle));
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stabilizes supported reticles and glass and protects full-screen scopes at high zoom. Shared scenery may also be affected.");
-                if(s.cp_reticle){
-                    changed(ImGui::SliderInt("Reticle brightness", &s.cp_reticle_nits, 0, 2000, "%d nits", ImGuiSliderFlags_AlwaysClamp));
-                    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Adjusts reticle and sight-glass brightness while preserving original opacity.");
-                }
-                if(s.cp_reticle && !cp_sight::installed)
-                    ImGui::TextWrapped("Restart the game to enable Reticle fix.");
-                if(!s.cp_reticle && cp_sight::installed)
-                    ImGui::TextWrapped("Reticle fix is off. Restart to unload its draw callbacks.");""")
 cp_after("settings.h","void load_settings();","bool reticle_at_startup();\nbool live_capture_at_startup();")
 edit("settings.cpp","static void read_settings_file() {", """static bool startup_flag(const wchar_t* key,int fallback) {
     // Read just the saved switch before ReShade starts dispatching events.

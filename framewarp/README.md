@@ -8,6 +8,22 @@ Press **F8** while the game is in the foreground to toggle FrameWarp. This is th
 
 Use the full **Universal-FrameWarp-MFG-x64** package for the first Phase 8 installation. Exit the game and replace the ABI 4 host, engine DLL and replay tool together. Update the optional bridge from the same package if you use it. A DLL-only reload from Phase 7 leaves the old recorder and host code in place. Existing gameplay toggles are unchanged. Open **Development** to check the active commit, reload, restore or check the reticle shader status. Keep generic pipeline capture off in Cyberpunk and STALKER 2. See LIVE.md for adapter development and compatibility.
 
+## Feature tree and compatibility
+
+Use the arrows to expand or collapse groups without changing any settings. A check mark shows the saved preference. When a parent is off, its children stay visible and greyed out. Hover over the control or status to see why. **Braking-aware prediction** belongs to **Draw Ahead** in both games. Vertical delay compensation and reticle protection remain independent. **Burst present pacing** also works independently of **Fresh mouse sampling**.
+
+| Status | Meaning |
+| --- | --- |
+| No badge | The option can be configured. This does not guarantee a match on every frame. |
+| Needs setup | Enable the parent or another prerequisite shown in the tooltip. |
+| Detecting | The host is checking the game hooks. S.T.A.L.K.E.R. 2 starts this check on the first eligible Draw Ahead request. |
+| Unavailable | The build, hook or active engine rules failed a compatibility check. Only affected features and their dependents are disabled. |
+| Fallback | The feature can use an alternate path. Hover for details. |
+| Waiting | A runtime condition or matching pipeline has yet to appear. The option remains editable. |
+| Restart | Enable the switch and restart the game to register the callbacks. |
+
+An engine reload refreshes adapter rules and rechecks cached pipelines when those rules change. Native hooks are installed once per game process. A game update that breaks a native hook may need an updated host and a restart. Seeing an eligible pipeline is evidence of a candidate only. A changed shader can remain undetected until tested in gameplay.
+
 ## Timing and replay
 
 Use **In the game’s frames**, Fresh mouse sampling, Follow game camera and Reflex markers. The **Automatic per-axis delay** switch defaults off. The add-on still measures timing, so you can record a baseline without changing mouse compensation. Alternate short horizontal and vertical turns with stops and direction changes. Check the profile, MFG source and X/Y evidence counters under Fresh mouse sampling. Evidence counts informative real frames, capped at 255 for display.
@@ -67,7 +83,7 @@ This experimental setting targets raw mouse look. Turn it off if smoothing, acce
 Three independent switches live under Fresh mouse sampling (all default on):
 
 * **Mouse smoothing** (`FGAimClock`) interpolates mouse history at a steady cadence and smooths small differences between mouse movement and camera updates. The existing on/off setting carries over. Disable for live mouse counts.
-* **Max smoothing delay** (`FGMouseSmoothingMaxMs`, 1–40 ms, default 20 ms) limits the age of the requested mouse sample during startup, restarts and continuous motion. The clock can use less history. A smaller buffer can make bursts less smooth. This setting excludes rendering and display latency. Reset FG timing and the Cyberpunk preset both restore 20 ms.
+* **Max smoothing delay** (`FGMouseSmoothingMaxMs`, 1–40 ms, default 20 ms) limits the age of the requested mouse sample during startup, restarts and continuous motion. The clock can use less history. A smaller buffer can make bursts less smooth. This setting excludes rendering and display latency. Reset FG timing restores 20 ms. The Cyberpunk preset uses 5 ms.
 * **Burst present pacing (FG)** (`FGBurstPace`): Submits slot `0` immediately (zero added latency) and paces burst-submitted slots `1..N-1` at 90% of the smoothed picture period right before final fresh mouse sampling and GPU submission. On GPUs without Hardware Flip Metering (such as unlocked RTX 40-series MFG), this prevents DXGI `FLIP_DISCARD` frame drops and burst-and-hold judder; on HFM systems where slots already arrive paced, it is a zero-wait no-op.
 * **Subpixel rotation** (`FGSubpixel`): Uses the final submitted camera matrix to sample the scene (including HUD-separated `in.hudless` pictures with the HUD layer composited on top) via an anti-ringed 5-tap Catmull-Rom filter in the existing output pass, eliminating integer-pixel crawl and bilinear sharpness pulsing with zero added latency. With a matching first-person Fresh sample, translation is left to the game so camera bob does not disable filtering on generated pictures.
 
@@ -110,7 +126,7 @@ Angles are in radians. Mouse counts are relative to the start, sampled at the fr
 
 ## S.T.A.L.K.E.R. 2 enhancements
 
-Turning on **S.T.A.L.K.E.R. 2 enhancements** enables all three options below. You can turn each off independently. Saved choices survive restarts. Re-enabling the master checkbox or applying the recommended settings turns all three back on.
+All three options default to on. Toggling **S.T.A.L.K.E.R. 2 enhancements** preserves individual preferences, including the saved Draw Ahead percentage. Applying the recommended settings restores all three, sets Draw Ahead to 100% and enables braking.
 
 - **Compensate one-frame vertical camera delay** uses the previous real frame’s mouse Y position as the reference for live Fresh Mouse Sampling. It keeps horizontal input and sample timing unchanged. If the previous marker cannot be matched, it uses the standard reference. The manual trace records compensation as `pitch_delayed=1`.
 - **Draw Ahead** predicts horizontal rotation before rendering. It requires Reflex markers and Follow game camera.
@@ -191,7 +207,7 @@ On a recognized build the addon checks the expected addresses first. Only the fo
 
 ## Draw Ahead
 
-**Braking-aware prediction** defaults on under each game's Draw Ahead control. Switch it off for a live comparison. CyberpunkBraking and Stalker2Braking are saved independently. Applying recommended S.T.A.L.K.E.R. 2 settings restores braking for that game.
+**Braking-aware prediction** defaults on under each game's Draw Ahead control. Switch it off for a live comparison. CyberpunkBraking and Stalker2Braking are saved independently. Each recommended preset restores braking for its game.
 
 The limiter learns braking separately for each mouse axis from adjacent short windows. It shortens extrapolation while the mouse slows, drops it on clear reversals and limits predicted travel to estimated stopping distance plus what FrameWarp can correct. It leaves measured unread counts and controller rotation alone. STALKER 2 retains yaw-only ProcessViewRotation and separate vertical delay compensation. No changes to the smoothing clock, frame pacing or GPU passes.
 

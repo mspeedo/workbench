@@ -61,130 +61,11 @@ edit("main.cpp",
         ImGui::SetItemTooltip("HDR10 with Frame Generation in the game's frames. Matches the temporary FP16 scene to the real picture and reuses the mask during interpolation. Overrides the generic HUD switches.");
         if (s.cp_hud) ImGui::TextWrapped("Check Advanced > Debug > Tint the HUD. Look for CP2077 HUD in ReShade.log for matching and conversion results.");
     }''',
-'''    if (ImGui::CollapsingHeader("Game-specific", 0)) {
-        changed(ImGui::Checkbox("Cyberpunk 2077 enhancements", &s.cp_hud));
-        ImGui::SetItemTooltip("Cyberpunk 2077 (HDR10 + Frame Generation): lag-free fractional HUD compositing, engine-level Draw Ahead, weapon plane stabilization, live ADS zoom sensitivity, and native 2.51 camera mode tracking. Inactive outside Cyberpunk2077.exe.");
-        if (s.cp_hud) {
-            ImGui::Indent();
-            static int64_t cp_preset_qpc = 0;
-            if (ImGui::Button("Apply recommended Cyberpunk 2077 settings")) {
-                s.enabled = true;
-                s.present_mode = 0;
-                s.fg_support = true;
-                s.fg_advance_percent = 100;
-                s.fg_max_ms = 0;
-                s.fg_fresh_mouse = true;
-                s.fg_aim_clock = true;
-                s.fg_smoothing_ms = 5;
-                s.fg_burst_pace = true;
-                s.fg_subpixel = true;
-                s.clean_warp = 1;
-                s.cp_hud = true;
-                s.cp_reticle = true;
-                s.cp_hud_fix = true;
-                s.cp_hud_nits = 300;
-                s.cp_reticle_nits = 300;
-                s.cp_draw_ahead = 1.00f;
-                s.cp_gun_still = true;
-                s.cp_native_look = true;
-                s.cp_pause_driving = true;
-                s.cp_weapon_bounds = true;
-                s.edge_blur = 1.0f;
-                s.side_bars = 0;
-                s.near_exclude = 1.50f;
-                s.near_exclude_dilate = 8;
-                s.sens_auto = true;
-                s.follow_game_camera = true;
-                s.warp_movement = true;
-                s.warp_movement_third_person = false;
-                s.protect_character = false;
-                s.auto_fov = true;
-                s.max_angle = 20.0f;
-                s.use_depth = true;
-                s.pivot_mode = 1;
-                s.use_markers = true;
-                // Overridden by Cyberpunk 2077 enhancements in HDR10 + FG; set OFF to avoid generic overhead.
-                s.hud_enable = false;
-                s.hud_streamline = false;
-                s.hud_patterns = false;
-                s.hud_threshold = 0.03f;
-                s.hud_dilate = 1;
-                s.hud_max_coverage = 0.40f;
-                s.weapon_mask = false;
-                s.skip_when_cursor = true;
-                s.skip_when_camera_still = false;
-                s.skip_when_no_dlss = false;
-                s.debug_view = 0;
-                s.test_yaw = 0.0f;
-                save_settings();
-                g_settings_dirty = false;
-                cp_preset_qpc = qpc_now();
-            }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", "Applies Cyberpunk 2077 HDR10 + MFG settings with Draw Ahead 100%, fresh mouse sampling on and Mouse smoothing on (5 ms maximum delay). Disables overridden generic HUD/weapon options and saves Reflex2Warp.ini immediately.");
-            if (cp_preset_qpc && ms_since(cp_preset_qpc) < 8000.0) {
-                ImGui::TextColored(kGood, "Recommended Cyberpunk 2077 settings applied and saved.");
-            }
-            {
-                bool draw_ahead = s.cp_draw_ahead >= 0.005f;
-                if (ImGui::Checkbox("Draw Ahead", &draw_ahead)) {
-                    s.cp_draw_ahead = draw_ahead ? 1.00f : 0.0f;
-                    changed(true);
-                }
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Automatically rotates Cyberpunk's world camera ahead using measured pipeline reach (100%) so the engine itself renders most of the turn, drastically shrinking disocclusion blur behind the weapon and at screen edges.");
-            ImGui::BeginDisabled(s.cp_draw_ahead < 0.005f);
-            changed(ImGui::Checkbox("Braking-aware prediction##CP", &s.cp_braking));
-            ImGui::SetItemTooltip("Shortens mouse prediction when slowing or reversing. Does not change mouse smoothing.");
-            changed(ImGui::Checkbox("Keep weapon steady during Draw Ahead", &s.cp_gun_still));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restores REDengine's weapon rendering planes (plane 2 & plane 3) to the un-predicted game rotation so the gun, arms, and weapon attachments stay rock-steady while the world renders ahead.");
-            ImGui::EndDisabled();
-            changed(ImGui::Checkbox("Live look & ADS zoom sensitivity", &s.cp_native_look));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads exact per-count sensitivity and ADS zoom directly from Cyberpunk's look function.");
-            changed(ImGui::Checkbox("Pause Frame Warp in vehicles", &s.cp_pause_driving));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically pauses Frame Warp while driving to avoid vehicle camera parallax/interior shake (MFG keeps running smoothly).");
-            changed(ImGui::Checkbox("Dynamic weapon bounds", &s.cp_weapon_bounds));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracks the weapon and hands to narrow the protected area and depth. First-person near exclusion limits the base mask. The pixel border expands it independently. Uses static near exclusion if tracking is unavailable.");
-            const cp_engine::Status cs = cp_engine::status();
-            if (cs.is_cyberpunk) {
-                if (!cs.native_build) ImGui::TextWrapped("Unverified game build. Native camera, look and marker hooks disabled. See ReShade.log.");
-                ImGui::TextColored(cs.frame_cam_hooked ? kGood : kWarn,
-                    "Engine hooks: Draw Ahead %s | Weapon plane %s | Look %s | Cam %s",
-                    cs.frame_cam_hooked ? "OK" : "off",
-                    (cs.planes_hooked && cs.gun_update_found) ? "OK" : "off",
-                    cs.look_hooked ? "OK" : "off",
-                    cs.native_cam_ready ? cs.cam_mode : (cs.frame_cam_hooked ? "FP fallback" : "off"));
-                if (cs.frame_cam_hooked) {
-                    ImGui::TextDisabled("Reach %.1f ms | Ahead frames %llu | Gun stabilized %llu | Zoom %.2fx",
-                        cs.reach_ms, static_cast<unsigned long long>(cs.ahead_turned),
-                        static_cast<unsigned long long>(cs.gun_held), cs.live_zoom);
-                }
-                if (s.cp_weapon_bounds) {
-                    if (!cs.weapon_bounds_hooked)
-                        ImGui::TextDisabled("Weapon bounds: unavailable");
-                    else if (!cs.weapon_bounds_active)
-                        ImGui::TextDisabled("Weapon bounds: waiting for player rig (using static near exclusion)");
-                    else if (cs.weapon_bounds_holstered)
-                        ImGui::TextDisabled("Weapon bounds: holstered (0%% screen protected)");
-                    else
-                        ImGui::TextDisabled("Weapon bounds: z=%.2fm | gun %.2fm | box %.0f-%.0f%% x %.0f-%.0f%%",
-                            cs.weapon_bounds_zmax, cs.weapon_bounds_len,
-                            cs.weapon_bounds_box[0] * 100.0f, cs.weapon_bounds_box[2] * 100.0f,
-                            cs.weapon_bounds_box[1] * 100.0f, cs.weapon_bounds_box[3] * 100.0f);
-                }
-                ImGui::TextDisabled("World markers: %s | Regions %u",
-                    cs.marker_state == 2 ? (s.cp_hud_fix ? "OK" : "off") :
-                    cs.marker_state == 3 ? "cooldown (automatic retry)" :
-                    cs.marker_state == 4 ? "safety stop (toggle to re-arm)" :
-                    cs.marker_state == 5 ? "paused in vehicle" :
-                    cs.marker_state < 0 ? "unavailable" : "idle",
-                    cs.marker_last_count);
-            } else {
-                ImGui::TextDisabled("Inactive: current process is not Cyberpunk2077.exe.");
-            }
-            ImGui::Unindent();
-        }
-    }''')
+insert("game_panel.inc").rstrip())
+
+edit("main.cpp",'        ImGui::BeginDisabled(!s.follow_game_camera);','        ImGui::Indent();\n        ImGui::BeginDisabled(!s.follow_game_camera);')
+edit("main.cpp",'        if (s.follow_game_camera && !s.warp_movement)', '        ImGui::Unindent();\n        if (s.follow_game_camera && !s.warp_movement)')
+edit("main.cpp","  ...and its movement (warp for movement)", "Warp for movement")
 
 # Annotate settings overridden by Cyberpunk 2077 enhancements in Advanced -> Camera and Advanced -> HUD and weapon.
 edit("main.cpp",
@@ -218,6 +99,7 @@ edit("main.cpp",
             ImGui::TextDisabled("Generic HUD source switches below are overridden by Cyberpunk 2077 enhancements (HDR10 + FG); leave OFF to avoid generic HUD scan overhead.");
         changed(ImGui::Checkbox("Keep the HUD in place", &s.hud_enable));
         if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Cyberpunk)"); }
+        ImGui::Indent();
         ImGui::BeginDisabled(!s.hud_enable || cp_override);
         changed(ImGui::Checkbox("HUD-less picture from Streamline", &s.hud_streamline));
         if (cp_override) { ImGui::SameLine(); ImGui::TextDisabled("(overridden by Cyberpunk)"); }
@@ -230,18 +112,23 @@ edit("main.cpp",
         changed(ImGui::SliderInt("HUD border (pixels)", &s.hud_dilate, 0, 4, "%d", 0));
         changed(ImGui::SliderFloat("Largest HUD share of the screen", &s.hud_max_coverage, 0.05f, 1.0f, "%.2f", 0));
         ImGui::EndDisabled();
+        ImGui::Unindent();
         changed(ImGui::Checkbox("Keep the first-person weapon in place (depth from DLSS)", &s.weapon_mask));
         if (s.cp_hud) { ImGui::SameLine(); ImGui::TextDisabled("(overrides Near exclusion & Dynamic weapon bounds; leave off for Cyberpunk)"); }
+        ImGui::Indent();
         ImGui::BeginDisabled(!s.weapon_mask);
         changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
-        ImGui::EndDisabled();''')
+        ImGui::EndDisabled();
+        ImGui::Unindent();''')
 
 cp_after("main.cpp",
          '        changed(ImGui::SliderFloat("First-person near exclusion", &s.near_exclude, 0.0f, 2.0f, s.near_exclude < 0.01f ? "off" : "%.2f units", 0));',
-"""        ImGui::BeginDisabled(s.near_exclude < 0.01f);
+"""        ImGui::Indent();
+        ImGui::BeginDisabled(s.near_exclude < 0.01f);
         changed(ImGui::SliderInt("Near exclusion border (pixels)", &s.near_exclude_dilate, 0, 8, s.near_exclude_dilate ? "%d px" : "off", ImGuiSliderFlags_AlwaysClamp));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Expands the mask by this many output pixels, even over more distant scenery. Set to zero for a strict depth cutoff.");
-        ImGui::EndDisabled();""")
+        ImGui::EndDisabled();
+        ImGui::Unindent();""")
 
 # 4. Camera fields (cp_lead_yaw, cp_lead_pitch, cp_has_lead, cp_handed_qpc) & step/lerp updates.
 cp_after("camera.h", "    uint32_t batch_size = 0;  // generated pictures plus the original, if this camera was uniquely matched",

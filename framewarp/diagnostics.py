@@ -21,8 +21,6 @@ ui=Path("src/main.cpp").read_text(encoding="utf-8")
 old=ui.index('        if (ImGui::Button("Trace two frames to ReShade.log"))')
 edit("main.cpp",ui[ui.rindex("        const hud::Status hs",0,old):ui.index("        if (!s.present_mode) {",old)],"")
 edit("main.cpp","    hud::on_present(g_warp.present_count());","")
-edit("main.cpp"," Native camera, look and marker hooks disabled. See ReShade.log.",
-     " Native camera, look and marker hooks disabled.")
 # The old HUD tracer's private request flag was its only activation path.
 hud=Path("src/hud_capture.cpp").read_text(encoding="utf-8")
 i=hud.index("bool tracing(uint64_t frame) {")

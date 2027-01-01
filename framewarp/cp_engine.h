@@ -49,6 +49,7 @@ void request_marker_reset();
 struct Status {
     bool is_cyberpunk = false;
     bool native_build = false;
+    bool hooks_checked = false;
     bool frame_cam_hooked = false;
     bool look_hooked = false;
     bool planes_hooked = false;

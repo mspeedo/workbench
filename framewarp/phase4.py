@@ -3,14 +3,6 @@ edit("settings.h", "bool fg_subpixel = true;", """bool fg_subpixel = true;
     bool fg_direct_rotation = true;""")
 edit("settings.cpp", 'f("FGSubpixel", s.fg_subpixel);', '''f("FGSubpixel", s.fg_subpixel);
     f("FGDirectRotation", s.fg_direct_rotation);''')
-anchor = "                if (!s.follow_game_camera || !s.use_markers)"
-edit("main.cpp", anchor, '''                ImGui::BeginDisabled(!s.fg_subpixel);
-                changed(ImGui::Checkbox("Direct rotation renderer (experimental)", &s.fg_direct_rotation));
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Skip NVIDIA Latewarp during fresh first-person turns. Disable to compare weapon edges and screen borders.");
-                ImGui::EndDisabled();
-''' + anchor)
-
 warp("    write_srv(p.base + kBlitSrv + 0, f.out.Get(), kWarpFormat);\n", "")
 warp("    const bool warped = !big_ui && !cpDriving && timed && evaluate_latewarp(L, in);",
 '''    const bool canWarp = !big_ui && !cpDriving && timed;
