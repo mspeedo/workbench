@@ -230,7 +230,8 @@ cp_after("main.cpp", "            cp_sight::events(true);", "            s2_reti
 cp_after("main.cpp", "            cp_sight::events(false);", "            s2_reticle::events(false);")
 cp_after("main.cpp", "    cp_sight::tick();", "    s2_reticle::tick();")
 cp_after("main.cpp", "    f8_down = down;",
-'''    const bool s2_zup = g_settings.enabled && s2_reticle::is_stalker2() && g_settings.s2_enhancements;
+'''    fw_live::publish_braking(g_settings.s2_braking,g_settings.cp_braking);
+    const bool s2_zup = g_settings.enabled && s2_reticle::is_stalker2() && g_settings.s2_enhancements;
     if (s2_zup != s2ahead::force_z_up.load(std::memory_order_relaxed))
         s2ahead::force_z_up.store(s2_zup, std::memory_order_relaxed);
     const bool s2_ahead = s2_zup &&
@@ -279,6 +280,7 @@ edit("main.cpp",
                     s.clean_warp = 1;
                     s.cp_hud = false;
                     enable_s2_features();
+                    s.s2_braking = true;
                     s.s2_ahead_percent = 100;
                     s.s2_reticle_nits = 400;
                     s.edge_blur = 1.0f;

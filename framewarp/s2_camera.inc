@@ -36,7 +36,7 @@ s2ahead::Lead forecast_camera(int64_t now,int64_t hz,double share,double pitch,b
     // Both callers hold the tracker guard. Always undo prior yaw in the host.
     auto& t=s2ahead::tracker;
     FWCamera c{};
-    c.profile=FW_STALKER; c.brake=g_settings.s2_braking; c.yaw_only=yaw_only;
+    c.profile=FW_STALKER; c.brake=fw_live::braking_options.load(std::memory_order_relaxed)&1u; c.yaw_only=yaw_only;
     c.share=share; c.pitch_deg=pitch; c.reach=t.reach;
     c.scale[0]=t.sx; c.scale[1]=t.sy;
     c.correction[0]=t.max_corr_yaw; c.correction[1]=t.max_corr_pitch;

@@ -28,6 +28,8 @@ int main() {
     auto reference=state;
     {
         Lease frame;
+        { Lease inner; assert(reading && inner->version==frame->version); }
+        assert(reading);
         assert(frame->version==1 && frame->horizon(10,0,10,40)==20);
         assert(CopyFileW(L"b.dll",L"FrameWarpEngine.dll",FALSE));
         assert(request(false));
@@ -35,6 +37,7 @@ int main() {
         Sleep(25);
         assert(busy && Lease{}->version==1);
     }
+    assert(!reading);
     wait_for_worker(Result::loaded);
     assert(engine_generation==first_engine+1);
     active.api.adapter("",FW_CYBERPUNK,&after);

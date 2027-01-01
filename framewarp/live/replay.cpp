@@ -20,8 +20,9 @@ static std::vector<std::string> split(std::string line) {
 
 int main(int argc,char** argv) {
     const bool simulate=argc==3 && std::string(argv[2])=="--auto";
-    if (argc!=2 && !simulate) {
-        std::cerr<<"Usage: FrameWarpReplay recording.csv [--auto]\n";
+    const bool cold=argc==3 && std::string(argv[2])=="--cold-auto";
+    if (argc!=2 && !simulate && !cold) {
+        std::cerr<<"Usage: FrameWarpReplay recording.csv [--auto|--cold-auto]\n";
         return 2;
     }
     std::ifstream file(argv[1]);
@@ -33,6 +34,9 @@ int main(int argc,char** argv) {
     for (auto name:{"frame","p6_v1","mfg_group","mfg_source","mfg_original","delay_learned","delay_applied"})
         if (!col.count(name)) { std::cerr<<"Requires a Phase 6 recording with "<<name<<"\n"; return 2; }
     FWHistory h{};
+    bool initialized=false;
+    unsigned prior=0;
+    std::string engine;
     unsigned rows=0, events=0, mismatches=0, unknown=0, reported=0, estimated=0, yaw=0, pitch=0;
     while (std::getline(file,line)) {
         ++rows;
@@ -41,14 +45,33 @@ int main(int argc,char** argv) {
         auto get=[&](const char* name)->const std::string& {return fields[col.at(name)];};
         if (get("p6_v1").empty()) continue;
         fw_record::Event e;
-        if (!fw_record::decode(get("p6_v1"),e) || (!events && !e.start) ||
+        if (!fw_record::decode(get("p6_v1"),e) || (!initialized && !e.start) ||
             get("frame")!=std::to_string(e.input.frame)) {
             std::cerr<<"Invalid replay input at row "<<rows<<"\n"; return 2;
         }
-        if (e.start) h=e.seed;
+        if (col.count("engine_commit") && engine!=get("engine_commit")) {
+            engine=get("engine_commit");
+            std::cout<<"Engine "<<engine<<" at frame "<<e.input.frame<<"\n";
+        }
+        if (e.start) {
+            initialized=true;
+            h=cold ? FWHistory{} : e.seed;
+            prior=0;
+        }
+        if (cold) {
+            e.input.flags=(e.input.flags & ~(FW_S2_DELAY|FW_S2_MANUAL)) | FW_AUTO;
+            // A capture can start part-way through a group. Wait for slot zero.
+            if (!h.count && e.input.slot) continue;
+        }
         if (simulate) { e.input.flags|=FW_AUTO; h.flags|=FW_AUTO; }
         FWDecision d{};
         fw_engine::step(&h,&e.input,&d);
+        if (cold && d.learned!=prior) {
+            std::cout<<"Frame "<<e.input.frame;
+            if (col.count("entry_ms")) std::cout<<" at "<<get("entry_ms")<<" ms";
+            std::cout<<" learned yaw "<<(d.learned&1)<<" pitch "<<((d.learned>>1)&1)<<"\n";
+            prior=d.learned;
+        }
         ++events;
         if (!d.source) ++unknown;
         else if (d.source==2) ++reported;
@@ -65,6 +88,6 @@ int main(int argc,char** argv) {
     if (file.bad() || !events) { std::cerr<<"No usable recording or read error\n"; return 2; }
     std::cout<<events<<" pictures, "<<reported<<" reported, "<<estimated<<" estimated, "<<unknown
              <<" unknown. Delayed yaw "<<yaw<<", pitch "<<pitch<<". "
-             <<mismatches<<(simulate?" changed":" mismatches")<<"\n";
-    return !simulate && mismatches ? 1 : 0;
+             <<mismatches<<(simulate || cold?" changed":" mismatches")<<"\n";
+    return !simulate && !cold && mismatches ? 1 : 0;
 }

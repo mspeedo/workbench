@@ -1,6 +1,7 @@
 #pragma once
 #include "host.h"
 #include "record.h"
+#include "reference.h"
 #include "shader_text.h"
 #include <string>
 
@@ -32,30 +33,48 @@ inline const FWAdapter& rules(const Lease& lease,uint32_t profile) {
     }
     return cache.value;
 }
-inline const FWAdapter& rules(const Lease& lease) {
+inline uint32_t profile_id(const Lease& lease) {
     static thread_local uint64_t gen=0;
     static thread_local uint32_t profile=0;
     if (gen!=engine_generation) {
         profile=lease->identify(executable());
         gen=engine_generation;
     }
-    return rules(lease,profile);
+    return profile;
+}
+inline const FWAdapter& rules(const Lease& lease) {
+    return rules(lease,profile_id(lease));
 }
 inline std::atomic<int> shader_status{0};
 inline std::atomic<uint64_t> swap_epoch{1};
 inline std::atomic<unsigned> timing_status{0};
+inline void publish_timing(unsigned value) {
+    if (timing_status.load(std::memory_order_relaxed)!=value)
+        timing_status.store(value,std::memory_order_relaxed);
+}
 struct Timing {
+    Reference reference{};
     FWHistory history{};
     uint64_t epoch=0, engine=0, stream=0, recorded=0;
     uintptr_t chain=0;
     uint32_t profile=0;
-    void prepare(const FWApi& api,uintptr_t current) {
+    void idle() {
+        if (engine) {
+            engine=0;
+            history={};
+            reference={};
+            recorded=0;
+        }
+        publish_timing(0);
+    }
+    void prepare(const Lease& lease,uintptr_t current) {
         const auto swap=swap_epoch.load(std::memory_order_relaxed);
         if (swap!=epoch || engine!=engine_generation || current!=chain) {
             epoch=swap;
             engine=engine_generation;
             chain=current;
-            profile=api.identify(executable());
+            profile=profile_id(lease);
+            reference={};
             ++stream;
             history={};
             recorded=0;
@@ -76,7 +95,7 @@ struct Timing {
         if (event) event->output=d;
         const unsigned status=d.learned | (d.applied<<2) | (d.source<<4) |
             (std::min(history.axis[0].votes,255u)<<8) | (std::min(history.axis[1].votes,255u)<<16);
-        timing_status.store(status,std::memory_order_relaxed);
+        publish_timing(status);
         return d;
     }
 };

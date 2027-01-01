@@ -1,24 +1,24 @@
 # Universal FrameWarp + MFG
 
-Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. For this Phase 7 build, remove the old `reflex2warp.addon64` from ReShade discovery with the game closed. Install `FrameWarpHost.addon64` and `FrameWarpEngine.dll` together. See LIVE.md for optional development features. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
+Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. For this Phase 8 build, remove the old `reflex2warp.addon64` from ReShade discovery with the game closed. Install `FrameWarpHost.addon64` and `FrameWarpEngine.dll` together. See LIVE.md for optional development features. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
-## Phase 7 game adapters
+## Phase 8 installation and game adapters
 
-This test build requires the ABI 4 host and DLL. Replace both with the game closed, plus the bridge if used. Existing gameplay toggles are unchanged. Open **Development** to check the active commit, reload, restore or check the reticle shader status. Keep generic pipeline capture off in Cyberpunk and STALKER 2. See LIVE.md for adapter development and compatibility.
+Use the full **Universal-FrameWarp-MFG-x64** package for the first Phase 8 installation. Exit the game and replace the ABI 4 host, engine DLL and replay tool together. Update the optional bridge from the same package if you use it. A DLL-only reload from Phase 7 leaves the old recorder and host code in place. Existing gameplay toggles are unchanged. Open **Development** to check the active commit, reload, restore or check the reticle shader status. Keep generic pipeline capture off in Cyberpunk and STALKER 2. See LIVE.md for adapter development and compatibility.
 
-## Phase 6 timing and replay
+## Timing and replay
 
-Use **In the game’s frames**, Fresh mouse sampling, Follow game camera and Reflex markers. The new **Automatic per-axis delay** switch defaults off. The add-on still measures timing, so you can record a baseline without changing mouse compensation. Alternate short horizontal and vertical turns with stops and direction changes. Check the profile, MFG source and X/Y evidence counters under Fresh mouse sampling. Evidence counts informative real frames, capped at 255 for display.
+Use **In the game’s frames**, Fresh mouse sampling, Follow game camera and Reflex markers. The **Automatic per-axis delay** switch defaults off. The add-on still measures timing, so you can record a baseline without changing mouse compensation. Alternate short horizontal and vertical turns with stops and direction changes. Check the profile, MFG source and X/Y evidence counters under Fresh mouse sampling. Evidence counts informative real frames, capped at 255 for display.
 
 Enable automatic delay to apply a learned one-real-frame reference independently for yaw and pitch. The latest mouse sample stays live. S.T.A.L.K.E.R. 2 enhancements keep manual pitch control even if the learned result differs. A missing reference falls back to the current marker. Stream changes, engine swaps and broken group sequences restart learning. Constant motion cannot identify delay. The estimator handles zero or one real frame and requires reliable camera and marker matches. It does not infer arbitrary fractional latency or discover new game hooks.
 
-For replay, make a **new** diagnostic CSV as described below. Keep the matching replay executable with the build. From its folder run `FrameWarpReplay.exe FrameWarp-example.csv`, substituting your actual filename. Exit 0 means the recorded identity and timing decisions matched. Exit 1 reports mismatches and exit 2 indicates unavailable or malformed inputs. Append `--auto` to simulate automatic selection. This recomputes timing decisions from observations, without rendering pictures, simulating game physics or replaying the GPU.
+For replay, make a **new** diagnostic CSV as described below. Keep the matching replay executable with the build. From its folder run `FrameWarpReplay.exe FrameWarp-example.csv`, substituting your actual filename. Exit 0 means the recorded identity and timing decisions matched. Exit 1 reports mismatches and exit 2 indicates unavailable or malformed inputs. Append `--auto` to enable automatic selection with the recorded manual overrides. Use `--cold-auto` to clear calibration at each checkpoint, remove manual timing overrides and print learned transitions. This mode skips partial opening groups until slot zero. Both simulations report differences without treating them as failures. This recomputes timing decisions from observations, without rendering pictures, simulating game physics or replaying the GPU.
 
 `sl_index` identifies the source token, `slot` is zero-based, and `mfg_group` is the first present number. `mfg_source` is 0 for unknown, 1 for an estimated group size and 2 for a reported size. Only interpret `mfg_original` for known groups. `delay_learned` and `delay_applied` use bits 1 for yaw and 2 for pitch. Applied means the reference selected before rendering. Inspect `fresh` for actual use. `p6_v1` stores scalar observations and an initial checkpoint for replay. Empty fields denote pictures outside the in-band decision path.
 
-## Phase 4 rotation renderer
+## Rotation renderer
 
 **Direct rotation renderer (experimental)** is on by default below Subpixel rotation. The switch persists as FGDirectRotation. Disable it for an immediate NVIDIA Latewarp comparison. Keep the NVIDIA DLL installed. This path requires in-game FG, fresh mouse markers and subpixel rotation. When movement reprojection is available it requires mouse activity in the last 40 ms, leaving 20 ms before the idle handoff. A long stall after route selection can defer translation for one picture.
 
@@ -81,13 +81,17 @@ The in-game command-list ring is also expanded to 8 slots so 4×–6× MFG burst
 
 ## Build
 
-Follow `.github/workflows/framewarp.yml` on Windows x64. It pins the three repositories, runs `apply.py` and `integrate_mfg.py` from the Reflex2Warp checkout, builds the MFG object, links it into `reflex2warp.addon64` and runs the timing and upstream checks. See `LICENSE`, `LICENSE-MFG.txt`, `LICENSE-Detours.md` and `THIRD_PARTY_NOTICES.md` in the distribution.
+Follow `.github/workflows/framewarp.yml` on Windows x64. It builds and tests the engine, generates the host and bridge compatibility files, then runs `apply.py`, `integrate_mfg.py` and `live/integrate.py` from the pinned Reflex2Warp checkout. It links the MFG object into the host and runs the timing, shader and composite checks. Production always builds the full package. The test branch also supports compatible DLL-only updates. See `LICENSE`, `LICENSE-MFG.txt`, `LICENSE-Detours.md` and `THIRD_PARTY_NOTICES.md` in the distribution.
 
 ## Present trace
 
 In **In the game’s frames** mode, open **Advanced → Debug**, click **Record 60s diagnostic + GPU timings in 4s** and close the overlay. Use **Stop & save recording** to finish early. Recording ends after 60 seconds, 24,576 pictures, focus loss or a switch to Own presentation.
 
 The add-on buffers diagnostic messages only during recording. It saves matching `FrameWarp-*.csv` and `FrameWarp-*.log` files beside the add-on after capture. The log uses milliseconds from the CSV origin and retains up to 512 messages of up to 1,023 bytes each. It reports messages dropped during contention or overflow. Startup messages are not retained. ReShade and other add-ons manage their own logs separately.
+
+The `engine_commit` column identifies the active DLL for each in-band decision. A built-in engine reports `built-in`. Empty values mean no in-band observation. Record each build separately for exact replay.
+
+The log reports Draw Ahead statistics for each game with sampled predictions. During capture only, a second prediction with braking disabled uses the same camera inputs and private state. It never writes to the game. `sampled` counts camera predictions with a mouse window, `enabled` counts those with braking enabled and `changed` counts changes above 0.0000001 radians. `shorter` counts reductions in angular lead magnitude. `mean_changed_deg` and `peak_deg` describe angular differences between predictions. These measurements cannot establish actual overshoot or latency. Counts cover the recording across reloads. Dropped samples are reported separately.
 
 The timing CSV includes relative mouse motion, camera orientation and GPU timestamps. No pixel strips are recorded. Saving both files runs on the present thread after capture and can briefly interrupt the game.
 
@@ -185,9 +189,9 @@ Start with the camera status and any CP2077 entries in the manual diagnostic log
 
 On a recognized build the addon checks the expected addresses first. Only the four long camera and look signatures can relocate automatically, and only on a unique match without a detected entry jump. Vehicle and marker hooks require exact addresses. Validate fast turns with markers entering view, static HUD overlap, ADS, vehicle entry and exit, and switching FrameWarp back on with MFG running.
 
-## Phase 3 Draw Ahead test
+## Draw Ahead
 
-**Braking-aware prediction** defaults on under each game's Draw Ahead control. Switch it off for a live Phase 1 comparison. CyberpunkBraking and Stalker2Braking are saved independently, including when you apply the presets.
+**Braking-aware prediction** defaults on under each game's Draw Ahead control. Switch it off for a live comparison. CyberpunkBraking and Stalker2Braking are saved independently. Applying recommended S.T.A.L.K.E.R. 2 settings restores braking for that game.
 
 The limiter learns braking separately for each mouse axis from adjacent short windows. It shortens extrapolation while the mouse slows, drops it on clear reversals and limits predicted travel to estimated stopping distance plus what FrameWarp can correct. It leaves measured unread counts and controller rotation alone. STALKER 2 retains yaw-only ProcessViewRotation and separate vertical delay compensation. No changes to the smoothing clock, frame pacing or GPU passes.
 

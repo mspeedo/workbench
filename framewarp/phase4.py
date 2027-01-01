@@ -14,7 +14,7 @@ edit("main.cpp", anchor, '''                ImGui::BeginDisabled(!s.fg_subpixel)
 warp("    write_srv(p.base + kBlitSrv + 0, f.out.Get(), kWarpFormat);\n", "")
 warp("    const bool warped = !big_ui && !cpDriving && timed && evaluate_latewarp(L, in);",
 '''    const bool canWarp = !big_ui && !cpDriving && timed;
-    const bool directRotation = canWarp && !observe && !cam.missing_subject_depth &&
+    const bool directRotation = canWarp && in.route == WarpRoute::live && !observe && !cam.missing_subject_depth &&
         g_settings.test_yaw == 0.f &&
         direct_rotation_ready(g_settings.fg_direct_rotation, target.rotation_only, target.move, g_input.last_event_qpc(), qpc_now(), qpc_freq());
     const bool warped = canWarp && (directRotation || evaluate_latewarp(L, in));

@@ -35,10 +35,9 @@ def install():
     assert src.count(axis)==1 and src.count('#include "warp.h"')==1
     src=src.replace('#include "warp.h"', '#include "warp.h"\n#include "live/runtime.h"')
     hooks.write_text(src.replace(axis,"""fw_live::Lease camera_engine;
-        const auto& policy=fw_live::rules(camera_engine);
-        const int forced_axis=s2ahead::force_z_up.load(std::memory_order_relaxed)
-            ? int(fw_live::rules(camera_engine,FW_STALKER).axis)
-            : camera_engine->identify(fw_live::executable())==FW_STALKER ? 0 : int(policy.axis);"""),encoding="utf-8")
+        const bool force=s2ahead::force_z_up.load(std::memory_order_relaxed);
+        const uint32_t profile=force ? uint32_t(FW_STALKER) : fw_live::profile_id(camera_engine);
+        const int forced_axis=!force && profile==FW_STALKER ? 0 : int(fw_live::rules(camera_engine,profile).axis);"""),encoding="utf-8")
     for unit in ('main.cpp','warp.cpp'):
         p = Path('src')/unit
         s = p.read_text(encoding='utf-8')
@@ -54,7 +53,7 @@ def install():
             change(mouse,(root/'timing_panel.inc').read_text(encoding="utf-8")+mouse)
             change('#include "rs.h"', '#include "rs.h"\n#include "live/runtime.h"')
             change('#include "rs.h"', '#include "rs.h"\n#include "live/panel.h"')
-            change('    load_settings();','    load_settings();\n    fw_live::request(false);\n    if (g_settings.live_remote) fw_live::remote::configure(true,g_settings.live_updates);')
+            change('    load_settings();','    load_settings();\n    fw_live::publish_braking(g_settings.s2_braking,g_settings.cp_braking);\n    fw_live::request(false);\n    if (g_settings.live_remote) fw_live::remote::configure(true,g_settings.live_updates);')
             change('    // Main settings','    if (fw_live::panel(s.live_remote,s.live_updates,s.live_capture)) { save_settings(); g_settings_dirty=false; }\n    // Main settings')
         else:
             change('#include "fresh_mouse.h"', '#include "fresh_mouse.h"\n#include "live/runtime.h"')
@@ -116,8 +115,7 @@ def install():
     fw_live::Lease{}->blit(w,h,g_settings.edge_blur,g_settings.hud_max_coverage,hud_limit,
                            &c.strength,&c.max_hud_pixels);
 """)
-            change('r.deadline?qpc_ms(r.flushStart-r.deadline):-99999.',
-                   'fw_live::Lease{}->overrun_ms(r.flushStart,r.deadline,qpc_freq())')
+            change('trace->submit=qpc_now();', 'trace->submit=qpc_now();\n        trace->overrun=engine->overrun_ms(trace->flushStart,trace->deadline,qpc_freq());')
         p.write_text(s,encoding='utf-8')
 
 if __name__=='__main__':

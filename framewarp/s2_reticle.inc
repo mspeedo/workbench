@@ -40,17 +40,11 @@ static std::atomic<bool> exact_size{false};
 struct PsoMeta {
     uint64_t hash=0;
     bool accepted=false;
-    bool blend_enable = false;
-    uint8_t dst_bf = 0;
-    uint8_t blend_op = 0;
-    uint8_t src_abf = 0;
-    bool depth_write = true;
+    uint8_t blend=0; // 1 additive, 2 alpha, 4 transmittance
 };
 
 static bool accepts(const PsoMeta& m) {
-    const bool additive=m.blend_op==uint8_t(blend_op::add) && m.dst_bf==uint8_t(blend_factor::one);
-    const unsigned blend=additive ? 1u : m.src_abf==uint8_t(blend_factor::zero) ? 4u : 2u;
-    return fw_rules::translucent(rules,m.hash,blend,generic_capture);
+    return fw_rules::translucent(rules,m.hash,m.blend,generic_capture);
 }
 static std::mutex g_pso_lock;
 static std::unordered_map<U, PsoMeta> g_psos;
@@ -97,6 +91,7 @@ static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
     if (!installed || !pipe.handle || !dev || dev->get_api() != device_api::d3d12) return;
     PsoMeta m{};
     const shader_desc* ps=nullptr;
+    bool depth_write=true;
     for (uint32_t i = 0; i < count; ++i) {
         const auto& s = sub[i];
         if (!s.data || !s.count) continue;
@@ -104,16 +99,16 @@ static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
             ps=static_cast<const shader_desc*>(s.data);
         } else if (s.type == pipeline_subobject_type::blend_state) {
             const auto* b = static_cast<const blend_desc*>(s.data);
-            m.blend_enable = b->blend_enable[0];
-            m.dst_bf = uint8_t(b->dest_color_blend_factor[0]);
-            m.blend_op = uint8_t(b->color_blend_op[0]);
-            m.src_abf = uint8_t(b->source_alpha_blend_factor[0]);
+            const bool additive=b->color_blend_op[0]==blend_op::add &&
+                                b->dest_color_blend_factor[0]==blend_factor::one;
+            m.blend=!b->blend_enable[0] ? 0 : additive ? 1 :
+                    b->source_alpha_blend_factor[0]==blend_factor::zero ? 4 : 2;
         } else if (s.type == pipeline_subobject_type::depth_stencil_state) {
             const auto* ds = static_cast<const depth_stencil_desc*>(s.data);
-            m.depth_write = ds->depth_write_mask;
+            depth_write = ds->depth_write_mask;
         }
     }
-    if (!ps || !m.blend_enable || m.depth_write) return;
+    if (!ps || !m.blend || depth_write) return;
     m.hash=cp_sight::hash_bytes(ps->code,ps->code_size);
     std::lock_guard<std::mutex> lk(g_pso_lock);
     m.accepted=accepts(m);
@@ -201,8 +196,8 @@ static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& 
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native());
     if (!dev || !list || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
 
-    const bool additive = pm.blend_op == uint8_t(blend_op::add) && pm.dst_bf == uint8_t(blend_factor::one);
-    const bool transmittance = !additive && pm.src_abf == uint8_t(blend_factor::zero);
+    const bool additive = pm.blend==1;
+    const bool transmittance = pm.blend==4;
     const unsigned plane = additive ? 0u : 1u;
     auto layer = cp_holo::appendLayer(plane, token, cmd->get_native(), cs.w, cs.h, additive, transmittance);
     const bool append = bool(layer);

@@ -458,7 +458,7 @@ void* hk_set_frame_camera(void* frame, void* camera) {
     const double reach_sec = g_reach_us.load(std::memory_order_relaxed) * 1e-6;
 
     static thread_local braking::Axis brake_x, brake_y;
-    const bool braking_enabled = g_settings.cp_braking;
+    const bool braking_enabled = (fw_live::braking_options.load(std::memory_order_relaxed)&2u)!=0;
     double lead_yaw = 0.0, lead_pitch = 0.0;
     if (share > 0.001 && level && last_level && look_active && camera::follows_mouse() != 0 &&
         sens_ok && warp_active && reach_sec >= 0.001 && reach_sec <= 0.100) {

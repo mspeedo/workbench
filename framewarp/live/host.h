@@ -1,6 +1,7 @@
 #pragma once
 #include "engine.h"
 #include "filters.h"
+#include "diagnostics.h"
 #include "verify.h"
 #include <windows.h>
 #include <atomic>
@@ -19,14 +20,21 @@ struct Image {
 inline Image active{fw_engine::make_api("built-in")}, previous{};
 inline SRWLOCK gate = SRWLOCK_INIT;
 inline uint64_t engine_generation=1; // protected by gate
-inline thread_local unsigned depth = 0;
+inline thread_local bool reading = false;
 
 // Nested game_view calls inside one in-band submission use one generation.
-// Separate late-latch callbacks acquire their own lease.
+// Standalone camera and presenter callbacks acquire independent leases.
 class Lease {
+    // All leases are stack-scoped. Nested calls borrow their caller's
+    // generation without writing thread-local state or touching the lock.
+    const bool owner=!reading;
 public:
-    Lease() { if (!depth++) AcquireSRWLockShared(&gate); }
-    ~Lease() { if (!--depth) ReleaseSRWLockShared(&gate); }
+    Lease() {
+        if (owner) { AcquireSRWLockShared(&gate); reading=true; }
+    }
+    ~Lease() {
+        if (owner) { reading=false; ReleaseSRWLockShared(&gate); }
+    }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
     const FWApi* operator->() const { return &active.api; }
@@ -34,7 +42,9 @@ public:
 
 inline void forecast(const FWCamera& c,r2w::braking::Axis& x,r2w::braking::Axis& y,double& yaw,double& pitch) {
     FWLead p{0,0,{x.brake,y.brake},{x.stamp,y.stamp}};
-    Lease{}->predict(&c,&p);
+    Lease engine;
+    const auto session=brake_trace.session.load(std::memory_order_relaxed);
+    engine->predict(&c,&p);
     const auto valid=[](double v) { return std::isfinite(v) && std::abs(v)<=.51; };
     if (!valid(p.yaw) || !valid(p.pitch) || !(p.decel[0]>=0) || !(p.decel[1]>=0) ||
         !std::isfinite(p.decel[0]) || !std::isfinite(p.decel[1])) {
@@ -42,6 +52,7 @@ inline void forecast(const FWCamera& c,r2w::braking::Axis& x,r2w::braking::Axis&
         x=y={};
         return;
     }
+    if (session && c.sampled) brake_trace.sample(session,*engine.operator->(),c,p);
     x={p.decel[0],p.stamp[0]}; y={p.decel[1],p.stamp[1]};
     yaw=p.yaw;
     pitch=c.yaw_only ? 0 : p.pitch;
@@ -159,7 +170,7 @@ inline Result replace(HMODULE host, bool restore, const Update* update=nullptr) 
     // Drain all engine call sites. Holding the lock only for POD swaps avoids
     // loader lock inversion. No DLL address is referenced by a GPU command.
     // Never queue a writer behind a submission that may be waiting on a
-    // different thread entering a late-latch read. Retry only on the worker.
+    // different thread entering a camera callback. Retry only on the worker.
     while (!TryAcquireSRWLockExclusive(&gate)) {
         if (!authorized(update)) { discard(next); return Result::cancelled; }
         Sleep(1);

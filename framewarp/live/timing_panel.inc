@@ -2,7 +2,7 @@
                 ImGui::SetItemTooltip("Learn zero or one real frame per axis. Off observes only. S.T.A.L.K.E.R. 2 enhancements retain manual pitch control.");
                 {
                     fw_live::Lease api;
-                    const auto id=api->identify(fw_live::executable());
+                    const auto id=fw_live::profile_id(api);
                     const auto t=fw_live::timing_status.load(std::memory_order_relaxed);
                     const auto axes=[](unsigned bits) {
                         const char* labels[]={"none","yaw","pitch","both"};
