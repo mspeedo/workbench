@@ -28,9 +28,9 @@ struct Timing {
     uint32_t profile=0;
     void prepare(const FWApi& api,uintptr_t current) {
         const auto swap=swap_epoch.load(std::memory_order_relaxed);
-        if (swap!=epoch || engine!=generation || current!=chain) {
+        if (swap!=epoch || engine!=engine_generation || current!=chain) {
             epoch=swap;
-            engine=generation;
+            engine=engine_generation;
             chain=current;
             profile=api.identify(executable());
             ++stream;

@@ -17,7 +17,7 @@ struct Image {
 };
 inline Image active{fw_engine::make_api("built-in")}, previous{};
 inline SRWLOCK gate = SRWLOCK_INIT;
-inline uint64_t generation=1; // protected by gate
+inline uint64_t engine_generation=1; // protected by gate
 inline thread_local unsigned depth = 0;
 
 // Nested game_view calls inside one in-band submission use one generation.
@@ -142,7 +142,7 @@ inline Result replace(HMODULE host, bool restore, const Update* update=nullptr) 
     }
     if (!restore) std::swap(previous,next);
     std::swap(active,previous);
-    ++generation;
+    ++engine_generation;
     ReleaseSRWLockExclusive(&gate);
     discard(next);
     return restore ? Result::restored : Result::loaded;

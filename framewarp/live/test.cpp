@@ -19,6 +19,7 @@ int main() {
     assert(request(false));
     wait_for_worker(Result::copy_failed);
     load(L"a.dll",Result::loaded);
+    const auto first_engine=engine_generation;
     assert(active.module && previous.api.version && !previous.module);
     FWBurstPacer state{};
     assert(Lease{}->pace(&state,5,0,4,100000,1000,1000000)==0);
@@ -33,6 +34,7 @@ int main() {
         assert(busy && Lease{}->version==1);
     }
     wait_for_worker(Result::loaded);
+    assert(engine_generation==first_engine+1);
     assert(Lease{}->horizon(10,0,10,40)==40);
     assert(Lease{}->pace(&state,5,1,4,100050,1000,1000000)==
            r2w::burst_pace_deadline(reference,5,1,4,100050,1000,1000000));
@@ -42,6 +44,7 @@ int main() {
     assert(active.api.version==2 && previous.api.version==1);
     assert(request(true));
     wait_for_worker(Result::restored);
+    assert(engine_generation==first_engine+2);
     assert(Lease{}->horizon(10,0,10,40)==20);
     std::atomic<bool> stop{false};
     std::vector<std::thread> readers;
