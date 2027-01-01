@@ -251,7 +251,7 @@ static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
                         uint32_t first, int32_t base, uint32_t first_instance, bool indexed) {
     if (!active() || !cmd) return false;
     auto& cs = cmd_state(cmd);
-    if (!cs.pipe_accepted || !cs.rt_count || cs.target_checked == 1) return false;
+    if (!cs.pipe_accepted || !cs.rt_count || cs.target_checked == 1 || !cp_holo::live()) return false;
     if (cs.target_checked == 0) {
         cs.target_checked = 1;
         const uint64_t out = cp_holo::outputSize.load(std::memory_order_relaxed);
