@@ -1467,12 +1467,28 @@ int main() {
         owners.present(false,true,0);
         assert(!owners.capture() && !owners.lookup(false,0));
         owners.present(true,true,99);
+        r2w::s2frames::Recording no_marker, delayed, unrelated, current;
+        no_marker.bind(owners);
         owners.begin(100);
+        assert(!no_marker.matched(owners)); // never borrow a later marker
+        delayed.bind(owners);
+        unrelated.bind(owners); // non-candidate, no matching draw
+        current.bind(owners);
+        assert(current.matched(owners)==owners.capture());
         const auto older=owners.capture();
         owners.begin(100);
         assert(older && owners.owns(older));
         owners.begin(101);
         const auto newer=owners.capture();
+        assert(!delayed.matched(owners)); // RT bound in 100, first eligible draw in 101
+        delayed.bind(owners);
+        assert(!delayed.matched(owners)); // rebind must not relabel the old list
+        assert(!current.matched(owners));
+        unrelated.bind(owners);
+        assert(unrelated.matched(owners)==newer);
+        delayed={}; // Reset permits a new recording
+        delayed.bind(owners);
+        assert(delayed.matched(owners)==newer);
         owners.begin(100); // late constants must not relabel an already open list
         assert(newer && newer!=older && !owners.owns(older) && owners.owns(newer));
         owners.present(true,true,100);
@@ -1511,5 +1527,23 @@ int main() {
         assert(sp.update(true, 15.0f * kD2R, 25.0f));
         sp.reset();
         assert(!sp.paused);
+
+        // Both presentation paths publish the same pause for camera and reticle hooks.
+        using namespace r2w;
+        assert(update_scope_pause(true, 20*kD2R, 25) && scope_zoom_paused());
+        s2ahead::configure(100, 1000, 1000);
+        s2ahead::pvr.lead.yaw = 0.1;
+        s2ahead::pvr.has_applied = true;
+        s2ahead::configure(scope_zoom_paused() ? 0 : 100, 1010, 1000);
+        assert(!s2ahead::percent.load() && !s2ahead::pvr.lead.yaw && s2ahead::pvr.has_applied);
+        s2ahead::pvr = {};
+        assert(update_scope_pause(true, 26*kD2R, 25));
+        assert(!update_scope_pause(true, 28*kD2R, 25) && !scope_zoom_paused());
+        assert(update_scope_pause(true, 18*kD2R, 25));
+        g_scope_zoom_paused.store(false); // skip or teardown also clears hysteresis
+        assert(!update_scope_pause(true, 26*kD2R, 25));
+        assert(update_scope_pause(true, 18*kD2R, 25));
+        assert(!update_scope_pause(true, 0, 25) && !scope_zoom_paused());
+        assert(!update_scope_pause(false, 18*kD2R, 25));
     }
 }

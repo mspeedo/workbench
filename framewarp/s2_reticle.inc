@@ -66,7 +66,7 @@ struct CmdState {
     D3D12_CPU_DESCRIPTOR_HANDLE depth{};
     uint32_t rt_count = 0;
     uint32_t w = 0, h = 0;
-    uint32_t token = 0;
+    s2frames::Recording recording;
     unsigned mode = 0;
     uint8_t blend = 0;
     uint8_t target_checked = 0; // 0 = unchecked, 1 = rejected, 2 = matched
@@ -160,6 +160,7 @@ static void on_bind_rts(command_list* cmd, uint32_t n, const resource_view* rts,
     st.rt_count = 0;
     st.target_checked = 0;
     if (!rts || !n || n > 8 || !rts[0].handle || !ds.handle) return;
+    st.recording.bind(s2ahead::render_frames);
     st.rt0 = rts[0];
     st.rt_count = n;
     for (uint32_t i = 0; i < n; ++i) st.colors[i].ptr = rts[i].handle;
@@ -265,13 +266,10 @@ static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
         cs.w = rd.texture.width;
         cs.h = rd.texture.height;
         cs.target_checked = 2;
-        // Latch frame ownership on first post-upscale SeparateTranslucency draw (after begin(N)),
-        // not at Reset() when pooled command lists may be reset before begin(N). Never relabel.
-        if (!cs.token) cs.token = s2ahead::render_frames.capture();
     }
-    // Do not relabel an older recording with a newer worker's marker.
-    if (!s2ahead::render_frames.owns(cs.token)) return false;
-    return redirect_draw(cmd, cs, cs.blend, cs.token, verts, instances, first, base, first_instance, indexed);
+    const auto token = cs.recording.matched(s2ahead::render_frames);
+    if (!token) return false;
+    return redirect_draw(cmd, cs, cs.blend, token, verts, instances, first, base, first_instance, indexed);
 }
 
 static bool on_draw(command_list* cmd, uint32_t v, uint32_t inst, uint32_t first, uint32_t first_inst) {
@@ -309,8 +307,7 @@ static void tick() {
     const bool requested=generic_capture ? g_settings.live_capture && fw_rules::has_hashes(rules) :
                                               g_settings.s2_enhancements && g_settings.s2_reticle;
     const bool on = requested && rules.blend_mask &&
-        g_settings.enabled && !g_settings.present_mode &&
-        !g_scope_zoom_paused.load(std::memory_order_relaxed);
+        g_settings.enabled && !g_settings.present_mode;
     const bool prev = g_protect.exchange(on, std::memory_order_release);
     if (prev != on) {
         s2ahead::render_frames.enable(on);

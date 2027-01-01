@@ -2,9 +2,8 @@
 #  1. Weapon mask border (px): separable shared-memory dilation (0-6 px, default 2 px) on the
 #     DLSS depth weapon mask (kMask) to catch the 1-2 px DLSS upscale/jitter fringe around guns
 #     and scope rims.
-#  2. Pause warp in high-zoom scopes: smoothly fades FrameWarp out via cubic smoothstep (45 ms
-#     out / 100 ms in, 2 deg hysteresis) when vertical FOV drops below a configurable limit
-#     (default 25 deg), giving zero-ghosting sniper scopes without HUD blinks.
+#  2. Pause both presentation paths below the game's reported vertical FOV limit.
+#     Resume 2 degrees above the limit to avoid toggling at the threshold.
 
 # 1. Settings & INI persistence.
 edit("settings.h", "    bool weapon_mask = false;",
@@ -27,7 +26,7 @@ edit("main.cpp",
         ImGui::Unindent();
         changed(ImGui::Checkbox("Pause warp in high-zoom scopes", &s.scope_zoom_pause));
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Pauses FrameWarp, Draw Ahead, reticle redirection, and burst pacing when zoomed into a narrow scope (below the VFOV limit) so scopes render 100% natively.");
+            ImGui::SetTooltip("%s", "Pauses FrameWarp, Draw Ahead, reticle redirection and burst pacing below the VFOV limit. Scopes that leave the game's camera FOV unchanged cannot be detected.");
         ImGui::Indent();
         ImGui::BeginDisabled(!s.scope_zoom_pause);
         changed(ImGui::SliderFloat("Scope VFOV limit", &s.scope_zoom_vfov, 10.0f, 75.0f, "%.0f deg", 0));
@@ -109,18 +108,30 @@ warp("""        struct {
         L->SetComputeRoot32BitConstants(0, 9, &c, 0);""")
 
 # 4. Option 2: Full pause of FrameWarp + Draw Ahead + reticle redirection + burst pacing in high-zoom scopes.
+cp_after("warp.cpp", "struct Prep {", "    bool scopePaused = false;")
+# Use the matched game camera even if the user overrides the warp projection.
+# Both presentation paths reach this point before recording any GPU commands.
+cp_after("warp.cpp", "    pick_camera(p);",
+'''    p.scopePaused = update_scope_pause(g_settings.scope_zoom_pause && !g_settings.test_yaw,
+                                       p.cam_match ? p.cam.vfov : 0.f, g_settings.scope_zoom_vfov);
+    if (p.scopePaused && g_overlay_mode) {
+        p.L->Close();
+        hide_overlay("high-zoom scope");
+        st.camera_match = p.cam_match;
+        st.vfov_deg = p.cam.vfov * 57.2957795f;
+        std::snprintf(st.state, sizeof(st.state), "paused: high-zoom scope (%.0f deg VFOV)", st.vfov_deg);
+        return false;
+    }''')
+
 warp("    const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();\n"
      "    const bool warped = !big_ui && !cpDriving && timed && evaluate_latewarp(L, in);",
-     "    static ScopeZoomPause s_scope_pause;\n"
-     "    const bool scopePaused = s_scope_pause.update(g_settings.scope_zoom_pause && g_settings.test_yaw == 0.0f,\n"
-     "                                                  cam.vfov, g_settings.scope_zoom_vfov);\n"
-     "    g_scope_zoom_paused.store(scopePaused, std::memory_order_release);\n"
+     "    const bool scopePaused = p.scopePaused;\n"
      "    const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();\n"
      "    const bool warped = !big_ui && !cpDriving && !scopePaused && timed && evaluate_latewarp(L, in);")
 
 cp_after("warp.cpp", '        std::snprintf(st.state, sizeof(st.state), "paused: driving (HUD fix active)");',
          '    } else if (scopePaused) {\n'
-         '        std::snprintf(st.state, sizeof(st.state), "paused: high-zoom scope (%.0f deg VFOV)", cam.vfov * 57.2957795f);')
+         '        std::snprintf(st.state, sizeof(st.state), "paused: high-zoom scope (%.0f deg VFOV)", p.cam.vfov * 57.2957795f);')
 
 cp_after("main.cpp", '#include "warp.h"', '#include "fresh_mouse.h"')
 cp_after("warp.cpp", "        cp_native_hud::pause();",

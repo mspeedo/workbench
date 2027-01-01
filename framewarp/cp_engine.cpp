@@ -10,6 +10,7 @@
 #include "camera.h"
 #include "braking.h"
 #include "common.h"
+#include "fresh_mouse.h"
 #include "live/runtime.h"
 #include "hooks.h"
 #include "input_client.h"
@@ -454,7 +455,9 @@ void* hk_set_frame_camera(void* frame, void* camera) {
                        : 0.0;
     if (share > 0.0 && g_settings.fg_support && !g_settings.fg_fresh_mouse)
         share *= std::clamp(double(g_settings.fg_advance_percent), 0.0, 100.0) * 0.01;
-    const bool warp_active = ms_since(g_last_warp_qpc.load(std::memory_order_relaxed)) < 250.0;
+    // A recent successful warp must not keep Draw Ahead alive during scope pause.
+    const bool warp_active = !scope_zoom_paused() &&
+        ms_since(g_last_warp_qpc.load(std::memory_order_relaxed)) < 250.0;
     const double reach_sec = g_reach_us.load(std::memory_order_relaxed) * 1e-6;
 
     static thread_local braking::Axis brake_x, brake_y;

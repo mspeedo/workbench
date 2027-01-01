@@ -64,4 +64,15 @@ public:
         return mode==Mode::indexed && entry.index==index ? entry.ticket : 0;
     }
 };
+
+// Target metadata can be resolved lazily, but ownership belongs to the bind.
+// Only a matching target pins the command list until Reset.
+struct Recording {
+    uint32_t bound=0, owner=0;
+    void bind(const Owners& frames) { bound=frames.capture(); }
+    uint32_t matched(const Owners& frames) {
+        if (!owner) owner=bound;
+        return owner==bound && frames.owns(owner) ? owner : 0;
+    }
+};
 }

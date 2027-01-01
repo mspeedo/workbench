@@ -1,5 +1,6 @@
 #pragma once
 #include "common.h"
+#include "fresh_mouse.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -26,7 +27,8 @@ inline std::atomic<int64_t> heartbeat{0};
 inline std::atomic<unsigned> pending{0};
 inline bool live(){
     const auto t=heartbeat.load(std::memory_order_relaxed);
-    return enabled.load(std::memory_order_relaxed) && t && ms_since(t)<100.;
+    // Stop new redirects immediately, keeping submitted layers available for compositing.
+    return enabled.load(std::memory_order_relaxed) && t && !scope_zoom_paused() && ms_since(t)<100.;
 }
 inline void release(){
     heartbeat=0;

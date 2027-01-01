@@ -439,4 +439,16 @@ struct ScopeZoomPause {
     void reset() { paused = false; }
 };
 inline std::atomic<bool> g_scope_zoom_paused{false};
+inline bool scope_zoom_paused() {
+    return g_scope_zoom_paused.load(std::memory_order_acquire);
+}
+// Only the present thread updates the latch. A skip or teardown clears both
+// the worker-visible gate and the hysteresis history with one store.
+inline bool update_scope_pause(bool enabled, float vfov_rad, float limit_deg) {
+    const bool previous = scope_zoom_paused();
+    ScopeZoomPause state{previous};
+    const bool paused = state.update(enabled, vfov_rad, limit_deg);
+    if (previous != paused) g_scope_zoom_paused.store(paused, std::memory_order_release);
+    return paused;
+}
 }

@@ -546,10 +546,7 @@ warp("""    st.movement_warped = timed && target.move;
             return submitted;
         });
     }
-    static ScopeZoomPause s_scope_pause;
-    const bool scopePaused = s_scope_pause.update(g_settings.scope_zoom_pause && g_settings.test_yaw == 0.0f,
-                                                  cam.vfov, g_settings.scope_zoom_vfov);
-    g_scope_zoom_paused.store(scopePaused, std::memory_order_release);
+    const bool scopePaused = p.scopePaused;
     const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();
     const bool canWarp = !big_ui && !cpDriving && !scopePaused && timed;
     const bool directRotation = canWarp && in.route == WarpRoute::live && !observe && !cam.missing_subject_depth &&
@@ -585,10 +582,7 @@ warp("""    View submitted;
             return submitted;
         });
     }
-    static ScopeZoomPause s_scope_pause;
-    const bool scopePaused = s_scope_pause.update(g_settings.scope_zoom_pause && g_settings.test_yaw == 0.0f,
-                                                  cam.vfov, g_settings.scope_zoom_vfov);
-    g_scope_zoom_paused.store(scopePaused, std::memory_order_release);
+    const bool scopePaused = p.scopePaused;
     const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();
     const bool canWarp = !big_ui && !cpDriving && !scopePaused && timed;
     const bool directRotation = canWarp && in.route == WarpRoute::live && !observe && !cam.missing_subject_depth &&
