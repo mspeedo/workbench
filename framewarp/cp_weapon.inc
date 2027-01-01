@@ -51,8 +51,8 @@ std::atomic<bool> g_enabled{false};
 std::atomic<uintptr_t> g_ignored[128]{};
 inline unsigned rig_slot(uintptr_t addr) { return unsigned((addr * 0x9E3779B97F4A7C15ull) >> 57); }
 
-struct Vec3f { float x, y, z; };
-struct Quatf { float x, y, z, w; };
+using Vec3f = FWVec3;
+using Quatf = FWQuat;
 
 inline Quatf qmul(Quatf a, Quatf b) {
     return {
@@ -450,33 +450,6 @@ void install(const EngineImage& image) {
     }
 }
 
-void project_sphere(Vec3f pt, float rad, float depth_radius, Vec3f cam, float sin_p, float cos_p,
-                    float inv_2tx, float inv_2ty,
-                    float& u0, float& v0, float& u1, float& v1, float& zmax, bool& any) {
-    const float dx = pt.x - cam.x;
-    const float dy = pt.y - cam.y;
-    const float dz = pt.z - cam.z;
-    const float cx = dx;
-    const float cy = dy * cos_p + dz * sin_p;
-    const float cz = -dy * sin_p + dz * cos_p;
-    if (cy + rad <= 0.03f) return;
-    const float ze = std::max(cy, 0.05f);
-    const float cu = 0.5f + (cx / ze) * inv_2tx;
-    const float cv = 0.5f - (cz / ze) * inv_2ty;
-    const float du = (rad / ze) * inv_2tx;
-    const float dv = (rad / ze) * inv_2ty;
-    const float pu0 = cu - du, pu1 = cu + du;
-    const float pv0 = cv - dv, pv1 = cv + dv;
-    // Ignore spheres completely outside the screen frustum (e.g. holstered hands at sides).
-    if (pu1 < 0.0f || pu0 > 1.0f || pv1 < 0.0f || pv0 > 1.0f) return;
-    u0 = std::min(u0, std::clamp(pu0, 0.0f, 1.0f));
-    v0 = std::min(v0, std::clamp(pv0, 0.0f, 1.0f));
-    u1 = std::max(u1, std::clamp(pu1, 0.0f, 1.0f));
-    v1 = std::max(v1, std::clamp(pv1, 0.0f, 1.0f));
-    zmax = std::max(zmax, cy + depth_radius);
-    any = true;
-}
-
 // Returns true if live weapon bounds are active and valid (empty=true means holstered -> 0% protected).
 bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
              float& out_u0, float& out_v0, float& out_u1, float& out_v1, float& out_zmax, bool& out_empty) {
@@ -518,130 +491,34 @@ bool compute(float vfov_rad, float aspect, float pitch_rad, float max_limit,
         return false;
     }
 
-    const float fov = (vfov_rad > 0.1f && vfov_rad < 2.8f) ? vfov_rad : 1.22f;
-    const float asp = (aspect > 0.3f && aspect < 5.0f) ? aspect : (16.0f / 9.0f);
-    const float tan_y = std::tan(fov * 0.5f);
-    const float tan_x = tan_y * asp;
-    const float inv_2ty = 0.5f / tan_y;
-    const float inv_2tx = 0.5f / tan_x;
-    const float sin_p = std::sin(pitch_rad);
-    const float cos_p = std::cos(pitch_rad);
-
-    float u0 = 1.0f, v0 = 1.0f, u1 = 0.0f, v1 = 0.0f, zmax = 0.0f;
-    bool any = false;
-
-    auto add = [&](Vec3f pt, float r) {
-        project_sphere(pt, r, r, pose.cam, sin_p, cos_p, inv_2tx, inv_2ty, u0, v0, u1, v1, zmax, any);
-    };
-
-    if (pose.has_pt[kTgtRHand]) add(pose.pts[kTgtRHand], 0.14f);
-    if (pose.has_pt[kTgtLHand]) add(pose.pts[kTgtLHand], 0.14f);
-    if (pose.has_pt[kTgtRFore]) add(pose.pts[kTgtRFore], 0.12f);
-    if (pose.has_pt[kTgtLFore]) add(pose.pts[kTgtLFore], 0.12f);
-    if (pose.has_pt[kTgtRHand] && pose.has_pt[kTgtRFore]) {
-        add({0.5f * (pose.pts[kTgtRHand].x + pose.pts[kTgtRFore].x),
-             0.5f * (pose.pts[kTgtRHand].y + pose.pts[kTgtRFore].y),
-             0.5f * (pose.pts[kTgtRHand].z + pose.pts[kTgtRFore].z)}, 0.12f);
+    static_assert(kTgtCount == 7);
+    FWWeapon input{};
+    input.cam=pose.cam;
+    for (int i=0;i<kTgtCount;++i) {
+        input.pts[i]=pose.pts[i];
+        input.has_pt[i]=pose.has_pt[i];
     }
-    if (pose.has_pt[kTgtLHand] && pose.has_pt[kTgtLFore]) {
-        add({0.5f * (pose.pts[kTgtLHand].x + pose.pts[kTgtLFore].x),
-             0.5f * (pose.pts[kTgtLHand].y + pose.pts[kTgtLFore].y),
-             0.5f * (pose.pts[kTgtLHand].z + pose.pts[kTgtLFore].z)}, 0.12f);
-    }
-    if (pose.has_pt[kTgtRWeap]) add(pose.pts[kTgtRWeap], 0.14f);
-    if (pose.has_pt[kTgtLWeap]) add(pose.pts[kTgtLWeap], 0.12f);
-
-    if (has_aw && pose.has_pt[kTgtRWeap]) {
-        // Pad the weapon's local AABB for muzzle adapters/suppressors (along barrel axis)
-        // and optics/scopes (above receiver).
-        Vec3f mn = aw.bmin, mx = aw.bmax;
-        const float ex = mx.x - mn.x, ey = mx.y - mn.y, ez = mx.z - mn.z;
-        constexpr float kMuzzlePad = 0.10f;
-        constexpr float kOpticPad = 0.16f;
-        if (ey >= ex && ey >= ez) {
-            mn.y -= 0.08f; mx.y += kMuzzlePad;
-            mn.z -= 0.06f; mx.z += kOpticPad;
-            mn.x -= 0.06f; mx.x += 0.06f;
-        } else if (ex >= ey && ex >= ez) {
-            mn.x -= 0.08f; mx.x += kMuzzlePad;
-            mn.z -= 0.06f; mx.z += kOpticPad;
-            mn.y -= 0.06f; mx.y += 0.06f;
-        } else {
-            mn.z -= 0.08f; mx.z += kMuzzlePad;
-            mn.y -= 0.08f; mx.y += kOpticPad;
-            mn.x -= 0.06f; mx.x += 0.06f;
-        }
-        const float xs[2] = {mn.x, mx.x};
-        const float ys[2] = {mn.y, mx.y};
-        const float zs[2] = {mn.z, mx.z};
-        for (int ix = 0; ix < 2; ++ix)
-            for (int iy = 0; iy < 2; ++iy)
-                for (int iz = 0; iz < 2; ++iz) {
-                    const Vec3f r = qrot(pose.r_weap_rot, {xs[ix], ys[iy], zs[iz]});
-                    const Vec3f origin = pose.pts[kTgtRWeap];
-                    // Keep the screen-space coverage radius while tightening only corner depth.
-                    project_sphere({origin.x + r.x, origin.y + r.y, origin.z + r.z},
-                                   0.12f, 0.04f, pose.cam, sin_p, cos_p, inv_2tx, inv_2ty,
-                                   u0, v0, u1, v1, zmax, any);
-                }
-        g_last_weap_len.store(aw.length, std::memory_order_relaxed);
-    } else if (any && pose.has_pt[kTgtRWeap]) {
-        // Fallback when an equipped weapon rig is static or uses non-standard bone names
-        // (e.g. iconic tech snipers like Rasetsu): infer barrel axis from WeaponRight -> LeftHand
-        // for two-handed long guns, or project a compact pistol box along WeaponRight orientation.
-        const Vec3f rw = pose.pts[kTgtRWeap];
-        bool two_handed = false;
-        if (pose.has_pt[kTgtLHand]) {
-            const Vec3f lh = pose.pts[kTgtLHand];
-            const float dx = lh.x - rw.x, dy = lh.y - rw.y, dz = lh.z - rw.z;
-            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist >= 0.16f && dist <= 0.85f) {
-                two_handed = true;
-                const float inv = 1.0f / dist;
-                const Vec3f dir{dx * inv, dy * inv, dz * inv};
-                const Vec3f up{0.0f, -sin_p, cos_p};
-                const float total_len = dist + 0.90f;
-                for (float d = 0.15f; d <= total_len + 0.01f; d += 0.25f) {
-                    const Vec3f p{rw.x + dir.x * d, rw.y + dir.y * d, rw.z + dir.z * d};
-                    add(p, 0.14f);
-                    if (d <= dist + 0.35f)
-                        add({p.x + up.x * 0.18f, p.y + up.y * 0.18f, p.z + up.z * 0.18f}, 0.12f);
-                }
-                g_last_weap_len.store(total_len, std::memory_order_relaxed);
-            }
-        }
-        if (!two_handed) {
-            const float xs[2] = {-0.07f, 0.07f};
-            const float ys[2] = {-0.08f, 0.42f};
-            const float zs[2] = {-0.06f, 0.16f};
-            for (int ix = 0; ix < 2; ++ix)
-                for (int iy = 0; iy < 2; ++iy)
-                    for (int iz = 0; iz < 2; ++iz) {
-                        const Vec3f r = qrot(pose.r_weap_rot, {xs[ix], ys[iy], zs[iz]});
-                        add({rw.x + r.x, rw.y + r.y, rw.z + r.z}, 0.12f);
-                    }
-            g_last_weap_len.store(0.42f, std::memory_order_relaxed);
-        }
-    } else {
-        g_last_weap_len.store(0.0f, std::memory_order_relaxed);
-    }
-
-    if (!any || u1 <= u0 || v1 <= v0 || zmax <= 0.04f) {
-        out_u0 = 1.0f; out_v0 = 1.0f; out_u1 = 0.0f; out_v1 = 0.0f; out_zmax = 0.0f;
-        out_empty = true;
-        g_last_active.store(true, std::memory_order_relaxed);
-        g_last_holstered.store(true, std::memory_order_relaxed);
-        g_last_zmax.store(0.0f, std::memory_order_relaxed);
-        return true;
-    }
-
-    out_u0 = u0; out_v0 = v0; out_u1 = u1; out_v1 = v1;
-    out_zmax = cp_math::weapon_depth_limit(zmax, max_limit);
-    out_empty = false;
+    input.r_weap_rot=pose.r_weap_rot;
+    input.has_rig=has_aw;
+    input.bmin=aw.bmin;
+    input.bmax=aw.bmax;
+    input.length=aw.length;
+    input.vfov=vfov_rad;
+    input.aspect=aspect;
+    input.pitch=pitch_rad;
+    input.max_limit=max_limit;
+    FWBounds box{};
+    fw_live::Lease{}->weapon(&input,&box);
+    g_last_weap_len.store(box.length,std::memory_order_relaxed);
+    out_u0=box.u0; out_v0=box.v0; out_u1=box.u1; out_v1=box.v1;
+    out_zmax=box.zmax;
+    out_empty=box.empty!=0;
     g_last_active.store(true, std::memory_order_relaxed);
-    g_last_holstered.store(false, std::memory_order_relaxed);
+    g_last_holstered.store(out_empty, std::memory_order_relaxed);
     g_last_zmax.store(out_zmax, std::memory_order_relaxed);
-    g_last_box[0] = u0; g_last_box[1] = v0; g_last_box[2] = u1; g_last_box[3] = v1;
+    if (!out_empty) {
+        g_last_box[0]=box.u0; g_last_box[1]=box.v0; g_last_box[2]=box.u1; g_last_box[3]=box.v1;
+    }
     return true;
 }
 

@@ -1,10 +1,20 @@
 # Universal FrameWarp + MFG
 
-Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. Place `reflex2warp.addon64` alongside the game executable. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
+Use only in offline single-player games. Install current ReShade 6.x with full add-on support (API 20), enable D3D12 DLSS Super Resolution and select borderless mode. For this Phase 6 build, remove the old `reflex2warp.addon64` from ReShade discovery with the game closed. Install `FrameWarpHost.addon64` and `FrameWarpEngine.dll` together. See LIVE.md for optional development features. Back up any existing `Reflex2Warp.ini` and original binaries first. This replaces the upstream add-on and shares its INI. Run only one Frame Warp implementation. Supply NVIDIA's `nvngx_latewarp.dll` separately beside `nvngx_dlss.dll` before starting the game. See the included upstream README for details.
 
 Press **F8** while the game is in the foreground to toggle FrameWarp. This is the only addon shortcut. MFG remains independent.
 
-## Phase 4 test build
+## Phase 6 test build
+
+Use **In the game’s frames**, Fresh mouse sampling, Follow game camera and Reflex markers. The new **Automatic per-axis delay** switch defaults off. The add-on still measures timing, so you can record a baseline without changing mouse compensation. Alternate short horizontal and vertical turns with stops and direction changes. Check the profile, MFG source and X/Y evidence counters under Fresh mouse sampling. Evidence counts informative real frames, capped at 255 for display.
+
+Enable automatic delay to apply a learned one-real-frame reference independently for yaw and pitch. The latest mouse sample stays live. S.T.A.L.K.E.R. 2 enhancements keep manual pitch control even if the learned result differs. A missing reference falls back to the current marker. Stream changes, engine swaps and broken group sequences restart learning. Constant motion cannot identify delay. The estimator handles zero or one real frame and requires reliable camera and marker matches. It does not infer arbitrary fractional latency or discover new game hooks.
+
+For replay, make a **new** diagnostic CSV as described below. Keep the matching replay executable with the build. From its folder run `FrameWarpReplay.exe FrameWarp-example.csv`, substituting your actual filename. Exit 0 means the recorded identity and timing decisions matched. Exit 1 reports mismatches and exit 2 indicates unavailable or malformed inputs. Append `--auto` to simulate automatic selection. This recomputes timing decisions from observations, without rendering pictures, simulating game physics or replaying the GPU.
+
+`sl_index` identifies the source token, `slot` is zero-based, and `mfg_group` is the first present number. `mfg_source` is 0 for unknown, 1 for an estimated group size and 2 for a reported size. Only interpret `mfg_original` for known groups. `delay_learned` and `delay_applied` use bits 1 for yaw and 2 for pitch. Applied means the reference selected before rendering. Inspect `fresh` for actual use. `p6_v1` stores scalar observations and an initial checkpoint for replay. Empty fields denote pictures outside the in-band decision path.
+
+## Phase 4 rotation renderer
 
 **Direct rotation renderer (experimental)** is on by default below Subpixel rotation. The switch persists as FGDirectRotation. Disable it for an immediate NVIDIA Latewarp comparison. Keep the NVIDIA DLL installed. This path requires in-game FG, fresh mouse markers and subpixel rotation. When movement reprojection is available it requires mouse activity in the last 40 ms, leaving 20 ms before the idle handoff. A long stall after route selection can defer translation for one picture.
 

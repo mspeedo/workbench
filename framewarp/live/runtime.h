@@ -1,0 +1,60 @@
+#pragma once
+#include "host.h"
+#include "record.h"
+#include <string>
+
+namespace fw_live {
+inline const char* executable() {
+    static const std::string name=[] {
+        wchar_t path[MAX_PATH]{};
+        const auto n=GetModuleFileNameW(nullptr,path,MAX_PATH);
+        if (!n || n>=MAX_PATH) return std::string{};
+        std::string result;
+        for (DWORD i=0;i<n;++i) {
+            wchar_t c=path[i];
+            if (c==L'\\' || c==L'/') result.clear();
+            else result.push_back(c>127 ? '?' : char(c>=L'A' && c<=L'Z' ? c+32 : c));
+        }
+        return result;
+    }();
+    return name.c_str();
+}
+inline std::atomic<uint64_t> swap_epoch{1};
+inline std::atomic<unsigned> timing_status{0};
+struct Timing {
+    FWHistory history{};
+    uint64_t epoch=0, engine=0, stream=0, recorded=0;
+    uintptr_t chain=0;
+    uint32_t profile=0;
+    void prepare(const FWApi& api,uintptr_t current) {
+        const auto swap=swap_epoch.load(std::memory_order_relaxed);
+        if (swap!=epoch || engine!=generation || current!=chain) {
+            epoch=swap;
+            engine=generation;
+            chain=current;
+            profile=api.identify(executable());
+            ++stream;
+            history={};
+            recorded=0;
+        }
+    }
+    FWDecision advance(const FWApi& api,FWObservation& o,fw_record::Event* event) {
+        o.profile=profile;
+        o.stream=stream;
+        if (event) {
+            event->valid=true;
+            event->input=o;
+            event->start=!recorded || recorded!=o.frame;
+            if (event->start) event->seed=history;
+        }
+        recorded=event ? o.frame+1 : 0;
+        FWDecision d{};
+        api.step(&history,&o,&d);
+        if (event) event->output=d;
+        const unsigned status=d.learned | (d.applied<<2) | (d.source<<4) |
+            (std::min(history.axis[0].votes,255u)<<8) | (std::min(history.axis[1].votes,255u)<<16);
+        timing_status.store(status,std::memory_order_relaxed);
+        return d;
+    }
+};
+}

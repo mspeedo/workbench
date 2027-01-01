@@ -2,18 +2,12 @@
 #include <algorithm>
 #include <mutex>
 #include <cmath>
+#include "live/abi.h"
 #include <cstdint>
 
 namespace r2w {
 
-struct FreshMouse {
-    int64_t marker = 0, x = 0, y = 0;
-    float to_marker_yaw = 0, to_marker_pitch = 0;
-    float group_yaw = 0, group_pitch = 0;
-    float max_bias_y = 0.015f;
-    bool has_group_delta = false;
-    int64_t pitch_marker = 0; // zero uses the current marker on both axes
-};
+using FreshMouse = FWFreshMouse;
 
 inline bool fresh_marker_valid(int64_t marker, int64_t camera, int64_t now, int64_t hz) {
     return marker > 0 && marker == camera && now >= marker && now - marker <= hz / 10;
@@ -74,23 +68,12 @@ inline float idle_camera_share(int64_t event,int64_t now,int64_t hz) {
     return t*t*(3.f-2.f*t);
 }
 
-struct PanSample {
-    int64_t time = 0, x = 0, y = 0, marker = 0;
-    unsigned place = 0;
-    float remaining_yaw = 0, remaining_pitch = 0;
-    float step_x = 0, step_y = 0;
-    float raw_x = 0, raw_y = 0;
-    // Causal virtual aim clock and continuous marker-bias state.
-    int64_t aim_time = 0;
-    double period_ema = 0.0;
-    double group_min_slack = 0.0;
-    double slack_pull = 0.0;
-    int64_t marker_x = 0, marker_y = 0;
-    float bias_x = 0.f, bias_y = 0.f;
-    bool clock_valid = false;
-    float released_x = 0.f, released_y = 0.f;
-    int64_t pitch_marker = 0;
-};
+using PanSample = FWPanSample;
+
+inline bool same_yaw_reference(const PanSample& cur, const PanSample& prev, bool first) {
+    if (!cur.yaw_marker || !prev.yaw_marker) return cur.yaw_marker == prev.yaw_marker;
+    return cur.yaw_marker == (first ? prev.marker : prev.yaw_marker);
+}
 
 inline bool same_pitch_reference(const PanSample& cur, const PanSample& prev, bool first) {
     if (!cur.pitch_marker || !prev.pitch_marker) return cur.pitch_marker == prev.pitch_marker;
@@ -232,7 +215,8 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
             if (std::fabs(eps) > 0.08f) return bias * 0.5f;
             return soft_clamp(bias - eps, max_bias, 0.70f);
         };
-        bx = update_axis(bx, group_yaw, marker_x - prev.marker_x, sx, 0.015f);
+        if (same_yaw_reference(cur, prev, first))
+            bx = update_axis(bx, group_yaw, marker_x - prev.marker_x, sx, 0.015f);
         if (same_pitch_reference(cur, prev, first))
             by = update_axis(by, group_pitch, marker_y - prev.marker_y, sy, max_bias_y);
     }
@@ -270,17 +254,7 @@ struct WakeMargin {
 // Slot 0 submits immediately (zero added latency); slots 1..size-1 that arrive in a tight
 // burst are paced at 90% of the smoothed picture period so DXGI FLIP_DISCARD does not
 // silently drop generated frames and each slot samples fresher live mouse input.
-struct BurstPacer {
-    uint32_t group_index = 0;
-    int64_t group_start = 0;
-    int64_t last_submit = 0;
-    double period_ema = 0.0;
-    unsigned last_place = 0;
-    unsigned last_size = 0;
-    unsigned cooldown = 0;
-    unsigned clean_streak = 100;
-    bool active = false;
-};
+using BurstPacer = FWBurstPacer;
 
 inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place,
                                    unsigned size, int64_t now, int64_t period, int64_t hz) {

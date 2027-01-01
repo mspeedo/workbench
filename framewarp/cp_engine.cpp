@@ -10,6 +10,7 @@
 #include "camera.h"
 #include "braking.h"
 #include "common.h"
+#include "live/host.h"
 #include "hooks.h"
 #include "input_client.h"
 #include "settings.h"
