@@ -16,19 +16,23 @@ edit("settings.cpp", '    f("WeaponDepth", s.weapon_depth);',
 edit("main.cpp",
      """        ImGui::BeginDisabled(!s.weapon_mask);
         changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
-        ImGui::EndDisabled();""",
+        ImGui::EndDisabled();
+        ImGui::Unindent();""",
      """        ImGui::BeginDisabled(!s.weapon_mask);
         changed(ImGui::SliderFloat("Weapon depth", &s.weapon_depth, 0.001f, 1.0f, "%.3f", 0));
         changed(ImGui::SliderInt("Weapon mask border", &s.weapon_mask_dilate, 0, 6, "%d px", 0));
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Expands the DLSS depth weapon mask outward to catch the 1-2 px DLSS upscale/jitter fringe around guns and scope rims (~0.01 ms GPU).");
         ImGui::EndDisabled();
+        ImGui::Unindent();
         changed(ImGui::Checkbox("Pause warp in high-zoom scopes", &s.scope_zoom_pause));
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Smoothly fades FrameWarp to 0 when zoomed into a narrow scope (below the VFOV limit) to eliminate sniper scope/reticle ghosting without HUD blinks.");
-        if (s.scope_zoom_pause) {
-            changed(ImGui::SliderFloat("Scope VFOV limit", &s.scope_zoom_vfov, 10.0f, 75.0f, "%.0f deg", 0));
-        }""")
+        ImGui::Indent();
+        ImGui::BeginDisabled(!s.scope_zoom_pause);
+        changed(ImGui::SliderFloat("Scope VFOV limit", &s.scope_zoom_vfov, 10.0f, 75.0f, "%.0f deg", 0));
+        ImGui::EndDisabled();
+        ImGui::Unindent();""")
 
 # 3. Option 1: Separable shared-memory dilation in kMask (shaders.h + warp.cpp).
 edit("shaders.h",
