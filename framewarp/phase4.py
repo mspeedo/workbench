@@ -3,12 +3,17 @@ edit("settings.h", "bool fg_subpixel = true;", """bool fg_subpixel = true;
     bool fg_direct_rotation = true;""")
 edit("settings.cpp", 'f("FGSubpixel", s.fg_subpixel);', '''f("FGSubpixel", s.fg_subpixel);
     f("FGDirectRotation", s.fg_direct_rotation);''')
+warp("    bool rotation_only = false;", """    bool rotation_only = false;
+    bool direct_rotation = false;""")
+warp("const float idle_share=fg && target.fresh.marker",
+     "const float idle_share=fg && target.fresh.marker && !target.direct_rotation")
 warp("    write_srv(p.base + kBlitSrv + 0, f.out.Get(), kWarpFormat);\n", "")
 warp("    const bool warped = !big_ui && !cpDriving && !scopePaused && timed && evaluate_latewarp(L, in);",
 '''    const bool canWarp = !big_ui && !cpDriving && !scopePaused && timed;
     const bool directRotation = canWarp && in.route == WarpRoute::live && !observe && !cam.missing_subject_depth &&
         g_settings.test_yaw == 0.f &&
         direct_rotation_ready(g_settings.fg_direct_rotation, target.rotation_only, target.move, g_input.last_event_qpc(), qpc_now(), qpc_freq());
+    target.direct_rotation = directRotation;
     const bool warped = canWarp && (directRotation || evaluate_latewarp(L, in));
     write_srv(p.base + kBlitSrv + 0, directRotation ? nullptr : f.out.Get(), kWarpFormat);''')
 for before, after in (("UNORDERED_ACCESS","PIXEL_SHADER_RESOURCE"),("PIXEL_SHADER_RESOURCE","UNORDERED_ACCESS")):
@@ -16,8 +21,7 @@ for before, after in (("UNORDERED_ACCESS","PIXEL_SHADER_RESOURCE"),("PIXEL_SHADE
     warp(line, "if (!directRotation) " + line)
 warp("filter_candidate?3u:0u", "directRotation?5u:filter_candidate?3u:0u")
 warp("        write_matrix_view(s.matrix_ptr, cam, submitted);",
-'''        // A stall can cross the idle boundary after recording. Keep the final
-        // sampled angles but never feed a translated matrix to the direct blit.
+'''        // Keep the direct blit strictly rotation-only even if a non-fresh fallback ran.
         if (directRotation) {
             for (float& axis : submitted.eye) axis = 0.f;
         }
@@ -47,8 +51,26 @@ both("""                    c.rgb = hud.rgb + sampled * (1.0 - hud.a);
                 }
                 else if (convert == 5u)
                 {
-                    // The footprint crosses protected geometry. Keep local background.
-                    c.rgb = hud.rgb + prior_or_scene.Load(p).rgb * (1.0 - hud.a);
+                    // Masked bilinear on the 1-px silhouette; mirror away from the weapon
+                    // across the disocclusion strip instead of leaving a static unwarped halo.
+                    float2 f = frac(xy);
+                    float w00 = mask.Load(a0) < 0.001 ? (1.0 - f.x) * (1.0 - f.y) : 0.0;
+                    float w10 = mask.Load(a1) < 0.001 ? f.x * (1.0 - f.y) : 0.0;
+                    float w01 = mask.Load(b0) < 0.001 ? (1.0 - f.x) * f.y : 0.0;
+                    float w11 = mask.Load(b1) < 0.001 ? f.x * f.y : 0.0;
+                    float ws = w00 + w10 + w01 + w11;
+                    float3 fill;
+                    [branch] if (ws > 1e-4)
+                    {
+                        fill = (prior_or_scene.Load(a0).rgb * w00 + prior_or_scene.Load(a1).rgb * w10 +
+                                prior_or_scene.Load(b0).rgb * w01 + prior_or_scene.Load(b1).rgb * w11) / ws;
+                    }
+                    else
+                    {
+                        int3 q = int3(clamp(2.0 * float2(p.xy) - xy + 0.5, 0.0, size - 1.0), 0);
+                        fill = mask.Load(q) < 0.001 ? prior_or_scene.Load(q).rgb : prior_or_scene.Load(p).rgb;
+                    }
+                    c.rgb = hud.rgb + fill * (1.0 - hud.a);
                 }
             }
             else if (convert == 5u)

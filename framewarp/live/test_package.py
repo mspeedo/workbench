@@ -18,6 +18,8 @@ class Scope(unittest.TestCase):
         self.assertTrue(self.scope(engine, pkg.PROD))
         self.assertTrue(self.scope(engine+b"framewarp/live/host.h\n"))
         self.assertTrue(self.scope(engine+b"framewarp/live/abi.h\n"))
+        self.assertTrue(self.scope(b"framewarp/fresh_mouse.h\n"))
+        self.assertTrue(self.scope(b"framewarp/fg_lead.h\n"))
         self.assertTrue(self.scope(engine, BEFORE="different"))
         self.assertTrue(self.scope(engine, GITHUB_EVENT_NAME="workflow_dispatch"))
         self.assertTrue(self.scope(engine, GITHUB_RUN_ATTEMPT="2"))

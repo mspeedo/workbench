@@ -3,7 +3,7 @@ import hashlib, json, os, subprocess, sys
 from pathlib import Path
 
 WORKFLOW = ".github/workflows/framewarp.yml"
-ENGINE = {"framewarp/"+p for p in ("fresh_mouse.h", "fg_lead.h", "live/engine.h",
+ENGINE = {"framewarp/"+p for p in ("live/engine.h",
                                    "live/engine.cpp", "live/weapon.h", "live/profiles.h", "live/calibrate.h",
                                    "live/prediction.h", "live/forecast.h", "live/rig.h",
                                    "live/adapters.h", "cp_holo.hlsl", "cp_pack.hlsl")}

@@ -85,6 +85,8 @@ inline void serve(HMODULE host,unsigned epoch) {
                 snapshot(*b);
             }
             InterlockedExchange(&b->live,0);
+            if (WaitForSingleObject(pi.hProcess,1500)==WAIT_TIMEOUT)
+                TerminateProcess(pi.hProcess,0);
             CloseHandle(pi.hProcess);
             if (b->connection>=4) connection=b->connection;
         }

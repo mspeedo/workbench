@@ -16,5 +16,7 @@ float3 rotation_fill(int3 p, float2 xy, float w)
         sum += prior_or_scene.Load(q).rgb*tap;
         weight += tap;
     }
-    return weight>0 ? sum/max(weight,1.0) : prior_or_scene.Load(p).rgb;
+    if (weight>0) return sum/weight;
+    int3 e = int3(edge+0.5,0);
+    return mask.Load(e)<0.001 ? prior_or_scene.Load(e).rgb : prior_or_scene.Load(p).rgb;
 }
