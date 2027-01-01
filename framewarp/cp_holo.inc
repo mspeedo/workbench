@@ -229,7 +229,8 @@ static void tick(){
             ++modeEpoch;
         }
     }
-    const bool on=g_settings.cp_hud && g_settings.cp_reticle && g_settings.enabled && !g_settings.present_mode;
+    const bool on=g_settings.cp_hud && g_settings.cp_reticle && g_settings.enabled && !g_settings.present_mode &&
+        !g_scope_zoom_paused.load(std::memory_order_relaxed);
     if(cp_holo::enabled.load()!=on){
         cp_holo::heartbeat=0;
         ++modeEpoch;

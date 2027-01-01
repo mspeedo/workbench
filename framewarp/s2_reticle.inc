@@ -279,7 +279,8 @@ static void tick() {
     const bool requested=generic_capture ? g_settings.live_capture && fw_rules::has_hashes(rules) :
                                               g_settings.s2_enhancements && g_settings.s2_reticle;
     const bool on = requested && rules.blend_mask &&
-        g_settings.enabled && !g_settings.present_mode;
+        g_settings.enabled && !g_settings.present_mode &&
+        !g_scope_zoom_paused.load(std::memory_order_relaxed);
     const bool prev = g_protect.exchange(on, std::memory_order_release);
     if (prev != on) {
         s2ahead::render_frames.enable(on);

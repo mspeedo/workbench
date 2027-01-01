@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <cmath>
 #include "live/abi.h"
@@ -402,4 +403,25 @@ inline bool direct_rotation_ready(bool enabled, bool rotation_only, bool movemen
     return enabled && rotation_only && (!movement ||
         (event > 0 && now >= event && hz > 0 && now-event < hz*40/1000));
 }
+
+// Hysteresis state for "Pause warp in high-zoom scopes" (all games).
+// Enters paused when vertical FOV drops below limit_deg; exits at limit_deg + 2 deg.
+struct ScopeZoomPause {
+    bool paused = false;
+
+    bool update(bool enabled, float vfov_rad, float limit_deg) {
+        if (!enabled || !(vfov_rad > 0.05f && vfov_rad < 2.8f)) {
+            paused = false;
+            return false;
+        }
+        const float vfov_deg = vfov_rad * 57.2957795f;
+        const float lim = std::clamp(limit_deg, 10.0f, 75.0f);
+        if (!paused && vfov_deg < lim) paused = true;
+        else if (paused && vfov_deg >= lim + 2.0f) paused = false;
+        return paused;
+    }
+
+    void reset() { paused = false; }
+};
+inline std::atomic<bool> g_scope_zoom_paused{false};
 }

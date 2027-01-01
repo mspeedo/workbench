@@ -234,7 +234,7 @@ cp_after("main.cpp", "    f8_down = down;",
     const bool s2_zup = g_settings.enabled && s2_reticle::is_stalker2() && g_settings.s2_enhancements;
     if (s2_zup != s2ahead::force_z_up.load(std::memory_order_relaxed))
         s2ahead::force_z_up.store(s2_zup, std::memory_order_relaxed);
-    const bool s2_ahead = s2_zup &&
+    const bool s2_ahead = s2_zup && !g_scope_zoom_paused.load(std::memory_order_relaxed) &&
         g_settings.s2_draw_ahead && !g_settings.present_mode && game_in_foreground() && g_settings.use_markers &&
         g_settings.follow_game_camera && !g_settings.test_yaw && !g_settings.debug_view;
     s2ahead::configure(s2_ahead ? g_settings.s2_ahead_percent : 0, qpc_now(), qpc_freq());

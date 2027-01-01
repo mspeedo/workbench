@@ -27,7 +27,7 @@ edit("main.cpp",
         ImGui::Unindent();
         changed(ImGui::Checkbox("Pause warp in high-zoom scopes", &s.scope_zoom_pause));
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Smoothly fades FrameWarp to 0 when zoomed into a narrow scope (below the VFOV limit) to eliminate sniper scope/reticle ghosting without HUD blinks.");
+            ImGui::SetTooltip("Pauses FrameWarp, Draw Ahead, reticle redirection, and burst pacing when zoomed into a narrow scope (below the VFOV limit) so scopes render 100% natively.");
         ImGui::Indent();
         ImGui::BeginDisabled(!s.scope_zoom_pause);
         changed(ImGui::SliderFloat("Scope VFOV limit", &s.scope_zoom_vfov, 10.0f, 75.0f, "%.0f deg", 0));
@@ -108,40 +108,22 @@ warp("""        struct {
         L->SetPipelineState(g_dev.pso_mask.Get());
         L->SetComputeRoot32BitConstants(0, 9, &c, 0);""")
 
-# 4. Option 2: Smooth cubic fade-out/in of FrameWarp during high-zoom scopes (all games).
-warp("void write_matrix_view(float* dst, const CamParams& c, const View& v) {",
-     """float scope_zoom_scale(float vfov_rad) {
-    static std::atomic<bool> in_scope{false};
-    static std::atomic<float> cur_scale{1.0f};
-    static std::atomic<int64_t> last_qpc{0};
-    if (!g_settings.scope_zoom_pause || !(vfov_rad > 0.05f && vfov_rad < 2.8f)) {
-        in_scope.store(false, std::memory_order_relaxed);
-        cur_scale.store(1.0f, std::memory_order_relaxed);
-        last_qpc.store(0, std::memory_order_relaxed);
-        return 1.0f;
-    }
-    const float vfov_deg = vfov_rad * 57.2957795f;
-    const float lim = std::clamp(g_settings.scope_zoom_vfov, 10.0f, 75.0f);
-    bool scoped = in_scope.load(std::memory_order_relaxed);
-    if (!scoped && vfov_deg < lim) scoped = true;
-    else if (scoped && vfov_deg >= lim + 2.0f) scoped = false;
-    in_scope.store(scoped, std::memory_order_relaxed);
-    const int64_t now = qpc_now();
-    const int64_t prev = last_qpc.exchange(now, std::memory_order_relaxed);
-    const float dt_ms = (prev > 0 && now > prev) ? std::min(float(qpc_ms(now - prev)), 50.0f) : 0.0f;
-    float s = cur_scale.load(std::memory_order_relaxed);
-    if (scoped) s = std::max(0.0f, s - dt_ms / 45.0f);
-    else s = std::min(1.0f, s + dt_ms / 100.0f);
-    cur_scale.store(s, std::memory_order_relaxed);
-    return s * s * (3.0f - 2.0f * s);
-}
+# 4. Option 2: Full pause of FrameWarp + Draw Ahead + reticle redirection + burst pacing in high-zoom scopes.
+warp("    const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();\n"
+     "    const bool warped = !big_ui && !cpDriving && timed && evaluate_latewarp(L, in);",
+     "    static ScopeZoomPause s_scope_pause;\n"
+     "    const bool scopePaused = s_scope_pause.update(g_settings.scope_zoom_pause && g_settings.test_yaw == 0.0f,\n"
+     "                                                  cam.vfov, g_settings.scope_zoom_vfov);\n"
+     "    g_scope_zoom_paused.store(scopePaused, std::memory_order_release);\n"
+     "    const bool cpDriving = g_settings.test_yaw == 0.0f && cp_engine::is_driving();\n"
+     "    const bool warped = !big_ui && !cpDriving && !scopePaused && timed && evaluate_latewarp(L, in);")
 
-void write_matrix_view(float* dst, const CamParams& c, const View& v) {""")
+cp_after("warp.cpp", '        std::snprintf(st.state, sizeof(st.state), "paused: driving (HUD fix active)");',
+         '    } else if (scopePaused) {\n'
+         '        std::snprintf(st.state, sizeof(st.state), "paused: high-zoom scope (%.0f deg VFOV)", cam.vfov * 57.2957795f);')
 
-warp("    const float ws = cp_engine::warp_scale();",
-     "    const float ws = cp_engine::warp_scale() * scope_zoom_scale(c.vfov);")
-
-# Ensure clean route does not bypass write_matrix_view's smooth scope fade-out.
-warp("    const bool clean = warped && in.route == WarpRoute::clean;",
-     "    const bool scope_active = g_settings.scope_zoom_pause && cam.vfov > 0.05f && cam.vfov * 57.2957795f < std::clamp(g_settings.scope_zoom_vfov, 10.0f, 75.0f) + 2.5f;\n"
-     "    const bool clean = warped && !scope_active && in.route == WarpRoute::clean;")
+cp_after("main.cpp", '#include "warp.h"', '#include "fresh_mouse.h"')
+cp_after("warp.cpp", "        cp_native_hud::pause();",
+         "        g_scope_zoom_paused.store(false, std::memory_order_release);")
+cp_after("warp.cpp", "void Warp::on_destroy_swapchain(reshade::api::swapchain*) {",
+         "    g_scope_zoom_paused.store(false, std::memory_order_release);")

@@ -1386,4 +1386,27 @@ int main() {
         owners.enable(false);
         assert(!owners.capture() && !owners.lookup(true,0));
     }
+
+    // ScopeZoomPause hysteresis, invalid FOV guard, disable, and reset.
+    {
+        constexpr float kD2R = 3.14159265358979323846f / 180.0f;
+        r2w::ScopeZoomPause sp{};
+        assert(!sp.update(true, 60.0f * kD2R, 25.0f));
+        assert(!sp.update(true, 25.5f * kD2R, 25.0f));
+        // Drops below 25 deg limit -> enters paused.
+        assert(sp.update(true, 24.0f * kD2R, 25.0f));
+        // Stays paused inside the 2 deg hysteresis band [25, 27).
+        assert(sp.update(true, 25.5f * kD2R, 25.0f));
+        assert(sp.update(true, 26.9f * kD2R, 25.0f));
+        // Exits paused once VFOV reaches limit + 2 deg.
+        assert(!sp.update(true, 27.0f * kD2R, 25.0f));
+        // Re-enters paused at 15 deg, then clears immediately when disabled or on invalid FOV.
+        assert(sp.update(true, 15.0f * kD2R, 25.0f));
+        assert(!sp.update(false, 15.0f * kD2R, 25.0f));
+        assert(sp.update(true, 15.0f * kD2R, 25.0f));
+        assert(!sp.update(true, 0.0f, 25.0f));
+        assert(sp.update(true, 15.0f * kD2R, 25.0f));
+        sp.reset();
+        assert(!sp.paused);
+    }
 }
