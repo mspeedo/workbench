@@ -57,10 +57,11 @@ def install():
             change('    // Main settings','    if (fw_live::panel(s.live_remote,s.live_updates,s.live_capture)) { save_settings(); g_settings_dirty=false; }\n    // Main settings')
         else:
             change('#include "fresh_mouse.h"', '#include "fresh_mouse.h"\n#include "live/runtime.h"')
-            for name in ('warp_in_band','game_view'):
-                start=s.index('void warp_in_band(' if name=='warp_in_band' else 'View game_view(int64_t now, CamParams c, const GameTarget& target, int64_t x, int64_t y, float phase, PresentRow* diag) {')
-                sig=s[start:s.index('{',start)+1]
-                change(sig,sig+'\n    fw_live::Lease engine;')
+            change('p.trace=present_trace.row;\n    if (!begin_frame(p, st)) return;',
+                   'p.trace=present_trace.row;\n    if (!begin_frame(p, st)) return;\n    fw_live::Lease engine;')
+            start=s.index('View game_view(int64_t now, CamParams c, const GameTarget& target, int64_t x, int64_t y, float phase, PresentRow* diag) {')
+            sig=s[start:s.index('{',start)+1]
+            change(sig,sig+'\n    fw_live::Lease engine;')
             change('ensureSightPipeline(bbd.Format)', 'ensureSightPipeline(bbd.Format,s,*engine.operator->())')
             change('std::clamp(rawNits,0,2000)', 'std::clamp(int(float(std::clamp(rawNits,0,2000))*fw_live::rules(engine).nits_scale),0,2000)')
             anchor='    // A short group can miss its original.'

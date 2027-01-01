@@ -51,19 +51,26 @@ static bool accepts(const PsoMeta& m) {
 }
 static std::mutex g_pso_lock;
 static std::unordered_map<U, PsoMeta> g_psos;
+// Cheap negative lookup for bind_pipeline. Bits are never cleared on destroy so
+// handle reuse can only cause a metadata lookup, never a false shader match.
+static std::atomic<U> g_candidate_bits[256]{};
+static unsigned pso_bucket(U handle) { return unsigned((handle * 0x9e3779b97f4a7c15ull) >> 50); }
 
 // D3D12 serializes recording per command list, not across lists. Keep hot
 // state on a thread-local cache pointing into g_cmds (std::unordered_map
 // guarantees pointer stability across rehash; destroy invalidates TLS caches).
 struct CmdState {
     U pipe = 0;
+    resource_view rt0{};
     D3D12_CPU_DESCRIPTOR_HANDLE colors[8]{};
     D3D12_CPU_DESCRIPTOR_HANDLE depth{};
     uint32_t rt_count = 0;
     uint32_t w = 0, h = 0;
     uint32_t token = 0;
     unsigned mode = 0;
-    bool target_match = false;
+    uint8_t blend = 0;
+    uint8_t target_checked = 0; // 0 = unchecked, 1 = rejected, 2 = matched
+    bool pipe_accepted = false;
 };
 
 static std::mutex g_cmd_lock;
@@ -115,8 +122,12 @@ static void on_init_pipeline(device* dev, pipeline_layout, uint32_t count,
     m.hash=cp_sight::hash_bytes(ps->code,ps->code_size);
     std::lock_guard<std::mutex> lk(g_pso_lock);
     m.accepted=accepts(m);
-    if(m.accepted) seen_candidate.store(true,std::memory_order_relaxed);
     g_psos[pipe.handle] = m;
+    if (m.accepted) {
+        seen_candidate.store(true, std::memory_order_relaxed);
+        const auto b = pso_bucket(pipe.handle);
+        g_candidate_bits[b >> 6].fetch_or(U(1) << (b & 63), std::memory_order_release);
+    }
 }
 
 static void on_destroy_pipeline(device*, pipeline pipe) {
@@ -128,45 +139,49 @@ static void on_destroy_pipeline(device*, pipeline pipe) {
 static void on_bind_pipeline(command_list* cmd, pipeline_stage stage, pipeline pipe) {
     if (!active() || !cmd) return;
     if (!(unsigned(stage) & 0x100088u)) return;
-    cmd_state(cmd).pipe = pipe.handle;
+    auto& st = cmd_state(cmd);
+    st.pipe = pipe.handle;
+    st.pipe_accepted = false;
+    st.blend = 0;
+    if (!pipe.handle) return;
+    const auto b = pso_bucket(pipe.handle);
+    if (!(g_candidate_bits[b >> 6].load(std::memory_order_acquire) & (U(1) << (b & 63)))) return;
+    std::lock_guard<std::mutex> lk(g_pso_lock);
+    auto it = g_psos.find(pipe.handle);
+    if (it != g_psos.end() && it->second.accepted) {
+        st.pipe_accepted = true;
+        st.blend = it->second.blend;
+    }
 }
 
 static void on_bind_rts(command_list* cmd, uint32_t n, const resource_view* rts, resource_view ds) {
     if (!active() || !cmd) return;
     auto& st = cmd_state(cmd);
-    st.target_match = false;
+    st.rt_count = 0;
+    st.target_checked = 0;
     if (!rts || !n || n > 8 || !rts[0].handle || !ds.handle) return;
-    const uint64_t out = cp_holo::outputSize.load(std::memory_order_relaxed);
-    if (!out) return;
-    auto* dev = cmd->get_device();
-    if (!dev) return;
-    const resource res = dev->get_resource_from_view(rts[0]);
-    if (!res.handle) return;
-    const resource_desc rd = dev->get_resource_desc(res);
-    if (uint32_t(rd.texture.format) != 10u || rd.texture.samples > 1) return;
-    const uint32_t ow = uint32_t(out >> 32), oh = uint32_t(out & 0xFFFFFFFFu);
-    if (rd.texture.width < ow || rd.texture.height < oh) return;
-
-    if (exact_size.load(std::memory_order_relaxed) && (rd.texture.width!=ow || rd.texture.height!=oh)) return;
+    st.rt0 = rts[0];
     st.rt_count = n;
     for (uint32_t i = 0; i < n; ++i) st.colors[i].ptr = rts[i].handle;
     st.depth.ptr = ds.handle;
-    st.w = rd.texture.width;
-    st.h = rd.texture.height;
-    st.target_match = true;
-    // Latch frame ownership on first post-upscale SeparateTranslucency bind (after begin(N)),
-    // not at Reset() when pooled command lists may be reset before begin(N). Never relabel.
-    if (!st.token) st.token = s2ahead::render_frames.capture();
 }
 
 static bool on_begin_pass(command_list* cmd, uint32_t, const render_pass_render_target_desc*,
                           const render_pass_depth_stencil_desc*, render_pass_flags) {
-    if (active() && cmd) cmd_state(cmd).target_match = false;
+    if (active() && cmd) {
+        auto& st = cmd_state(cmd);
+        st.rt_count = 0;
+        st.target_checked = 0;
+    }
     return false;
 }
 
 static bool on_end_pass(command_list* cmd) {
-    if (active() && cmd) cmd_state(cmd).target_match = false;
+    if (active() && cmd) {
+        auto& st = cmd_state(cmd);
+        st.rt_count = 0;
+        st.target_checked = 0;
+    }
     return false;
 }
 
@@ -189,7 +204,7 @@ static void on_execute_cmd(command_queue*, command_list* cmd) {
         cp_holo::submitted(cmd->get_native());
 }
 
-static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& pm,
+static bool redirect_draw(command_list* cmd, const CmdState& cs, uint8_t blend,
                           uint32_t token, uint32_t verts, uint32_t instances,
                           uint32_t first, int32_t base, uint32_t first_instance, bool indexed) {
     if (!cp_holo::live() || !g_settings.enabled || g_settings.present_mode) return false;
@@ -200,8 +215,8 @@ static bool redirect_draw(command_list* cmd, const CmdState& cs, const PsoMeta& 
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native());
     if (!dev || !list || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
 
-    const bool additive = pm.blend==1;
-    const bool transmittance = pm.blend==4;
+    const bool additive = blend == 1;
+    const bool transmittance = blend == 4;
     const unsigned plane = additive ? 0u : 1u;
     auto layer = cp_holo::appendLayer(plane, token, cmd->get_native(), cs.w, cs.h, additive, transmittance);
     const bool append = bool(layer);
@@ -235,18 +250,28 @@ static bool handle_draw(command_list* cmd, uint32_t verts, uint32_t instances,
                         uint32_t first, int32_t base, uint32_t first_instance, bool indexed) {
     if (!active() || !cmd) return false;
     auto& cs = cmd_state(cmd);
-    if (!cs.target_match || !cs.pipe) return false;
-
-    PsoMeta pm{};
-    {
-        std::lock_guard<std::mutex> lk(g_pso_lock);
-        auto it = g_psos.find(cs.pipe);
-        if (it == g_psos.end() || !it->second.accepted) return false;
-        pm = it->second;
+    if (!cs.pipe_accepted || !cs.rt_count || cs.target_checked == 1) return false;
+    if (cs.target_checked == 0) {
+        cs.target_checked = 1;
+        const uint64_t out = cp_holo::outputSize.load(std::memory_order_relaxed);
+        auto* dev = out ? cmd->get_device() : nullptr;
+        const resource res = dev ? dev->get_resource_from_view(cs.rt0) : resource{0};
+        if (!res.handle) return false;
+        const resource_desc rd = dev->get_resource_desc(res);
+        if (uint32_t(rd.texture.format) != 10u || rd.texture.samples > 1) return false;
+        const uint32_t ow = uint32_t(out >> 32), oh = uint32_t(out & 0xFFFFFFFFu);
+        if (rd.texture.width < ow || rd.texture.height < oh) return false;
+        if (exact_size.load(std::memory_order_relaxed) && (rd.texture.width != ow || rd.texture.height != oh)) return false;
+        cs.w = rd.texture.width;
+        cs.h = rd.texture.height;
+        cs.target_checked = 2;
+        // Latch frame ownership on first post-upscale SeparateTranslucency draw (after begin(N)),
+        // not at Reset() when pooled command lists may be reset before begin(N). Never relabel.
+        if (!cs.token) cs.token = s2ahead::render_frames.capture();
     }
     // Do not relabel an older recording with a newer worker's marker.
     if (!s2ahead::render_frames.owns(cs.token)) return false;
-    return redirect_draw(cmd, cs, pm, cs.token, verts, instances, first, base, first_instance, indexed);
+    return redirect_draw(cmd, cs, cs.blend, cs.token, verts, instances, first, base, first_instance, indexed);
 }
 
 static bool on_draw(command_list* cmd, uint32_t v, uint32_t inst, uint32_t first, uint32_t first_inst) {
@@ -269,9 +294,14 @@ static void tick() {
             rules=next;
             seen_candidate.store(false,std::memory_order_relaxed);
             exact_size.store(rules.exact_size!=0);
+            for (auto& bits : g_candidate_bits) bits.store(0, std::memory_order_relaxed);
             for (auto& entry:g_psos) {
                 entry.second.accepted=accepts(entry.second);
-                if (entry.second.accepted) seen_candidate.store(true,std::memory_order_relaxed);
+                if (entry.second.accepted) {
+                    seen_candidate.store(true,std::memory_order_relaxed);
+                    const auto b = pso_bucket(entry.first);
+                    g_candidate_bits[b >> 6].fetch_or(U(1) << (b & 63), std::memory_order_release);
+                }
             }
             ++g_cmd_epoch;
         }

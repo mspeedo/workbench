@@ -1312,3 +1312,4 @@ exec(compile(insert("diagnostics.py"), "diagnostics.py", "exec"))
 
 exec(compile(insert("phase1.py"), "phase1.py", "exec"))
 exec(compile(insert("phase4.py"), "phase4.py", "exec"))
+exec(compile(insert("perf_opt.py"), "perf_opt.py", "exec"))
