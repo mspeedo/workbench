@@ -102,8 +102,8 @@ def install():
             change('c.pitch_per_count, yaw, pitch))','c.pitch_per_count, &yaw, &pitch))')
             change('c.pitch_per_count, ay, ap))','c.pitch_per_count, &ay, &ap))')
             block('                    if (aim_clock_step(v.pan','                        resume_fresh_bias(',"""                    if (engine->smooth(&v.pan,&prev,cont,first,now,target.interval,qpc_freq(),
-                                       target.fresh_place,target.fresh_size,camera::mouse_packet_period_qpc(),
-                                       target.smoothing_ms,&target.fresh,c.yaw_per_count,c.pitch_per_count)) {
+                                       target.fresh_place,target.fresh_size,pkt_period,
+                                       smooth_ms,&target.fresh,c.yaw_per_count,c.pitch_per_count)) {
 """)
             change('soft_limit_2d(v.yaw, v.pitch,','engine->limit(&v.yaw, &v.pitch,')
             change('s.stats_scope || g_last_coverage <= g_settings.hud_max_coverage',

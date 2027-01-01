@@ -123,22 +123,27 @@ inline float soft_clamp(float v, float limit, float knee = 0.80f) {
     return v < 0.f ? -mag : mag;
 }
 
-// Radial C1 elliptical soft-knee limit in 2D: preserves exact turn direction
-// on curved and diagonal pans without box-corner kinks or hard saturation walls.
+// Independent per-axis C1 soft-knee limits: each axis has its own rectangular
+// screen-edge budget, so saturating one axis (e.g. vertical pitch in asymmetric
+// Wide-horizontal / Standard-vertical mode) never compresses or rubber-bands the other.
 inline void soft_limit_2d(float& yaw, float& pitch, float yaw_limit, float pitch_limit, float knee = 0.80f) {
     if (!(yaw_limit > 0.f && pitch_limit > 0.f) || !std::isfinite(yaw) || !std::isfinite(pitch)) {
         yaw = pitch = 0.f;
         return;
     }
-    const float nx = yaw / yaw_limit, ny = pitch / pitch_limit;
-    const float r = std::hypot(nx, ny);
-    if (r <= knee || !(r > 0.f)) return;
-    const float span = 1.f - knee;
-    const float excess = r - knee;
-    const float r_out = knee + span * (excess / (excess + span));
-    const float s = r_out / r;
-    yaw *= s;
-    pitch *= s;
+    yaw = soft_clamp(yaw, yaw_limit, knee);
+    pitch = soft_clamp(pitch, pitch_limit, knee);
+}
+
+// On a burst-paced cold start, slots 1..size-1 arrive spaced to within ~0.5 ms
+// of the display cadence, so only packet/jitter cushion + small headroom is needed
+// instead of (size-1)*period (12-19 ms).
+inline int cold_start_delay_ms(int max_delay_ms, bool burst_paced, double pkt_period, int64_t hz) {
+    const int clamped = std::clamp(max_delay_ms, 1, 40);
+    if (!burst_paced || hz <= 0) return clamped;
+    const double pkt_ms = pkt_period > 0.0 ? std::min(pkt_period * 1000.0 / double(hz), 10.0) : 0.0;
+    const int cold_ms = std::clamp(int(std::ceil(std::max(1.0, pkt_ms) + 1.5)), 2, 12);
+    return std::min(clamped, cold_ms);
 }
 
 // Advance a causal virtual aim timestamp at the smoothed display picture cadence.
@@ -214,7 +219,7 @@ inline void reconcile_marker_bias(PanSample& cur, const PanSample& prev, bool co
             if (!std::isfinite(eps)) return bias * 0.5f;
             // Discontinuity / camera cut: bleed down smoothly instead of absorbing a cut.
             if (std::fabs(eps) > 0.08f) return bias * 0.5f;
-            return soft_clamp(bias - eps, max_bias, 0.70f);
+            return soft_clamp(bias - eps, max_bias, 0.85f);
         };
         if (same_yaw_reference(cur, prev, first))
             bx = update_axis(bx, group_yaw, marker_x - prev.marker_x, sx, 0.015f);
@@ -253,8 +258,9 @@ struct WakeMargin {
 
 // Software burst present pacer for GPUs/drivers without Hardware Flip Metering (HFM).
 // Slot 0 submits immediately (zero added latency); slots 1..size-1 that arrive in a tight
-// burst are paced at 90% of the smoothed picture period so DXGI FLIP_DISCARD does not
-// silently drop generated frames and each slot samples fresher live mouse input.
+// burst are spaced evenly with a small bounded end-of-group headroom (~0.5 ms) so DXGI
+// FLIP_DISCARD does not silently drop generated frames, slot-last -> slot-0 pulsation is
+// minimized, and each slot samples fresher live mouse input.
 using BurstPacer = FWBurstPacer;
 
 inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place,
@@ -265,32 +271,27 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
         return 0;
     }
     if (place == 0) {
-        // Detect if the previous active group was cut short or this slot 0 arrived early
-        // (e.g. after a game hitch or menu exit where tail slots crossed sl_index + 1).
-        // Skip pacing for 1 group on an isolated overrun, or 6 groups (~130 ms) if overruns
-        // repeat while the CPU is temporarily 1 frame ahead of the GPU.
+        // Distinguish real truncated groups (prev_short) from single-frame hitches
+        // (hitch_slot0) and FPS speedups (early_slot0):
+        // - prev_short: skip 1 group (or 3 on rapid repeat) to let the queue resync.
+        // - hitch_slot0: GPU already caught up during the hitch; reset group_start and keep pacing.
+        // - early_slot0 (!prev_short): FPS sped up; snap period_ema down immediately and keep pacing.
         const bool had_prev = p.active && p.last_size >= 2;
         const bool prev_short = had_prev && (p.last_place + 1 < p.last_size);
-        const bool early_slot0 = had_prev && p.period_ema > 0.0 && now > p.group_start &&
+        const bool early_slot0 = had_prev && !prev_short && p.period_ema > 0.0 && now > p.group_start &&
             double(now - p.group_start) < 0.75 * double(p.last_size) * p.period_ema;
-        const bool hitch_slot0 = had_prev && p.period_ema > 0.0 && now > p.group_start &&
+        const bool hitch_slot0 = had_prev && !prev_short && p.period_ema > 0.0 && now > p.group_start &&
             double(now - p.group_start) > 1.35 * double(p.last_size) * p.period_ema;
-        const bool overrun = prev_short || early_slot0;
 
         bool skip_group = false;
-        if (overrun) {
-            p.cooldown = (p.clean_streak <= 4) ? 5u : 0u;
+        if (prev_short) {
+            p.cooldown = (p.clean_streak <= 4) ? 2u : 0u;
             p.clean_streak = 0;
-            skip_group = true;
-        } else if (hitch_slot0) {
-            // Proactive hitch handoff: let the NVIDIA driver pace this hitched group + 1 settle group
-            // before slot 1..size-1 sleep and risk crossing sl_index + 1 while CPU is ahead of GPU.
-            p.cooldown = std::max(p.cooldown, 1u);
             skip_group = true;
         } else if (p.cooldown > 0) {
             --p.cooldown;
             skip_group = true;
-        } else if (had_prev) {
+        } else if (had_prev && !hitch_slot0) {
             if (p.clean_streak < 100) ++p.clean_streak;
         }
 
@@ -300,21 +301,33 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
         if (p.last_size && p.last_size != size && p.period_ema > 0.0)
             p.period_ema = std::clamp(p.period_ema * p.last_size / size,
                                       double(hz) * 0.001, double(hz) * 0.025);
-        double measured = 0.0;
-        if (period > 0) {
-            measured = double(period);
-        } else if (!overrun && !hitch_slot0 && p.group_start > 0 && now > p.group_start &&
-                   (now - p.group_start) <= hz * 150 / 1000) {
-            // Fallback when target.interval is unavailable (e.g. stationary mouse / fresh==0):
-            // measure picture period directly from consecutive slot-0 arrivals.
-            measured = double(now - p.group_start) / double(size);
-        }
-        if (measured > 0.0) {
-            double raw_p = std::clamp(measured, double(hz) * 0.001, double(hz) * 0.025);
-            // Cap upward single-frame spikes so a 60+ ms game hitch cannot inflate period_ema,
-            // while still allowing real permanent FPS drops to converge smoothly in ~0.25 s.
-            if (p.period_ema > 0.0 && raw_p > p.period_ema * 1.25) raw_p = p.period_ema * 1.25;
-            p.period_ema = p.period_ema > 0.0 ? (p.period_ema + 0.15 * (raw_p - p.period_ema)) : raw_p;
+        if (early_slot0) {
+            const double obs_p = std::clamp(double(now - p.group_start) / double(size),
+                                            double(hz) * 0.001, double(hz) * 0.025);
+            p.period_ema = std::min(p.period_ema, obs_p);
+            if (period > 0) {
+                const double raw_p = std::clamp(double(period), double(hz) * 0.001, double(hz) * 0.025);
+                if (raw_p < p.period_ema)
+                    p.period_ema = p.period_ema + 0.35 * (raw_p - p.period_ema);
+            }
+        } else {
+            double measured = 0.0;
+            if (period > 0) {
+                measured = double(period);
+            } else if (!prev_short && !hitch_slot0 && p.group_start > 0 && now > p.group_start &&
+                       (now - p.group_start) <= hz * 150 / 1000) {
+                // Fallback when target.interval is unavailable (e.g. stationary mouse / fresh==0):
+                // measure picture period directly from consecutive slot-0 arrivals.
+                measured = double(now - p.group_start) / double(size);
+            }
+            if (measured > 0.0) {
+                double raw_p = std::clamp(measured, double(hz) * 0.001, double(hz) * 0.025);
+                // Cap upward single-frame spikes so a 60+ ms game hitch cannot inflate period_ema,
+                // while tracking FPS speedups slightly faster than drops to avoid tail overruns.
+                if (p.period_ema > 0.0 && raw_p > p.period_ema * 1.25) raw_p = p.period_ema * 1.25;
+                const double alpha = (p.period_ema > 0.0 && raw_p < p.period_ema) ? 0.25 : 0.15;
+                p.period_ema = p.period_ema > 0.0 ? (p.period_ema + alpha * (raw_p - p.period_ema)) : raw_p;
+            }
         }
         p.group_index = index;
         p.group_start = now;
@@ -326,8 +339,10 @@ inline int64_t burst_pace_deadline(BurstPacer& p, uint32_t index, unsigned place
     }
     if (p.group_index == index) p.last_place = place;
     if (!p.active || p.group_index != index || p.period_ema <= 0.0) return 0;
-    // Leave ~10% headroom so slot size-1 finishes cleanly before the next real game frame's sl_index.
-    const double pace_step = p.period_ema * 0.90;
+    // Reserve bounded end-of-group headroom (~0.55 ms, capped at 25% of one picture period)
+    // divided across the (size - 1) paced intervals instead of a fixed 10% per slot.
+    const double group_headroom = std::min(double(hz) * 0.00055, 0.25 * p.period_ema);
+    const double pace_step = p.period_ema - group_headroom / double(size - 1);
     const int64_t target = p.group_start + std::llround(double(place) * pace_step);
     // Cap any single wait to 1.25x picture period (~18 ms max) to prevent stalls on FPS drops.
     const int64_t max_wait = std::min<int64_t>(std::llround(p.period_ema * 1.25), hz * 18 / 1000);

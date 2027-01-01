@@ -128,6 +128,30 @@ inline int64_t map_gameinput_timestamp_to_qpc(
     return pkt_qpc;
 }
 
+// Updates an asymmetric polling-period EMA (in QPC ticks).
+// Slow-aiming micro-correction gaps (dt > 1.5 * ema) barely pull the estimate upward,
+// while active motion packets lock downward quickly without reacting to single-packet
+// USB coalescing bursts (dt < 0.4 * ema).
+inline bool update_mouse_period_ema(double& ema_dt_qpc, double dt, double qpc_freq) {
+    if (qpc_freq <= 0.0) return false;
+    const double min_dt = qpc_freq * 0.00005;  // <= 20 kHz
+    const double max_dt = qpc_freq * 0.025;    // >= 40 Hz (ignore idle gaps)
+    if (dt < min_dt || dt > max_dt) return false;
+    if (ema_dt_qpc <= 0.0) {
+        ema_dt_qpc = dt;
+        return true;
+    }
+    if (dt < ema_dt_qpc) {
+        const double alpha = dt < 0.4 * ema_dt_qpc ? 0.08 : 0.25;
+        ema_dt_qpc += alpha * (dt - ema_dt_qpc);
+    } else if (dt <= 1.5 * ema_dt_qpc) {
+        ema_dt_qpc += 0.06 * (dt - ema_dt_qpc);
+    } else {
+        ema_dt_qpc += 0.003 * (std::min(dt, 2.0 * ema_dt_qpc) - ema_dt_qpc);
+    }
+    return true;
+}
+
 // Estimates effective mouse packet polling rate (Hz) from active motion intervals.
 struct MouseRateTracker {
     int64_t last_qpc = 0;
@@ -144,10 +168,7 @@ struct MouseRateTracker {
         if (pkt_qpc <= 0 || qpc_freq <= 0) return;
         if (last_qpc > 0 && pkt_qpc > last_qpc) {
             const double dt = static_cast<double>(pkt_qpc - last_qpc);
-            const double min_dt = static_cast<double>(qpc_freq) * 0.00005;  // <= 20 kHz
-            const double max_dt = static_cast<double>(qpc_freq) * 0.025;    // >= 40 Hz (ignore idle gaps)
-            if (dt >= min_dt && dt <= max_dt) {
-                ema_dt_qpc = samples > 0 ? (ema_dt_qpc + 0.10 * (dt - ema_dt_qpc)) : dt;
+            if (update_mouse_period_ema(ema_dt_qpc, dt, static_cast<double>(qpc_freq))) {
                 ++samples;
             }
         }

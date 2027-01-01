@@ -6,7 +6,7 @@ edit("settings.cpp", 'f("FGSubpixel", s.fg_subpixel);', '''f("FGSubpixel", s.fg_
 warp("    bool rotation_only = false;", """    bool rotation_only = false;
     bool direct_rotation = false;""")
 warp("const float idle_share=fg && target.fresh.marker",
-     "const float idle_share=fg && target.fresh.marker && !target.direct_rotation")
+     "const float idle_share=fg && target.fresh.marker && (!target.direct_rotation || !target.move)")
 warp("    write_srv(p.base + kBlitSrv + 0, f.out.Get(), kWarpFormat);\n", "")
 warp("    const bool warped = !big_ui && !cpDriving && !scopePaused && timed && evaluate_latewarp(L, in);",
 '''    const bool canWarp = !big_ui && !cpDriving && !scopePaused && timed;

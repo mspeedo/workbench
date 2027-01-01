@@ -660,11 +660,59 @@ int main() {
         assert(s1 > .020f && s1 < s2 && s2 < .025f);
         assert(std::fabs(soft_clamp(-.050f, .025f, .80f) + s2) < 1e-7f);
 
-        // Radial 2D soft limit preserves exact direction on diagonals.
+        // Independent per-axis 2D soft limit: saturating pitch never compresses an in-budget yaw.
         float dy = .04f, dp = .03f;
         soft_limit_2d(dy, dp, .03f, .02f, .80f);
-        assert(std::hypot(dy/.03f, dp/.02f) < 1.f);
-        assert(std::fabs((dy/dp) - (.04f/.03f)) < 1e-6f);
+        assert(std::fabs(dy - soft_clamp(.04f, .03f, .80f)) < 1e-7f);
+        assert(std::fabs(dp - soft_clamp(.03f, .02f, .80f)) < 1e-7f);
+        assert(dy > 0.f && dy < .03f && dp > 0.f && dp < .02f);
+        float diag_y = .015f, diag_p = .15f;
+        soft_limit_2d(diag_y, diag_p, .045f, .020f, .80f);
+        assert(diag_y == .015f);
+        assert(diag_p > .016f && diag_p < .020f);
+    }
+
+    // Burst-paced cold-start delay cap reduces 12-19 ms cold-start lag without starving paced slots.
+    {
+        constexpr int64_t hz = 10000000;
+        assert(cold_start_delay_ms(20, false, double(hz) * 0.001, hz) == 20);
+        assert(cold_start_delay_ms(20, true, double(hz) * 0.001, hz) == 3);
+        assert(cold_start_delay_ms(20, true, double(hz) * 0.000125, hz) == 3);
+        assert(cold_start_delay_ms(20, true, double(hz) * 0.008, hz) == 10);
+        assert(cold_start_delay_ms(2, true, double(hz) * 0.001, hz) == 2);
+        // Combined burst_pace_deadline + cold_start_delay_ms + aim_clock_step at 4x and 6x.
+        for (unsigned size : {4u, 6u}) {
+            const int64_t frame_ticks = size == 4 ? hz / 60 : hz / 43;
+            const int64_t period = frame_ticks / size;
+            BurstPacer bp{};
+            PanSample prev{};
+            bool have_prev = false;
+            int64_t prev_aim = 0;
+            for (int g = 0; g < 10; ++g) {
+                const int64_t t0 = hz + int64_t(g) * frame_ticks;
+                int64_t now = t0;
+                for (unsigned place = 0; place < size; ++place) {
+                    const int64_t due = burst_pace_deadline(bp, 1 + g, place, size, now, period, hz);
+                    if (due > now) now = due;
+                    PanSample cur{};
+                    cur.time = now; cur.marker = t0; cur.place = place;
+                    const int delay_ms = have_prev ? 20
+                        : cold_start_delay_ms(20, bp.active, double(hz) * 0.001, hz);
+                    assert(aim_clock_step(cur, prev, have_prev, now, period, hz, place, size,
+                                          double(hz) * 0.001, delay_ms));
+                    if (g == 0 && place == 0) assert(now - cur.aim_time <= hz * 3 / 1000);
+                    assert(now - cur.aim_time >= hz / 1000);
+                    if (g >= 1) {
+                        const double ratio = double(cur.aim_time - prev_aim) / double(period);
+                        assert(ratio > 0.94 && ratio < 1.06);
+                    }
+                    prev_aim = cur.aim_time;
+                    prev = cur;
+                    have_prev = true;
+                    now += hz / 5000; // 0.2 ms submit time before next burst slot arrives
+                }
+            }
+        }
     }
 
     // Enforce the mouse history limit on reset, bursts and stalls.
@@ -749,6 +797,12 @@ int main() {
         reconcile_marker_bias(cur, prev, true, true, 1082, 0, 80.f * sx, 0.f, true, sx, -sx, 4);
         // eps = 80*sx - 82*sx = -2*sx -> bias becomes +2*sx * 0.94 (not disabled at high speed!)
         assert(cur.bias_x > 1.8f * sx && cur.bias_x < 2.0f * sx);
+        // 0.85 linear knee absorbs residuals up to 85% of max_bias linearly without premature clipping.
+        PanSample lin{};
+        lin.clock_valid = true;
+        lin.marker = 2000;
+        reconcile_marker_bias(lin, prev, true, true, 1000 + 12, 0, 0.f, 0.f, true, 0.001f, -0.001f, 4);
+        assert(std::fabs(lin.bias_x - 0.012f * 0.94f) < 1e-6f);
         // Repeated small errors soft-clamp rather than snapping to zero.
         for (int i = 0; i < 20; ++i) {
             PanSample nxt{};
@@ -775,18 +829,39 @@ int main() {
                 for (unsigned group = 1; group <= 5; ++group) {
                     const unsigned n = group < 4 ? from : to;
                     const int64_t start = group * span, period = span / n;
+                    const double headroom = std::min(double(hz) * 0.00055, 0.25 * double(period));
+                    const double step = double(period) - headroom / double(n - 1);
                     int64_t now = start;
                     for (unsigned slot = 0; slot < n; ++slot) {
                         auto due = burst_pace_deadline(p, group, slot, n, now,
                                                        inferred ? 0 : period, hz);
                         if (!slot || (inferred && group == 1)) assert(!due);
-                        else assert(due == start + slot * period * 9 / 10);
+                        else assert(due == start + std::llround(double(slot) * step));
                         now = (due ? due : now) + 100;
                     }
                     assert(now < start + span);
                 }
             }
         }
+    }
+    // Bounded per-group headroom keeps slot-last -> slot-0 sawtooth ratio below 1.20x at 4x and 6x.
+    for (unsigned size : {4u, 6u}) {
+        constexpr int64_t hz = 10000000;
+        const int64_t period = size == 4 ? hz * 4167 / 1000000 : hz * 3850 / 1000000;
+        BurstPacer p{};
+        const int64_t t0 = hz;
+        assert(burst_pace_deadline(p, 1, 0, size, t0, period, hz) == 0);
+        int64_t prev_due = t0, first_step = 0;
+        for (unsigned s = 1; s < size; ++s) {
+            const int64_t due = burst_pace_deadline(p, 1, s, size, prev_due + hz / 5000, period, hz);
+            assert(due > prev_due);
+            if (s == 1) first_step = due - t0;
+            prev_due = due;
+        }
+        const int64_t next_t0 = t0 + int64_t(size) * period;
+        assert(prev_due < next_t0);
+        const double sawtooth = double(next_t0 - prev_due) / double(first_step);
+        assert(sawtooth < 1.20);
     }
     {
         WakeMargin margin;
@@ -840,31 +915,39 @@ int main() {
         assert(p.active);
         const int64_t r1 = burst_pace_deadline(p, 104, 1, 4, t4 + hz / 2000, period, hz);
         assert(r1 > t4 + period * 85 / 100 && r1 < t4 + period);
-        // A second overrun right after (cut off at place 1 of 4) triggers a 6-group cooldown.
+        // A second truncated group right after (cut off at place 1 of 4) triggers a 3-group cooldown.
         int64_t tc = t4 + 2 * period;
-        for (unsigned g = 0; g < 6; ++g) {
+        for (unsigned g = 0; g < 3; ++g) {
             assert(burst_pace_deadline(p, 105 + g, 0, 4, tc, period, hz) == 0);
             assert(!p.active);
             tc += 4 * period;
         }
-        assert(burst_pace_deadline(p, 111, 0, 4, tc, period, hz) == 0);
+        assert(burst_pace_deadline(p, 108, 0, 4, tc, period, hz) == 0);
         assert(p.active);
-        assert(burst_pace_deadline(p, 111, 3, 4, tc + 3 * period, period, hz) == 0);
+        assert(burst_pace_deadline(p, 108, 3, 4, tc + 3 * period, period, hz) == 0);
         // Single huge hitch (12 ms period vs 4.5 ms EMA) must not inflate period_ema by > 5%.
         const double ema_before = p.period_ema;
         const int64_t t_pre = tc + 4 * period;
-        assert(burst_pace_deadline(p, 112, 0, 4, t_pre, hz * 12 / 1000, hz) == 0);
+        assert(burst_pace_deadline(p, 109, 0, 4, t_pre, hz * 12 / 1000, hz) == 0);
         assert(p.active);
         assert(p.period_ema < ema_before * 1.05);
-        assert(burst_pace_deadline(p, 112, 3, 4, t_pre + 3 * period, period, hz) == 0);
-        // Proactive hitch on slot 0 (>1.35x expected group span) hands off this group + 1 settle group.
+        assert(burst_pace_deadline(p, 109, 3, 4, t_pre + 3 * period, period, hz) == 0);
+        // Late slot 0 after a clean group (hitch >1.35x expected span) resets group_start and keeps pacing.
         const int64_t t_hitch = t_pre + 8 * period; // 2.0x group span
-        assert(burst_pace_deadline(p, 113, 0, 4, t_hitch, period, hz) == 0);
-        assert(!p.active);
-        assert(burst_pace_deadline(p, 114, 0, 4, t_hitch + 4 * period, period, hz) == 0);
-        assert(!p.active);
-        assert(burst_pace_deadline(p, 115, 0, 4, t_hitch + 8 * period, period, hz) == 0);
+        assert(burst_pace_deadline(p, 110, 0, 4, t_hitch, 0, hz) == 0);
         assert(p.active);
+        const int64_t h1 = burst_pace_deadline(p, 110, 1, 4, t_hitch + hz / 2000, 0, hz);
+        assert(h1 > t_hitch + period * 85 / 100 && h1 < t_hitch + period * 110 / 100);
+        assert(burst_pace_deadline(p, 110, 3, 4, t_hitch + 3 * period, period, hz) == 0);
+        // Early slot 0 after a clean group (FPS speedup <0.75x expected span) snaps period_ema down
+        // immediately without disabling pacing or triggering cooldown.
+        const int64_t fast_period = hz * 30 / 10000; // 3.0 ms (12 ms group vs 18 ms)
+        const int64_t t_fast = t_hitch + 4 * fast_period;
+        assert(burst_pace_deadline(p, 111, 0, 4, t_fast, period, hz) == 0);
+        assert(p.active);
+        assert(p.period_ema <= double(fast_period) * 1.02);
+        const int64_t f1 = burst_pace_deadline(p, 111, 1, 4, t_fast + hz / 2000, fast_period, hz);
+        assert(f1 > t_fast + fast_period * 85 / 100 && f1 < t_fast + fast_period);
         // Cold start with period==0 still learns period from consecutive slot-0 timestamps.
         BurstPacer cold{};
         assert(burst_pace_deadline(cold, 200, 0, 6, t0, 0, hz) == 0);
@@ -975,6 +1058,16 @@ int main() {
         t += qhz / 1000;
         rate.record(t, qhz);
         assert(rate.hz(qhz) > 990.0 && rate.hz(qhz) < 1010.0);
+        // 30 consecutive slow-aiming packets (10 ms apart = 300 ms) must not pollute 1000 Hz down.
+        for (int i = 0; i < 30; ++i) {
+            t += qhz * 10 / 1000;
+            rate.record(t, qhz);
+        }
+        assert(rate.hz(qhz) > 900.0 && rate.hz(qhz) < 1010.0);
+        // Single coalesced USB burst (0.1 ms) does not snap the rate up to 10 kHz.
+        t += qhz / 10000;
+        rate.record(t, qhz);
+        assert(rate.hz(qhz) < 1100.0);
         // Reset and measure 125 Hz cleanly.
         rate.reset();
         assert(rate.hz(qhz) == 0.0);
@@ -984,6 +1077,16 @@ int main() {
             rate.record(t, qhz);
         }
         assert(rate.hz(qhz) > 120.0 && rate.hz(qhz) < 130.0);
+        // Cold start on a slow 12 ms gap still converges down cleanly to 1000 Hz during normal motion.
+        rate.reset();
+        rate.record(t, qhz);
+        t += qhz * 12 / 1000;
+        rate.record(t, qhz);
+        for (int i = 0; i < 60; ++i) {
+            t += qhz / 1000;
+            rate.record(t, qhz);
+        }
+        assert(rate.hz(qhz) > 950.0 && rate.hz(qhz) < 1050.0);
     }
     // Cyberpunk 2077 engine math: Draw Ahead quaternion sign convention, ring matching,
     // FreshMouse lead cancellation, live look/ADS zoom sensitivity, and 3rd-person orbit.

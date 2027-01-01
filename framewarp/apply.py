@@ -299,6 +299,7 @@ edit("camera.cpp",
         m.pitch = g_sens_pitch.load() * scale;
     }""")
 
+edit("camera.cpp", '#include "input_client.h"', '#include "input_client.h"\n#include "input_fusion.h"')
 edit("camera.cpp", "MouseSample g_mouse[kMouse];\nint g_mouse_next = 0, g_mouse_n = 0;",
      """MouseSample g_mouse[kMouse];
 int g_mouse_next = 0, g_mouse_n = 0;
@@ -327,13 +328,7 @@ void record_mouse_event(int64_t event_qpc, int64_t x, int64_t y) {
         const MouseSample& last = g_edges[(g_edge_next + kMouse - 1) % kMouse];
         // The GameInput callback and render threads can arrive out of order.
         if (event_qpc <= last.qpc || (x == last.x && y == last.y)) return;
-        const double dt = double(event_qpc - last.qpc);
-        const double max_dt = double(qpc_freq()) * 0.025;
-        if (dt > 0.0 && dt <= max_dt) {
-            g_pkt_period_qpc = g_pkt_period_qpc > 0.0
-                ? g_pkt_period_qpc + 0.12 * (dt - g_pkt_period_qpc)
-                : dt;
-        }
+        r2w::update_mouse_period_ema(g_pkt_period_qpc, double(event_qpc - last.qpc), double(qpc_freq()));
     }
     g_edges[g_edge_next] = MouseSample{event_qpc, x, y};
     g_edge_next = (g_edge_next + 1) % kMouse;
@@ -493,6 +488,7 @@ warp("    float reach = 1.0f;   // ... then this share of the rest of the way to
     unsigned fresh_place = 0;
     int64_t interval = 0;
     bool aim_clock = false;
+    bool burst_paced = false;
     int smoothing_ms = 20;
     bool rotation_only = false;
     int rotation_limit = 0;
@@ -586,15 +582,18 @@ warp("        v.sampled = v.sampled && fg && aim == c.base.t + target.lead;", ""
                         target.previous.frame + 1 == target.fresh_frame &&
                         target.previous.size == target.fresh_size &&
                         now >= target.previous.stamp && now - target.previous.stamp <= qpc_freq() / 20 &&
-                        std::fabs(c.vfov - target.previous.fov) < .02f;
+                        std::fabs(c.vfov - target.previous.fov) < .15f;
                     const bool first = same_stream && target.fresh_place == 0 &&
                         prev.place + 1 == target.fresh_size && prev.marker < target.fresh.marker;
                     const bool next = same_stream && target.fresh_place == prev.place + 1 &&
                         prev.marker == target.fresh.marker;
                     const bool cont = first || next;
+                    const double pkt_period = camera::mouse_packet_period_qpc();
+                    const int smooth_ms = cont ? target.smoothing_ms
+                        : cold_start_delay_ms(target.smoothing_ms, target.burst_paced, pkt_period, qpc_freq());
                     if (aim_clock_step(v.pan, prev, cont, now, target.interval, qpc_freq(),
-                                       target.fresh_place, target.fresh_size, camera::mouse_packet_period_qpc(),
-                                       target.smoothing_ms)) {
+                                       target.fresh_place, target.fresh_size, pkt_period,
+                                       smooth_ms)) {
                         if (cont) {
                             v.pan.step_x = first ? v.pan.remaining_yaw / (target.fresh_size - 1)
                                                  : prev.remaining_yaw - v.pan.remaining_yaw;
@@ -717,6 +716,7 @@ warp("""    } else if (warped) {
         } else {
             burst_pacer.active = false;
         }
+        target.burst_paced = burst_pacer.active;
     }
     // Keep pacing and the single ReShade flush ahead of the final packet.
     // The slot matrix remains writable until our list is submitted below.
