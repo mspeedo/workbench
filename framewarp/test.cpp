@@ -4,6 +4,7 @@
 #include <thread>
 #include "src/side_bars.h"
 #include "src/fresh_mouse.h"
+#include "src/scope_pause.h"
 #include "src/input_fusion.h"
 #include "src/cp_encoding.h"
 #include "src/cp_tracking.h"

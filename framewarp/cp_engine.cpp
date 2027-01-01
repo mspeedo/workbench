@@ -10,7 +10,7 @@
 #include "camera.h"
 #include "braking.h"
 #include "common.h"
-#include "fresh_mouse.h"
+#include "scope_pause.h"
 #include "live/runtime.h"
 #include "hooks.h"
 #include "input_client.h"

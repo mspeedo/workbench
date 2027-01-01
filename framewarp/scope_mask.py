@@ -133,7 +133,8 @@ cp_after("warp.cpp", '        std::snprintf(st.state, sizeof(st.state), "paused:
          '    } else if (scopePaused) {\n'
          '        std::snprintf(st.state, sizeof(st.state), "paused: high-zoom scope (%.0f deg VFOV)", p.cam.vfov * 57.2957795f);')
 
-cp_after("main.cpp", '#include "warp.h"', '#include "fresh_mouse.h"')
+Path("src/scope_pause.h").write_text(insert("scope_pause.h"), encoding="utf-8")
+cp_after("warp.cpp", '#include "warp.h"', '#include "scope_pause.h"')
 cp_after("warp.cpp", "        cp_native_hud::pause();",
          "        g_scope_zoom_paused.store(false, std::memory_order_release);")
 cp_after("warp.cpp", "void Warp::on_destroy_swapchain(reshade::api::swapchain*) {",

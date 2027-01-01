@@ -1,6 +1,6 @@
 #pragma once
 #include "common.h"
-#include "fresh_mouse.h"
+#include "scope_pause.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
