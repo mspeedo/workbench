@@ -122,13 +122,9 @@ both("""            [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && m
                 }
                 else if (convert == 5u)
                 {
-                    // Masked bilinear on the 1-px silhouette; mirror away from the weapon
-                    // across the disocclusion strip instead of leaving a static unwarped halo.
-                    float2 f = frac(xy);
-                    float w00 = mask.Load(a0) < 0.001 ? (1.0 - f.x) * (1.0 - f.y) : 0.0;
-                    float w10 = mask.Load(a1) < 0.001 ? f.x * (1.0 - f.y) : 0.0;
-                    float w01 = mask.Load(b0) < 0.001 ? (1.0 - f.x) * f.y : 0.0;
-                    float w11 = mask.Load(b1) < 0.001 ? f.x * f.y : 0.0;""",
+                    // The footprint crosses protected geometry. Keep local background.
+                    c.rgb = hud.rgb + prior_or_scene.Load(p).rgb * (1.0 - hud.a);
+                }""",
 """            const bool no_mask = (mask_flags & 2u) != 0u;
             [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && (no_mask || mask.Load(p)<0.001))
             {
@@ -192,13 +188,9 @@ both("""            [branch] if (src.w>1e-6 && all(xy>=0) && all(xy<size-1) && m
                 }
                 else if (convert == 5u)
                 {
-                    // Masked bilinear on the 1-px silhouette; mirror away from the weapon
-                    // across the disocclusion strip instead of leaving a static unwarped halo.
-                    float2 f = frac(xy);
-                    float w00 = m00 < 0.001 ? (1.0 - f.x) * (1.0 - f.y) : 0.0;
-                    float w10 = m10 < 0.001 ? f.x * (1.0 - f.y) : 0.0;
-                    float w01 = m01 < 0.001 ? (1.0 - f.x) * f.y : 0.0;
-                    float w11 = m11 < 0.001 ? f.x * f.y : 0.0;""")
+                    // The footprint crosses protected geometry. Keep local background.
+                    c.rgb = hud.rgb + prior_or_scene.Load(p).rgb * (1.0 - hud.a);
+                }""")
 
 path.write_text(shader, encoding="utf-8")
 
@@ -210,7 +202,7 @@ warp("    ProtectionStats protection;\n};",
     uint32_t depth_inband_index = 0;
     uint64_t depth_gen = 0;
     struct MaskCache {
-        uint8_t kind = 0; // 0=none, 1=weapon, 2=near, 3=character
+        uint8_t kind = 0; // 0=none, 2=near, 3=character
         uint64_t key = 0;
         uint32_t w = 0, h = 0, radius = 0;
         bool flag = false;
@@ -221,30 +213,6 @@ warp("    ProtectionStats protection;\n};",
     bool ui_direct_markers = false;
     uint32_t ui_direct_color = 0, ui_direct_mask = 0;
 };""")
-
-warp("    int64_t camera_qpc = 0;\n};\nstd::mutex g_depth_mutex;\nDepthEntry g_depth[kDepthEntries];\nint g_depth_latest = -1, g_depth_next = 0;",
-"""    int64_t camera_qpc = 0;
-    uint64_t serial = 0;
-};
-std::mutex g_depth_mutex;
-DepthEntry g_depth[kDepthEntries];
-int g_depth_latest = -1, g_depth_next = 0;
-uint64_t g_depth_serial = 0;""")
-
-warp("    e.camera_qpc = camera_qpc;\n    g_depth_latest = k;",
-"""    e.camera_qpc = camera_qpc;
-    e.serial = ++g_depth_serial;
-    g_depth_latest = k;""")
-
-warp("    bool depth_inverted = true;\n    TagEntry sl_depth;",
-"""    bool depth_inverted = true;
-    uint64_t depth_serial = 0;
-    TagEntry sl_depth;""")
-
-warp("            p.depth_inverted = g_depth[k].inverted;\n        }",
-"""            p.depth_inverted = g_depth[k].inverted;
-            p.depth_serial = g_depth[k].serial;
-        }""")
 
 warp("""        f.cp_encoding=CpEncoding{};
         f.last_ui_ok=f.previous_ok=f.color_ok=false;""",
@@ -400,23 +368,15 @@ warp("""    if (p.masked) {
             uint32_t inverted, radius;
         } c{p.w, p.h, 0, 0, p.depth_w, p.depth_h, g_settings.weapon_depth, p.depth_inverted ? 1u : 0u,
             uint32_t(std::clamp(g_settings.weapon_mask_dilate, 0, 6))};
-        const bool cached = mask_target == f.mask.Get() && p.depth_serial &&
-            f.mask_cache.kind == 1 && f.mask_cache.key == p.depth_serial &&
-            f.mask_cache.w == c.ew && f.mask_cache.h == c.eh &&
-            f.mask_cache.p0 == c.threshold && f.mask_cache.flag == (c.inverted != 0) &&
-            f.mask_cache.radius == c.radius;
-        if (!cached) {
-            L->SetPipelineState(g_dev.pso_mask.Get());
-            L->SetComputeRoot32BitConstants(0, 9, &c, 0);
-            L->SetComputeRootDescriptorTable(1, gpu_at(base + kMaskSrv));
-            L->SetComputeRootDescriptorTable(2, gpu_at(base + kMaskUav));
-            barrier(L, mask_target, kAllSrv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            L->Dispatch(gx, gy, 1);
-            barrier(L, mask_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
-            s.held[1] = p.depth_tex;
-            if (mask_target == f.mask.Get())
-                f.mask_cache = {1, p.depth_serial, c.ew, c.eh, c.radius, c.inverted != 0, c.threshold, 0, 0, {}};
-        }
+        L->SetPipelineState(g_dev.pso_mask.Get());
+        L->SetComputeRoot32BitConstants(0, 9, &c, 0);
+        L->SetComputeRootDescriptorTable(1, gpu_at(base + kMaskSrv));
+        L->SetComputeRootDescriptorTable(2, gpu_at(base + kMaskUav));
+        barrier(L, mask_target, kAllSrv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        L->Dispatch(gx, gy, 1);
+        barrier(L, mask_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kAllSrv);
+        s.held[1] = p.depth_tex;
+        if (mask_target == f.mask.Get()) f.mask_cache = {};
     }""")
 
 warp("""        if (!wb_empty) {

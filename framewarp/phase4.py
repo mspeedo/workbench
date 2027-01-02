@@ -51,26 +51,8 @@ both("""                    c.rgb = hud.rgb + sampled * (1.0 - hud.a);
                 }
                 else if (convert == 5u)
                 {
-                    // Masked bilinear on the 1-px silhouette; mirror away from the weapon
-                    // across the disocclusion strip instead of leaving a static unwarped halo.
-                    float2 f = frac(xy);
-                    float w00 = mask.Load(a0) < 0.001 ? (1.0 - f.x) * (1.0 - f.y) : 0.0;
-                    float w10 = mask.Load(a1) < 0.001 ? f.x * (1.0 - f.y) : 0.0;
-                    float w01 = mask.Load(b0) < 0.001 ? (1.0 - f.x) * f.y : 0.0;
-                    float w11 = mask.Load(b1) < 0.001 ? f.x * f.y : 0.0;
-                    float ws = w00 + w10 + w01 + w11;
-                    float3 fill;
-                    [branch] if (ws > 1e-4)
-                    {
-                        fill = (prior_or_scene.Load(a0).rgb * w00 + prior_or_scene.Load(a1).rgb * w10 +
-                                prior_or_scene.Load(b0).rgb * w01 + prior_or_scene.Load(b1).rgb * w11) / ws;
-                    }
-                    else
-                    {
-                        int3 q = int3(clamp(2.0 * float2(p.xy) - xy + 0.5, 0.0, size - 1.0), 0);
-                        fill = mask.Load(q) < 0.001 ? prior_or_scene.Load(q).rgb : prior_or_scene.Load(p).rgb;
-                    }
-                    c.rgb = hud.rgb + fill * (1.0 - hud.a);
+                    // The footprint crosses protected geometry. Keep local background.
+                    c.rgb = hud.rgb + prior_or_scene.Load(p).rgb * (1.0 - hud.a);
                 }
             }
             else if (convert == 5u)
